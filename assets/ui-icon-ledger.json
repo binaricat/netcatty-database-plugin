@@ -160,5 +160,17 @@
     "sha256": "01eeb1980775bba1a9e51436e1f2bead4770a011a6e1db803576230b0e29beaa",
     "source": "lucide-react@0.560.0/bar-chart-2",
     "license": "ISC"
+  },
+  {
+    "file": "assets/ui/lock.svg",
+    "sha256": "638d37f05668fa465da7943b35a70c61deb1670545ea00ec9db3caa3bb88304c",
+    "source": "lucide-react@0.560.0/lock",
+    "license": "ISC"
+  },
+  {
+    "file": "assets/ui/unlock.svg",
+    "sha256": "24b7f1bdb88e258c209e8ef653c7143849d9bf900f0a1a5993dffa9b1b1ab13b",
+    "source": "lucide-react@0.560.0/lock-open",
+    "license": "ISC"
   }
 ]

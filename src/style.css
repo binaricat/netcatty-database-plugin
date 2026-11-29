@@ -38,21 +38,21 @@ h1, h2, h3, p { margin: 0; }
 .engine-mark,.engine-icon,.engine-fallback { border: 0; background: transparent; border-radius: 0; box-shadow: none; opacity: 1; filter: none; }
 
 .ndb-workbench {
-  --plugin-radius: var(--radius, 6px);
-  --plugin-radius-sm: calc(var(--plugin-radius) - 2px);
-  --plugin-radius-lg: calc(var(--plugin-radius) + 4px);
-  --plugin-border: hsl(var(--border) / 0.65);
+  --plugin-radius: 0px;
+  --plugin-radius-sm: 0px;
+  --plugin-radius-lg: 0px;
+  --plugin-border: color-mix(in srgb, hsl(var(--border)) 46%, transparent);
   --plugin-border-strong: hsl(var(--border));
-  --plugin-hairline: color-mix(in srgb, hsl(var(--border)) 38%, transparent);
-  --plugin-hairline-strong: color-mix(in srgb, hsl(var(--border)) 62%, transparent);
+  --plugin-hairline: color-mix(in srgb, hsl(var(--border)) 34%, transparent);
+  --plugin-hairline-strong: color-mix(in srgb, hsl(var(--border)) 58%, transparent);
   --plugin-surface: color-mix(in srgb, hsl(var(--card)) 85%, hsl(var(--background)));
   --plugin-surface-subtle: color-mix(in srgb, hsl(var(--muted)) 26%, hsl(var(--background)));
   --plugin-surface-hover: color-mix(in srgb, hsl(var(--muted)) 48%, hsl(var(--background)));
   --plugin-ok: #10b981;
   --plugin-warn: #f59e0b;
   --plugin-ssh: #3b82f6;
-  --plugin-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
-  --plugin-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.22);
+  --plugin-shadow-sm: none;
+  --plugin-shadow-lg: 0 2px 8px rgba(0, 0, 0, 0.14);
 
   position: relative;
   display: flex;
@@ -296,7 +296,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 4px;
   padding: 2px 6px;
-  border-radius: 3px;
+  border-radius: 0;
   border: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 62%, transparent);
   color: hsl(var(--muted-foreground));
@@ -316,7 +316,7 @@ input[type="checkbox"] {
 .ndb-count-pill {
   padding: 1px 6px;
   border: 0;
-  border-radius: 3px;
+  border-radius: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 65%, transparent);
   color: hsl(var(--muted-foreground));
   font-size: 10.5px;
@@ -334,7 +334,7 @@ input[type="checkbox"] {
 .ndb-online-pill {
   padding: 1px 6px;
   border: 0;
-  border-radius: 3px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--plugin-ok) 14%, transparent);
   color: var(--plugin-ok);
   font-size: 10px;
@@ -343,7 +343,7 @@ input[type="checkbox"] {
 
 .ndb-ssh-mini {
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: 0;
   background: rgba(59, 130, 246, 0.15);
   color: var(--plugin-ssh);
   font-size: 9px;
@@ -368,7 +368,7 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: 0;
   background: rgba(245, 158, 11, 0.18);
   color: var(--plugin-warn);
   font-size: 9px;
@@ -380,7 +380,7 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: 0;
   background: rgba(59, 130, 246, 0.18);
   color: var(--plugin-ssh);
   font-size: 9px;
@@ -397,10 +397,10 @@ input[type="checkbox"] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 44px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--plugin-border);
-  background: hsl(var(--card) / 0.5);
+  height: 40px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--plugin-hairline);
+  background: hsl(var(--card) / 0.45);
   flex-shrink: 0;
   overflow: hidden;
 }
@@ -417,7 +417,7 @@ input[type="checkbox"] {
 .ndb-topbar-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex: 0 0 auto;
   flex-shrink: 0;
 }
@@ -434,10 +434,10 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 10px;
-  border-radius: 4px;
+  padding: 3px 8px;
+  border-radius: 0;
   border: 0;
-  background: color-mix(in srgb, hsl(var(--muted)) 38%, transparent);
+  background: color-mix(in srgb, hsl(var(--muted)) 34%, transparent);
   font-size: 12px;
   min-width: 110px;
   max-width: 280px;
@@ -472,6 +472,45 @@ input[type="checkbox"] {
 .ndb-topbar-compact-btn {
   flex-shrink: 0;
   padding: 0 8px;
+}
+
+/* DBX ReadOnlySessionControl-aligned compact sharp-cornered session mode control */
+.ndb-rw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.ndb-rw-toggle .host-icon {
+  width: 12px;
+  height: 12px;
+}
+.ndb-rw-toggle:hover {
+  background: hsl(var(--muted-foreground) / 0.15);
+  color: hsl(var(--foreground));
+}
+.ndb-rw-toggle.is-readonly {
+  background: color-mix(in srgb, hsl(var(--muted)) 52%, transparent);
+  color: hsl(var(--foreground));
+}
+.ndb-rw-toggle.is-readonly:hover {
+  background: color-mix(in srgb, hsl(var(--muted)) 76%, transparent);
+}
+.ndb-rw-toggle-label {
+  font-size: 10px;
+  line-height: 1;
 }
 
 .ndb-topbar-ai-btn {
@@ -698,7 +737,7 @@ input[type="checkbox"] {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   color: hsl(var(--muted-foreground));
   cursor: pointer;
@@ -829,7 +868,7 @@ input[type="checkbox"] {
   height: 24px;
   margin-right: 4px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   color: hsl(var(--muted-foreground));
   cursor: pointer;
@@ -877,19 +916,19 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
+  width: 48px;
+  height: 48px;
+  border-radius: 0;
   background: hsl(var(--primary) / 0.12);
   color: hsl(var(--primary));
   flex-shrink: 0;
 }
-.ndb-welcome-mark .host-icon { width: 28px; height: 28px; }
+.ndb-welcome-mark .host-icon { width: 24px; height: 24px; }
 
 .ndb-welcome-copy h1 {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 600;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.3px;
   margin-bottom: 4px;
 }
 .ndb-welcome-copy p {
@@ -900,39 +939,39 @@ input[type="checkbox"] {
 .ndb-quick-actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .ndb-quick-card {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 16px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius-lg);
-  background: hsl(var(--card));
+  padding: 14px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
   color: hsl(var(--card-foreground));
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 .ndb-quick-card:hover {
-  border-color: hsl(var(--primary) / 0.65);
-  background: hsl(var(--muted) / 0.55);
+  background: var(--plugin-surface-hover);
 }
 .ndb-quick-card-primary {
-  border-color: hsl(var(--primary) / 0.45);
-  background: hsl(var(--primary) / 0.06);
+  border-left-color: hsl(var(--primary));
+  background: hsl(var(--primary) / 0.08);
 }
 
 .ndb-quick-card-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  background: hsl(var(--muted));
+  width: 34px;
+  height: 34px;
+  border-radius: 0;
+  background: hsl(var(--muted) / 0.7);
   color: hsl(var(--primary));
   flex-shrink: 0;
 }
@@ -952,7 +991,7 @@ input[type="checkbox"] {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .ndb-section-head h2 { font-size: 14px; font-weight: 600; }
 
@@ -960,9 +999,9 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 24px;
-  border: 1px dashed var(--plugin-border);
-  border-radius: var(--plugin-radius-lg);
+  padding: 20px;
+  border: 1px dashed var(--plugin-hairline-strong);
+  border-radius: 0;
   color: hsl(var(--muted-foreground));
 }
 .ndb-empty-card strong { color: hsl(var(--foreground)); font-size: 13px; }
@@ -971,20 +1010,21 @@ input[type="checkbox"] {
 .ndb-conn-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .ndb-conn-card {
   display: flex;
   align-items: stretch;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius-lg);
-  background: hsl(var(--card));
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
   overflow: hidden;
-  transition: border-color 140ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
-.ndb-conn-card:hover { border-color: hsl(var(--primary) / 0.6); }
-.ndb-conn-card.is-online { border-color: rgba(16, 185, 129, 0.5); }
+.ndb-conn-card:hover { background: var(--plugin-surface-hover); }
+.ndb-conn-card.is-online { border-left-color: var(--plugin-ok); }
 
 .ndb-conn-card-main {
   display: flex;
@@ -992,7 +1032,7 @@ input[type="checkbox"] {
   gap: 12px;
   flex: 1;
   min-width: 0;
-  padding: 14px;
+  padding: 12px;
   border: 0;
   background: transparent;
   text-align: left;
@@ -1003,10 +1043,10 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
-  background: hsl(var(--muted) / 0.5);
+  width: 36px;
+  height: 36px;
+  border-radius: 0;
+  background: hsl(var(--muted) / 0.45);
   flex-shrink: 0;
 }
 
@@ -1250,7 +1290,7 @@ input[type="checkbox"] {
   border-radius: 0;
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
-  box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.16);
+  box-shadow: none;
 }
 
 .ndb-pending-summary, .ndb-pending-actions {
@@ -1314,11 +1354,12 @@ input[type="checkbox"] {
 .ndb-explain-card {
   padding: 10px 12px;
   margin-bottom: 6px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-left: 2px solid var(--plugin-hairline-strong);
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
-.ndb-explain-card.is-warn { border-color: rgba(245, 158, 11, 0.55); }
+.ndb-explain-card.is-warn { border-left-color: var(--plugin-warn); }
 
 .ndb-explain-head {
   display: flex;
@@ -1358,17 +1399,18 @@ input[type="checkbox"] {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 
 .ndb-table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
+  border: 0;
+  border-top: 1px solid var(--plugin-hairline);
+  border-radius: 0;
   overflow: hidden;
   font-size: 12px;
 }
@@ -1376,11 +1418,11 @@ input[type="checkbox"] {
 .ndb-table th, .ndb-table td {
   padding: 7px 12px;
   text-align: left;
-  border-bottom: 1px solid var(--plugin-border);
+  border-bottom: 1px solid var(--plugin-hairline);
 }
 
 .ndb-table th {
-  background: hsl(var(--muted) / 0.55);
+  background: hsl(var(--muted) / 0.45);
   color: hsl(var(--muted-foreground));
   font-size: 11px;
   font-weight: 600;
@@ -1395,7 +1437,7 @@ input[type="checkbox"] {
 
 .ndb-type-chip {
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: 0;
   background: hsl(var(--primary) / 0.1);
   color: hsl(var(--primary));
   font-size: 11px;
@@ -1412,9 +1454,9 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 
 .ndb-add-row-inputs {
@@ -1434,7 +1476,7 @@ input[type="checkbox"] {
   align-items: center;
   padding: 2px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 42%, transparent);
 }
 .ndb-segmented button {
@@ -1444,7 +1486,7 @@ input[type="checkbox"] {
   min-height: 24px;
   padding: 0 9px;
   border: 0;
-  border-radius: 3px;
+  border-radius: 0;
   background: transparent;
   color: hsl(var(--muted-foreground));
   font-size: 11.5px;
@@ -1454,7 +1496,7 @@ input[type="checkbox"] {
 .ndb-segmented button.is-active {
   background: hsl(var(--card));
   color: hsl(var(--foreground));
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  box-shadow: none;
 }
 
 .ndb-newkey-bar {
@@ -1507,7 +1549,7 @@ input[type="checkbox"] {
 
 .ndb-rtype {
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: 0;
   font-family: var(--font-mono, monospace);
   font-size: 9px;
   font-weight: 700;
@@ -1643,9 +1685,9 @@ input[type="checkbox"] {
 .ndb-mongo-editor-box { height: 165px; }
 
 .ndb-mongo-doc-card {
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
   overflow: hidden;
 }
 .ndb-mongo-doc-head {
@@ -1816,7 +1858,7 @@ input[type="checkbox"] {
   min-height: 26px;
   padding: 0 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 34%, transparent);
   color: hsl(var(--muted-foreground));
   font-size: 11.5px;
@@ -1833,7 +1875,7 @@ input[type="checkbox"] {
 .ndb-engine-picker-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 
 .ndb-engine-tile {
@@ -1843,21 +1885,20 @@ input[type="checkbox"] {
   justify-content: center;
   gap: 4px;
   padding: 9px 6px 8px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius-lg);
-  background: hsl(var(--card));
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
   color: hsl(var(--card-foreground));
   cursor: pointer;
   text-align: center;
   transition: border-color 120ms ease, background 120ms ease;
 }
 .ndb-engine-tile:hover {
-  border-color: hsl(var(--primary) / 0.65);
-  background: hsl(var(--muted) / 0.6);
+  background: var(--plugin-surface-hover);
 }
 .ndb-engine-tile.is-selected {
   border-color: hsl(var(--primary));
-  background: hsl(var(--primary) / 0.08);
+  background: hsl(var(--primary) / 0.1);
 }
 .ndb-engine-tile.is-catalog { opacity: 0.78; }
 .ndb-engine-tile-mark { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; }
@@ -1875,9 +1916,9 @@ input[type="checkbox"] {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 .ndb-selected-engine-info {
   display: flex;
@@ -1894,9 +1935,9 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--muted) / 0.2);
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 
 .ndb-form-grid {
@@ -1985,20 +2026,27 @@ input[type="checkbox"] {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: 0;
   font-size: 12px;
-  border: 1px solid var(--plugin-border);
+  border: 0;
+  border-left: 2px solid var(--plugin-hairline-strong);
+  background: var(--plugin-surface-subtle);
 }
 .ndb-banner-inline { margin: 8px 12px 0; flex-shrink: 0; }
 .ndb-banner-success {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+  border-left-color: var(--plugin-ok);
   color: var(--plugin-ok);
+}
+.ndb-banner-warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-left-color: var(--plugin-warn);
+  color: var(--plugin-warn);
 }
 .ndb-banner-error {
   background: hsl(var(--destructive) / 0.1);
-  border-color: hsl(var(--destructive) / 0.35);
+  border-left-color: hsl(var(--destructive));
   color: hsl(var(--destructive));
 }
 
@@ -2010,7 +2058,7 @@ input[type="checkbox"] {
   padding: 10px 12px 8px;
   border: 0;
   border-top: none;
-  border-radius: 6px;
+  border-radius: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 36%, transparent);
   transition: background 140ms ease;
 }
@@ -2045,7 +2093,7 @@ input[type="checkbox"] {
   margin: 0;
   padding: 12px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 30%, transparent);
   font-size: 12px;
   line-height: 1.55;
@@ -2056,7 +2104,7 @@ input[type="checkbox"] {
 .ndb-card-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ndb-history-card {
@@ -2064,9 +2112,9 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 .ndb-history-meta {
   display: flex;
@@ -2210,7 +2258,7 @@ input[type="checkbox"] {
 
 .ndb-ro-mini {
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: 0;
   background: rgba(245, 158, 11, 0.16);
   color: var(--plugin-warn);
   font-size: 9px;
@@ -2223,7 +2271,7 @@ input[type="checkbox"] {
   align-items: center;
   padding: 1px 5px;
   border: 0;
-  border-radius: 3px;
+  border-radius: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 62%, transparent);
   color: hsl(var(--muted-foreground));
   font-size: 10px;
@@ -2443,8 +2491,8 @@ input[type="checkbox"] {
 .ndb-explain-cost-bar {
   display: inline-block;
   width: 54px;
-  height: 6px;
-  border-radius: 999px;
+  height: 5px;
+  border-radius: 0;
   background: hsl(var(--muted));
   overflow: hidden;
 }
@@ -2452,7 +2500,7 @@ input[type="checkbox"] {
   display: block;
   height: 100%;
   background: var(--plugin-ok);
-  border-radius: 999px;
+  border-radius: 0;
 }
 .ndb-explain-cost-fill.is-med { background: var(--plugin-warn); }
 .ndb-explain-cost-fill.is-high { background: hsl(var(--destructive)); }
@@ -2474,7 +2522,7 @@ input[type="checkbox"] {
 .ndb-info-cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .ndb-info-card {
@@ -2482,9 +2530,9 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius-lg);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 
 .ndb-info-card-title {
@@ -2578,8 +2626,8 @@ input[type="checkbox"] {
 .ndb-schema-bar {
   display: inline-block;
   width: 80px;
-  height: 6px;
-  border-radius: 999px;
+  height: 5px;
+  border-radius: 0;
   background: hsl(var(--muted));
   overflow: hidden;
 }
@@ -2587,7 +2635,7 @@ input[type="checkbox"] {
   display: block;
   height: 100%;
   background: hsl(var(--primary));
-  border-radius: 999px;
+  border-radius: 0;
 }
 
 /* Schema Diff Checklist, Table Chips & Restore/Transfer Progress */
@@ -2640,9 +2688,9 @@ input[type="checkbox"] {
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
   font-size: 11px;
   cursor: pointer;
 }
@@ -2660,15 +2708,15 @@ input[type="checkbox"] {
 }
 .ndb-progress-track {
   width: 100%;
-  height: 7px;
-  border-radius: 999px;
+  height: 5px;
+  border-radius: 0;
   background: hsl(var(--muted));
   overflow: hidden;
 }
 .ndb-progress-fill {
   height: 100%;
   background: hsl(var(--primary));
-  border-radius: 999px;
+  border-radius: 0;
   transition: width 150ms ease;
 }
 
@@ -2690,9 +2738,9 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
-  background: hsl(var(--card));
+  border: 0;
+  border-radius: 0;
+  background: var(--plugin-surface-subtle);
 }
 
 .ndb-create-col-flags {
@@ -2708,17 +2756,17 @@ input[type="checkbox"] {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--plugin-border);
+  border-bottom: 1px solid var(--plugin-hairline);
   overflow-x: auto;
   flex-shrink: 0;
 }
 
 .ndb-graph-chip {
-  border: 1px solid var(--plugin-border);
-  border-radius: 999px;
-  padding: 2px 9px;
+  border: 0;
+  border-radius: 0;
+  padding: 2px 8px;
   font-size: 11px;
-  background: hsl(var(--card));
+  background: var(--plugin-surface-subtle);
   color: hsl(var(--foreground));
   cursor: pointer;
   white-space: nowrap;
@@ -2785,11 +2833,11 @@ input[type="checkbox"] {
 }
 
 .ndb-doc-card {
-  border: 1px solid var(--plugin-border);
-  border-radius: var(--plugin-radius);
+  border: 0;
+  border-radius: 0;
   margin: 8px 10px;
   overflow: hidden;
-  background: hsl(var(--card));
+  background: var(--plugin-surface-subtle);
 }
 
 .ndb-doc-card-head {
@@ -2879,10 +2927,10 @@ input[type="checkbox"] {
 .ndb-bi-card-title-group h3{font-size:13.5px;font-weight:600;color:hsl(var(--foreground))}
 .ndb-bi-card-title-group p{font-size:11.5px}
 .ndb-bi-card-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}
-.ndb-bi-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:5px 8px;border:0;border-radius:4px;background:color-mix(in srgb,hsl(var(--muted)) 24%,transparent)}
+.ndb-bi-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:5px 8px;border:0;border-radius:0;background:color-mix(in srgb,hsl(var(--muted)) 24%,transparent)}
 .ndb-bi-controls.is-compact{padding:4px 6px;gap:5px}
 .ndb-bi-ctrl{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:hsl(var(--muted-foreground))}
-.ndb-bi-ctrl select{width:auto;min-height:24px;max-width:150px;padding:2px 7px;border:0;border-radius:4px;background:color-mix(in srgb,hsl(var(--muted)) 48%,transparent);color:hsl(var(--foreground));font-size:11px;cursor:pointer}
+.ndb-bi-ctrl select{width:auto;min-height:24px;max-width:150px;padding:2px 7px;border:0;border-radius:0;background:color-mix(in srgb,hsl(var(--muted)) 48%,transparent);color:hsl(var(--foreground));font-size:11px;cursor:pointer}
 .ndb-bi-ctrl select:hover,.ndb-bi-ctrl select:focus{background:color-mix(in srgb,hsl(var(--muted)) 76%,transparent)}
 .ndb-bi-sql-drawer{display:flex;flex-direction:column;gap:6px;padding-top:4px}
 .ndb-bi-sql-editor-box{height:110px;border:1px solid var(--plugin-hairline);border-radius:0;overflow:hidden}
@@ -2891,7 +2939,7 @@ input[type="checkbox"] {
 .ndb-bi-chart-loading{display:flex;align-items:center;justify-content:center;gap:8px;min-height:200px;color:hsl(var(--muted-foreground));font-size:12px}
 .ndb-bi-insights{display:flex;flex-direction:column;gap:4px;padding-top:8px;border-top:1px solid var(--plugin-hairline)}
 .ndb-bi-insight-list{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:3px;font-size:12px;color:hsl(var(--foreground))}
-.ndb-bi-filter-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:0;border-radius:3px;background:color-mix(in srgb,hsl(var(--primary)) 14%,transparent);color:hsl(var(--primary));font-size:11px;font-weight:500;cursor:pointer}
+.ndb-bi-filter-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:0;border-radius:0;background:color-mix(in srgb,hsl(var(--primary)) 14%,transparent);color:hsl(var(--primary));font-size:11px;font-weight:500;cursor:pointer}
 .ndb-bi-filter-chip:hover{background:color-mix(in srgb,hsl(var(--primary)) 22%,transparent)}
 .ndb-bi-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:44px 20px;border:0;border-radius:0;background:color-mix(in srgb,hsl(var(--muted)) 18%,transparent)}
 .ndb-bi-empty h3{font-size:15px;font-weight:600}
@@ -2907,6 +2955,6 @@ input[type="checkbox"] {
 .ndb-inline-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .ndb-param-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
 .ndb-param-field{display:flex;flex-direction:column;gap:4px;font-size:11px}
-.ndb-sql-preview{margin:0;padding:8px 10px;border-radius:4px;background:hsl(var(--background) / 0.7);font-size:11px;overflow-x:auto;white-space:pre-wrap}
+.ndb-sql-preview{margin:0;padding:8px 10px;border-radius:0;background:hsl(var(--background) / 0.7);font-size:11px;overflow-x:auto;white-space:pre-wrap}
 .ndb-dep-list{display:flex;flex-wrap:wrap;gap:6px}
 .ndb-picker-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;font-size:11px;font-variant-numeric:tabular-nums}

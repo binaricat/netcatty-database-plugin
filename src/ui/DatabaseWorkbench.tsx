@@ -2825,17 +2825,20 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             </span>
           )}
 
-          {/* Read-Only Safe Mode compact toggle */}
+          {/* Read-Only / Writable compact session control (DBX ReadOnlySessionControl style) */}
           {activeSession && (
             <button
               type="button"
-              className={`ndb-btn ndb-btn-sm ndb-topbar-compact-btn ${activeSession.connection.readOnly ? 'ndb-btn-amber' : 'ndb-btn-ghost'}`}
+              className={`ndb-rw-toggle ${activeSession.connection.readOnly ? 'is-readonly' : 'is-writable'}`}
+              aria-pressed={Boolean(activeSession.connection.readOnly)}
               title={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
               aria-label={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
               onClick={() => handleToggleReadOnly(activeSession.connectionId)}
             >
-              <Icon name="shield" />
-              {activeSession.connection.readOnly ? 'RO' : 'RW'}
+              <Icon name={activeSession.connection.readOnly ? 'lock' : 'unlock'} />
+              <span className="ndb-rw-toggle-label">
+                {activeSession.connection.readOnly ? t('Read-Only') : t('Writable')}
+              </span>
             </button>
           )}
 
