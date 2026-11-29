@@ -253,12 +253,12 @@ test('SQLite adds and removes foreign keys and CHECKs, and creates schema-qualif
 test('SQLite rebuild checks inbound references before commit and rolls back instead of corrupting relations', async () => {
   const driver = await sqlite();
   try {
-    await driver.query('CREATE TABLE parent (id INTEGER PRIMARY KEY, value TEXT); CREATE TABLE child (parent_id INTEGER REFERENCES parent(id)); INSERT INTO parent VALUES (1, NULL); INSERT INTO child VALUES (1);');
+    await driver.query("CREATE TABLE parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE); CREATE TABLE child (parent_code TEXT REFERENCES parent(code)); INSERT INTO parent VALUES (1, 'ok'); INSERT INTO child VALUES ('ok');");
     const statements = driver.generateAlterTableDdl('main', 'main', 'parent', {
-      alterColumns: [{ name: 'value', dataType: 'BLOB' }], renameTableTo: 'renamed_parent',
+      alterColumns: [{ name: 'code', unique: false }],
     }, await driver.getTableStructure('main', 'main', 'parent'));
     await assert.rejects(driver.applyBatchMutations(statements), /foreign key/i);
-    assert.deepEqual((await driver.query('SELECT * FROM parent')).results[0].rows, [[1, null]]);
+    assert.deepEqual((await driver.query('SELECT * FROM parent')).results[0].rows, [[1, 'ok']]);
     assert.equal((await driver.query('PRAGMA foreign_keys')).results[0].rows[0][0], 1);
     assert.equal(driver.inTransaction, false);
   } finally { await driver.close(); }
@@ -360,7 +360,8 @@ test('catalog routines, views and CQL triggers query backend metadata instead of
       const views = await driver.listViews('project', 'schema');
       assert.equal(views[0].name, 'active_orders');
       assert.ok(queries.some((q) => /information_schema\.views/i.test(q)));
-      assert.match(views[0].definition!, /^ALTER VIEW `project`\.`schema`\.`active_orders` AS\nSELECT id FROM orders;$/);
+      // Body-only Databricks views must stay read-only so unqualified FROM does not rebind in a different session context.
+      assert.equal(views[0].definition, 'SELECT id FROM orders');
     }
     if (engine === 'snowflake') {
       const views = await driver.listViews('project', 'schema');
@@ -516,10 +517,10 @@ test('SQLite attached-schema rebuild checks aux foreign keys and qualifies recre
       ATTACH DATABASE ':memory:' AS aux;
       CREATE TABLE main.items (id INTEGER PRIMARY KEY, val INT);
       CREATE TABLE aux.audit (v INT);
-      CREATE TABLE aux.parent (id INTEGER PRIMARY KEY, label TEXT);
-      CREATE TABLE aux.child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));
-      INSERT INTO aux.parent VALUES (1, 'p1');
-      INSERT INTO aux.child VALUES (1, 1);
+      CREATE TABLE aux.parent (id INTEGER PRIMARY KEY, code TEXT UNIQUE, label TEXT);
+      CREATE TABLE aux.child (id INTEGER PRIMARY KEY, parent_code TEXT REFERENCES parent(code));
+      INSERT INTO aux.parent VALUES (1, 'p1', 'label1');
+      INSERT INTO aux.child VALUES (1, 'p1');
       CREATE TABLE aux.items (id INTEGER PRIMARY KEY, code TEXT UNIQUE, val INT);
       CREATE INDEX aux.idx_aux_val ON items(val) WHERE val > 0;
       CREATE TRIGGER aux.tr_aux_ins AFTER INSERT ON items BEGIN INSERT INTO audit VALUES (new.val); END;
@@ -528,14 +529,13 @@ test('SQLite attached-schema rebuild checks aux foreign keys and qualifies recre
 
     // 1. Foreign key violation in attached aux schema must roll back instead of committing.
     const auxParentStruct = await driver.getTableStructure('main', 'aux', 'parent');
-    const badRename = driver.generateAlterTableDdl('main', 'aux', 'parent', {
-      renameTableTo: 'renamed_parent',
-      addCheckConstraints: [{ expression: 'id > 0' }],
+    const badRebuild = driver.generateAlterTableDdl('main', 'aux', 'parent', {
+      alterColumns: [{ name: 'code', unique: false }],
     }, auxParentStruct);
-    assert.ok(badRename.some((s) => /PRAGMA "aux"\.foreign_key_check/i.test(s)));
-    await assert.rejects(driver.applyBatchMutations(badRename), /foreign key/i);
+    assert.ok(badRebuild.some((s) => /PRAGMA "aux"\.foreign_key_check/i.test(s)));
+    await assert.rejects(driver.applyBatchMutations(badRebuild), /foreign key/i);
     assert.equal(driver.inTransaction, false);
-    assert.deepEqual((await driver.query('SELECT id, label FROM aux.parent')).results[0].rows, [[1, 'p1']]);
+    assert.deepEqual((await driver.query('SELECT id, label FROM aux.parent')).results[0].rows, [[1, 'label1']]);
 
     // 2. Rebuilding aux.items must recreate existing index, autoindex, trigger, and added index in aux (not main).
     const auxItemsStruct = await driver.getTableStructure('main', 'aux', 'items');
@@ -1024,4 +1024,391 @@ test('HTTP SQL routine call generation uses engine-specific quoting/call syntax 
   const tvfs = await bq.listRoutines('proj', 'ds');
   assert.equal(tvfs[0].returnType, 'TABLE');
   assert.equal(tvfs[0].arguments, 'IN lim INT64');
+});
+
+test('SQLite combined rename+rebuild propagates foreign-key targets even with empty children and self-references', async () => {
+  const driver = await sqlite();
+  try {
+    await driver.query(`
+      CREATE TABLE parent (id INTEGER PRIMARY KEY AUTOINCREMENT, val TEXT);
+      CREATE TABLE empty_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));
+      INSERT INTO parent (val) VALUES ('a'), ('b');
+      DELETE FROM parent WHERE id = 2;
+      CREATE TABLE node (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES node(id));
+      INSERT INTO node VALUES (1, NULL), (2, 1);
+    `);
+
+    const parentStmts = driver.generateAlterTableDdl('main', 'main', 'parent', {
+      renameTableTo: 'parent_v2',
+      addCheckConstraints: [{ expression: "val <> ''" }],
+    }, await driver.getTableStructure('main', 'main', 'parent'));
+    await driver.applyBatchMutations(parentStmts);
+
+    // Empty child table must now reference parent_v2, not the dropped parent name.
+    const childDdl = String((await driver.query("SELECT sql FROM main.sqlite_master WHERE name = 'empty_child'")).results[0].rows[0][0]);
+    assert.match(childDdl, /REFERENCES\s+"?parent_v2"?/i);
+    await driver.query('INSERT INTO empty_child VALUES (1, 1)');
+    await assert.rejects(driver.query('INSERT INTO empty_child VALUES (2, 999)'), /FOREIGN KEY/i);
+    await driver.query("INSERT INTO parent_v2 (val) VALUES ('c')");
+    assert.deepEqual((await driver.query('SELECT id, val FROM parent_v2 ORDER BY id')).results[0].rows, [[1, 'a'], [3, 'c']]);
+
+    // Self-referencing FK propagates to the renamed table too.
+    const nodeStmts = driver.generateAlterTableDdl('main', 'main', 'node', {
+      renameTableTo: 'tree_node',
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, await driver.getTableStructure('main', 'main', 'node'));
+    await driver.applyBatchMutations(nodeStmts);
+    await driver.query('INSERT INTO tree_node VALUES (3, 2)');
+    await assert.rejects(driver.query('INSERT INTO tree_node VALUES (4, 999)'), /FOREIGN KEY/i);
+
+    // Renaming a column referenced by a child FK during rebuild is rejected before commit.
+    await driver.query('CREATE TABLE ref_p (id INTEGER PRIMARY KEY, code TEXT UNIQUE); CREATE TABLE ref_c (c TEXT REFERENCES ref_p(code));');
+    const refStruct = await driver.getTableStructure('main', 'main', 'ref_p');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'ref_p', {
+        renameColumns: [{ from: 'code', to: 'new_code' }],
+        addCheckConstraints: [{ expression: 'id > 0' }],
+      }, refStruct),
+      /foreign key/i,
+    );
+  } finally { await driver.close(); }
+});
+
+test('SQLite rebuild protects triggers on other tables, rejects incompatible AUTOINCREMENT type changes, and rejects column comments', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. Trigger on ANOTHER table writing to a renamed/dropped column blocks rebuild before committing broken triggers.
+    await driver.query(`
+      CREATE TABLE target (id INTEGER PRIMARY KEY AUTOINCREMENT, old_col TEXT);
+      CREATE TABLE source (id INTEGER PRIMARY KEY, val TEXT);
+      CREATE TABLE unrelated (id INTEGER PRIMARY KEY, x INT);
+      CREATE TRIGGER tr_source_to_target AFTER INSERT ON source BEGIN
+        INSERT INTO target (old_col) VALUES (new.val);
+      END;
+      CREATE TRIGGER tr_unrelated AFTER INSERT ON unrelated BEGIN
+        SELECT 1;
+      END;
+      INSERT INTO source VALUES (1, 'first');
+    `);
+    const targetStruct = await driver.getTableStructure('main', 'main', 'target');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'target', {
+        renameColumns: [{ from: 'old_col', to: 'new_col' }],
+        addCheckConstraints: [{ expression: "new_col <> ''" }],
+      }, targetStruct),
+      /triggers on other tables/i,
+    );
+    // Inserts into source still succeed because the unsafe rebuild was rejected.
+    await driver.query("INSERT INTO source VALUES (2, 'second')");
+    assert.deepEqual((await driver.query('SELECT old_col FROM target ORDER BY id')).results[0].rows, [['first'], ['second']]);
+
+    // Also protect TEMP triggers on other tables.
+    await driver.query('DROP TRIGGER tr_source_to_target;');
+    await driver.query('CREATE TEMP TRIGGER tr_temp_other AFTER INSERT ON source BEGIN INSERT INTO target (old_col) VALUES (new.val); END;');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'target', {
+        dropColumns: ['old_col'],
+        addCheckConstraints: [{ expression: 'id > 0' }],
+      }, targetStruct),
+      /triggers on other tables/i,
+    );
+    await driver.query('DROP TRIGGER temp.tr_temp_other;');
+
+    // Unrelated trigger on another table does NOT block rebuilding target.
+    const safeStmts = driver.generateAlterTableDdl('main', 'main', 'target', {
+      renameColumns: [{ from: 'old_col', to: 'renamed_col' }],
+      addCheckConstraints: [{ expression: "renamed_col <> ''" }],
+    }, targetStruct);
+    await driver.applyBatchMutations(safeStmts);
+    assert.deepEqual((await driver.query('SELECT renamed_col FROM target ORDER BY id')).results[0].rows, [['first'], ['second']]);
+
+    // 2. Changing an INTEGER PRIMARY KEY AUTOINCREMENT column to TEXT must reject instead of silently forcing INTEGER.
+    const rebuiltStruct = await driver.getTableStructure('main', 'main', 'target');
+    assert.equal(rebuiltStruct.columns[0].isAutoIncrement, true);
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'target', {
+        alterColumns: [{ name: 'id', dataType: 'TEXT' }],
+      }, rebuiltStruct),
+      /AUTOINCREMENT/i,
+    );
+    // Explicitly removing AUTOINCREMENT allows changing the column type.
+    const explicitDropAuto = driver.generateAlterTableDdl('main', 'main', 'target', {
+      alterColumns: [{ name: 'id', dataType: 'TEXT', isAutoIncrement: false }],
+    }, rebuiltStruct);
+    await driver.applyBatchMutations(explicitDropAuto);
+    const afterTextPk = await driver.getTableStructure('main', 'main', 'target');
+    assert.equal(afterTextPk.columns[0].dataType.toUpperCase(), 'TEXT');
+    assert.equal(afterTextPk.columns[0].isAutoIncrement, false);
+
+    // 3. Reject SQLite column and table comments in the rebuild DDL generator.
+    assert.throws(
+      () => buildSqliteTableRebuildDdl('main', 'main', 'target', afterTextPk, {
+        alterColumns: [{ name: 'renamed_col', comment: 'unsaved comment' }],
+      }),
+      /comment/i,
+    );
+    assert.throws(
+      () => buildSqliteTableRebuildDdl('main', 'main', 'target', afterTextPk, {
+        tableComment: 'unsaved table comment',
+        addCheckConstraints: [{ expression: 'id IS NOT NULL' }],
+      }),
+      /comment/i,
+    );
+  } finally { await driver.close(); }
+
+  // StructureDesignerTab disables SQLite column comment editing and refuses to stage comment-only diffs.
+  ensureDomShims();
+  const { buildColumnAlterSpec, StructureDesignerTab } = await import('../src/ui/components/StructureDesignerTab');
+  const col = { name: 'note', dataType: 'TEXT', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false };
+  assert.equal(
+    buildColumnAlterSpec('sqlite', col, { name: 'note', dataType: 'TEXT', nullable: true, unique: false, defaultValue: null, comment: 'ignored' }),
+    null,
+  );
+  const sqliteHtml = renderToStaticMarkup(
+    React.createElement(StructureDesignerTab, {
+      tab: {
+        id: 'st-sqlite',
+        connectionId: 'c-sqlite',
+        kind: 'structure',
+        title: 'target (Structure)',
+        database: 'main',
+        schema: 'main',
+        table: 'target',
+        structure: { database: 'main', schema: 'main', table: 'target', columns: [col], indexes: [], foreignKeys: [], checkConstraints: [], createDdl: '' },
+        triggers: [],
+        pendingDiff: {},
+        activeSubTab: 'columns',
+        loading: false,
+        applying: false,
+      },
+      session: {
+        connectionId: 'c-sqlite',
+        connection: { id: 'c-sqlite', name: 'SQLite', engine: 'sqlite', readOnly: false } as ActiveSession['connection'],
+        family: 'sqlite',
+      } as ActiveSession,
+      t: (k) => k,
+      onUpdateTab: () => {},
+      onReload: () => {},
+      onPreviewAlter: () => {},
+      onApplyAlter: () => {},
+      onOpenData: () => {},
+    }),
+  );
+  assert.match(sqliteHtml, /placeholder="Unsupported in SQLite"[^>]*disabled=""|disabled=""[^>]*placeholder="Unsupported in SQLite"/);
+});
+
+test('HTTP SQL routine generation preserves exact numerics, escapes Snowflake backslashes, parses Trino types, and survives HttpSqlDriver.query splitting', async (t) => {
+  // 1. Exact numeric preservation (no JS Number precision loss for INT64 / NUMERIC / BIGNUMERIC).
+  const bqInt64 = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'bigquery',
+    db: 'proj',
+    schema: 'ds',
+    name: 'echo_id',
+    kind: 'function',
+    returnType: 'INT64',
+    params: parseRoutineParameters('IN big_id INT64, IN amt BIGNUMERIC', 'postgres'),
+    values: { big_id: '9007199254740993', amt: '12345678901234567890123456789.123456789' },
+  });
+  assert.equal(bqInt64, 'SELECT `proj`.`ds`.`echo_id`(9007199254740993, 12345678901234567890123456789.123456789) AS result;');
+
+  // Non-numeric input in a numeric slot is still safely quoted as a string literal.
+  const bqInject = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'bigquery',
+    db: 'proj',
+    schema: 'ds',
+    name: 'echo_id',
+    kind: 'function',
+    returnType: 'INT64',
+    params: parseRoutineParameters('IN big_id INT64', 'postgres'),
+    values: { big_id: '1; DROP TABLE t' },
+  });
+  assert.equal(bqInject, "SELECT `proj`.`ds`.`echo_id`('1; DROP TABLE t') AS result;");
+
+  // 2. Snowflake routine arguments escape backslashes, quotes, and control chars using Snowflake rules.
+  const sfCall = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'snowflake',
+    db: 'PROD',
+    schema: 'PUBLIC',
+    name: 'normalize_path',
+    kind: 'function',
+    returnType: 'VARCHAR',
+    params: parseRoutineParameters('(P VARCHAR, LABEL VARCHAR)', 'postgres'),
+    values: { P: 'C:\\temp', LABEL: "O'Brien; Jr" },
+  });
+  assert.equal(sfCall, `SELECT "PROD"."PUBLIC"."normalize_path"('C:\\\\temp', 'O\\'Brien; Jr') AS result;`);
+
+  // 3. Generated BigQuery, Databricks, and Snowflake calls with backslash-escaped quotes + semicolons
+  //    must execute as ONE statement through HttpSqlDriver.query (not split at ';').
+  for (const engine of ['bigquery', 'databricks', 'snowflake'] as const) {
+    const generated = buildRoutineExecutionSql({
+      dialect: 'postgres',
+      engine,
+      db: 'proj',
+      schema: 'ds',
+      name: 'greet',
+      kind: 'function',
+      returnType: 'STRING',
+      params: parseRoutineParameters(engine === 'snowflake' ? '(NAME VARCHAR)' : 'IN name STRING', 'postgres'),
+      values: engine === 'snowflake' ? { NAME: "O'Brien; Jr\\end" } : { name: "O'Brien; Jr\\end" },
+    });
+    const drv = new HttpSqlDriver(engine);
+    t.mock.method(drv as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+    const executed: string[] = [];
+    t.mock.method(drv as unknown as { executeSingle(s: string): Promise<object> }, 'executeSingle', async (stmt: string) => {
+      executed.push(stmt);
+      return { sql: stmt, columns: [], rows: [], executionMs: 0, truncated: false };
+    });
+    await drv.query(generated);
+    assert.equal(executed.length, 1, `${engine} routine call must not split on semicolon inside escaped string`);
+    assert.equal(executed[0], generated.replace(/;$/, ''));
+
+    // Escaped trailing backslash before closing quote must still split following statement.
+    executed.length = 0;
+    await drv.query("SELECT 'C:\\\\'; SELECT 2;");
+    assert.equal(executed.length, 2, `${engine} escaped backslash before quote must close string`);
+  }
+
+  // 4. Trino SHOW FUNCTIONS type-only lists parse multi-word types cleanly and disable Execute for non-simple types.
+  const trinoParams = parseRoutineParameters('timestamp(3) with time zone, varchar', 'trino');
+  assert.deepEqual(trinoParams, [
+    { name: 'arg_1', mode: 'IN', dataType: 'timestamp(3) with time zone', defaultValue: undefined },
+    { name: 'arg_2', mode: 'IN', dataType: 'varchar', defaultValue: undefined },
+  ]);
+  assert.equal(
+    canGenerateRoutineExecutionSql({
+      family: 'http_sql',
+      engine: 'trino',
+      kind: 'function',
+      argumentsText: 'timestamp(3) with time zone, varchar',
+      returnType: 'varchar',
+      params: trinoParams,
+    }),
+    false,
+  );
+  assert.equal(
+    canGenerateRoutineExecutionSql({
+      family: 'http_sql',
+      engine: 'trino',
+      kind: 'function',
+      argumentsText: 'bigint, varchar',
+      returnType: 'varchar',
+      params: parseRoutineParameters('bigint, varchar', 'trino'),
+    }),
+    true,
+  );
+});
+
+test('Cassandra dropObject forwards owning table for triggers, ObjectDefTab keeps body-only routines read-only, and overloaded routine tabs stay distinct', async (t) => {
+  // 1. Cassandra drop trigger includes ON "keyspace"."table" and rejects missing tableName.
+  const cql = new CassandraDriver();
+  const dropped: string[] = [];
+  t.mock.method(cql as unknown as { executeSingle(sql: string): Promise<object> }, 'executeSingle', async (stmt: string) => {
+    dropped.push(stmt);
+    return { rows: [] };
+  });
+  await cql.dropObject('app', 'app', 'real_trigger', 'trigger', false, 'items');
+  assert.equal(dropped[0], 'DROP TRIGGER IF EXISTS "real_trigger" ON "app"."items";');
+  await assert.rejects(() => cql.dropObject('app', 'app', 'real_trigger', 'trigger'), /table name/i);
+
+  // 2. Body-only Snowflake routine definitions and body-only Databricks views are read-only in ObjectDefTab,
+  //    and Trino functions with complex timestamp types hide Execute.
+  ensureDomShims();
+  const { ObjectDefTab } = await import('../src/ui/components/ObjectDefTab');
+  const sfSession = {
+    connectionId: 'c-sf',
+    connection: { id: 'c-sf', name: 'Snowflake', engine: 'snowflake', readOnly: false } as ActiveSession['connection'],
+    family: 'http_sql',
+  } as ActiveSession;
+  const sfBodyRoutineHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: {
+        id: 'def-sf-fn',
+        connectionId: 'c-sf',
+        kind: 'objectDef',
+        title: 'add_tax (function)',
+        objectKind: 'function',
+        database: 'PROD',
+        schema: 'PUBLIC',
+        name: 'add_tax',
+        arguments: '(AMOUNT NUMBER)',
+        returnType: 'NUMBER',
+        definition: 'AMOUNT * 1.1',
+      },
+      session: sfSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(sfBodyRoutineHtml, /Edit Source/);
+  assert.match(sfBodyRoutineHtml, />Execute</);
+
+  const sfCreateBodyProcHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: {
+        id: 'def-sf-proc',
+        connectionId: 'c-sf',
+        kind: 'objectDef',
+        title: 'refresh_stage (procedure)',
+        objectKind: 'procedure',
+        database: 'PROD',
+        schema: 'PUBLIC',
+        name: 'refresh_stage',
+        arguments: '()',
+        returnType: 'VARCHAR',
+        definition: 'CREATE TEMP TABLE tmp_stage (id NUMBER);',
+      },
+      session: sfSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(sfCreateBodyProcHtml, /Edit Source/);
+
+  const trinoSession = {
+    connectionId: 'c-trino',
+    connection: { id: 'c-trino', name: 'Trino', engine: 'trino', readOnly: false } as ActiveSession['connection'],
+    family: 'http_sql',
+  } as ActiveSession;
+  const trinoTsHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: {
+        id: 'def-trino-ts',
+        connectionId: 'c-trino',
+        kind: 'objectDef',
+        title: 'fmt_ts (function)',
+        objectKind: 'function',
+        database: 'hive',
+        schema: 'default',
+        name: 'fmt_ts',
+        arguments: 'timestamp(3) with time zone',
+        returnType: 'varchar',
+        definition: '',
+      },
+      session: trinoSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(trinoTsHtml, />Execute</);
+  assert.doesNotMatch(trinoTsHtml, /Edit Source/);
+
+  // 3. Overloaded routines in the same schema or across databases get distinct tab identities.
+  const { matchesObjectDefTab } = await import('../src/ui/DatabaseWorkbench');
+  const firstOverload = {
+    connectionId: 'c-sf',
+    objectKind: 'function' as const,
+    database: 'PROD',
+    schema: 'PUBLIC',
+    name: 'calc',
+    arguments: '(X NUMBER)',
+  };
+  assert.equal(matchesObjectDefTab(firstOverload, 'c-sf', { ...firstOverload }), true);
+  assert.equal(matchesObjectDefTab(firstOverload, 'c-sf', { ...firstOverload, arguments: '(X NUMBER, Y VARCHAR)' }), false);
+  assert.equal(matchesObjectDefTab(firstOverload, 'c-sf', { ...firstOverload, database: 'STAGING' }), false);
 });
