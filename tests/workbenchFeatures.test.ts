@@ -9,7 +9,7 @@ import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
 import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDialect';
 import type { ColumnStructure, RelationalDriver, SchemaSnapshot } from '../src/drivers/types';
-import { diffSchemas } from '../src/sql/schemaDiff';
+import { diffSchemas, diffSourceToTarget } from '../src/sql/schemaDiff';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
 import {
   buildEngineDropObjectSql,
@@ -19,6 +19,7 @@ import {
   formatSnowflakeRoutineDropSignature,
   formatTrinoRoutineDropSignature,
   parseRoutineParameters,
+  resolveRoutineDropKind,
 } from '../src/sql/routineSql';
 import { executeTableImport } from '../src/ui/tableImport';
 import { createModalBridge, makeDefaultConnection } from '../src/ui/sessionManager';
@@ -2927,4 +2928,531 @@ test('Round-7 Schema Diff, SQL Server sp_rename, ClickHouse Nullable, HTTP views
     'DROP TRIGGER IF EXISTS "trg_replace" ON "app"."orders";',
     `CREATE TRIGGER "trg_replace" ON "app"."orders" USING 'org.example.V2';`,
   ]);
+});
+
+test('Round-8 Schema Diff fixes: target-qualified migrations, body-only routines, CHECK predicates, and Databricks TVFs', () => {
+  // 1. P1 #1: Cross-schema Snowflake diff migrates target toward source and NEVER qualifies destructive SQL with source.
+  const sfDriver = new HttpSqlDriver('snowflake');
+  const sourceSnap: SchemaSnapshot = {
+    dialect: 'trino',
+    database: 'PROD',
+    schema: 'SRC',
+    tables: [
+      {
+        database: 'PROD',
+        schema: 'SRC',
+        table: 'orders',
+        columns: [
+          { name: 'id', dataType: 'NUMBER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+        ],
+        indexes: [],
+        foreignKeys: [],
+        checkConstraints: [],
+        createDdl: 'CREATE TABLE "PROD"."SRC"."orders" ("id" NUMBER NOT NULL);',
+      },
+      {
+        database: 'PROD',
+        schema: 'SRC',
+        table: 'users',
+        columns: [
+          { name: 'id', dataType: 'NUMBER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+          { name: 'email', dataType: 'VARCHAR', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+        ],
+        indexes: [],
+        foreignKeys: [],
+        checkConstraints: [],
+        createDdl: '',
+      },
+    ],
+    views: [
+      {
+        name: 'v_shared',
+        database: 'PROD',
+        schema: 'SRC',
+        definition: 'CREATE OR REPLACE VIEW "PROD"."SRC"."v_shared" AS SELECT 2',
+      },
+    ],
+    routines: [
+      {
+        name: 'src_only_fn',
+        database: 'PROD',
+        schema: 'SRC',
+        kind: 'function',
+        arguments: '(A NUMBER)',
+        definition: 'A + 1',
+      },
+      {
+        name: 'shared_fn',
+        database: 'PROD',
+        schema: 'SRC',
+        kind: 'function',
+        arguments: '(A NUMBER)',
+        definition: 'CREATE OR REPLACE FUNCTION "PROD"."SRC"."shared_fn"(A NUMBER) RETURNS NUMBER AS $$ A + 2 $$',
+      },
+    ],
+  };
+  const targetSnap: SchemaSnapshot = {
+    dialect: 'trino',
+    database: 'PROD',
+    schema: 'TGT',
+    tables: [
+      {
+        database: 'PROD',
+        schema: 'TGT',
+        table: 'legacy_tgt_tbl',
+        columns: [
+          { name: 'id', dataType: 'NUMBER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+        ],
+        indexes: [],
+        foreignKeys: [],
+        checkConstraints: [],
+        createDdl: '',
+      },
+      {
+        database: 'PROD',
+        schema: 'TGT',
+        table: 'users',
+        columns: [
+          { name: 'id', dataType: 'NUMBER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+        ],
+        indexes: [],
+        foreignKeys: [],
+        checkConstraints: [],
+        createDdl: '',
+      },
+    ],
+    views: [
+      { name: 'legacy_tgt_view', database: 'PROD', schema: 'TGT', definition: 'SELECT 1' },
+      { name: 'v_shared', database: 'PROD', schema: 'TGT', definition: 'CREATE OR REPLACE VIEW "PROD"."TGT"."v_shared" AS SELECT 1' },
+    ],
+    routines: [
+      {
+        name: 'tgt_only_fn',
+        database: 'PROD',
+        schema: 'TGT',
+        kind: 'function',
+        arguments: '(A NUMBER)',
+        definition: 'A * 2',
+      },
+      {
+        name: 'shared_fn',
+        database: 'PROD',
+        schema: 'TGT',
+        kind: 'function',
+        arguments: '(A NUMBER)',
+        definition: 'CREATE OR REPLACE FUNCTION "PROD"."TGT"."shared_fn"(A NUMBER) RETURNS NUMBER AS $$ A + 1 $$',
+      },
+    ],
+  };
+
+  const crossDiff = diffSourceToTarget(sfDriver, sourceSnap, targetSnap);
+  // Source-only routine must NOT produce a DROP targeting SRC; it is an ADD toward target.
+  const srcOnlyItem = crossDiff.items.find((i) => i.table === 'src_only_fn');
+  assert.ok(srcOnlyItem);
+  assert.equal(srcOnlyItem.action, 'add');
+  assert.equal(srcOnlyItem.requiresManualRebuild, true);
+  assert.deepEqual(srcOnlyItem.sql, []);
+
+  // Target-only destructive drops MUST qualify with TGT, never SRC.
+  const tgtDropFn = crossDiff.items.find((i) => i.table === 'tgt_only_fn');
+  assert.ok(tgtDropFn);
+  assert.equal(tgtDropFn.action, 'drop');
+  assert.deepEqual(tgtDropFn.sql, ['DROP FUNCTION IF EXISTS "PROD"."TGT"."tgt_only_fn"(NUMBER);']);
+
+  const tgtDropTbl = crossDiff.items.find((i) => i.id === 'table:drop:legacy_tgt_tbl');
+  assert.ok(tgtDropTbl);
+  assert.deepEqual(tgtDropTbl.sql, ['DROP TABLE IF EXISTS "PROD"."TGT"."legacy_tgt_tbl";']);
+
+  const tgtDropView = crossDiff.items.find((i) => i.id === 'view:drop:legacy_tgt_view');
+  assert.ok(tgtDropView);
+  assert.deepEqual(tgtDropView.sql, ['DROP VIEW IF EXISTS "PROD"."TGT"."legacy_tgt_view";']);
+
+  // Added/altered tables target TGT, not SRC.
+  const addOrders = crossDiff.items.find((i) => i.id === 'table:add:orders');
+  assert.ok(addOrders && addOrders.sql.length === 1);
+  assert.match(addOrders.sql[0], /CREATE TABLE "PROD"\."TGT"\."orders"/);
+
+  const alterUsers = crossDiff.items.find((i) => i.id === 'col:add:users.email');
+  assert.ok(alterUsers && alterUsers.sql.length === 1);
+  assert.match(alterUsers.sql[0], /ALTER TABLE "PROD"\."TGT"\."users"/);
+
+  // Cross-namespace CREATE OR REPLACE view/routine DDL must stay manual instead of overwriting SRC.
+  const modSharedView = crossDiff.items.find((i) => i.id === 'view:modify:v_shared');
+  assert.ok(modSharedView && modSharedView.requiresManualRebuild === true);
+  assert.deepEqual(modSharedView.sql, []);
+  const modSharedFn = crossDiff.items.find((i) => i.table === 'shared_fn');
+  assert.ok(modSharedFn && modSharedFn.requiresManualRebuild === true);
+  assert.deepEqual(modSharedFn.sql, []);
+
+  // No emitted statement in the entire migration may reference the source schema.
+  for (const sql of crossDiff.migrationStatements) {
+    assert.doesNotMatch(sql, /"SRC"/);
+  }
+
+  // 2. P2 #3: Snowflake INFORMATION_SCHEMA routine handler bodies must not be emitted as executable SQL.
+  const sfBodyDiff = sfDriver.diffSchemas(
+    {
+      dialect: 'trino',
+      database: 'PROD',
+      schema: 'PUBLIC',
+      tables: [],
+      routines: [
+        { name: 'run_job', database: 'PROD', schema: 'PUBLIC', kind: 'procedure', arguments: '()', definition: 'BEGIN RETURN 1; END;' },
+      ],
+    },
+    {
+      dialect: 'trino',
+      database: 'PROD',
+      schema: 'PUBLIC',
+      tables: [],
+      routines: [
+        { name: 'inc', database: 'PROD', schema: 'PUBLIC', kind: 'function', arguments: '(A NUMBER)', definition: 'A + 1' },
+        { name: 'run_job', database: 'PROD', schema: 'PUBLIC', kind: 'procedure', arguments: '()', definition: 'BEGIN RETURN 2; END;' },
+        {
+          name: 'full_fn',
+          database: 'PROD',
+          schema: 'PUBLIC',
+          kind: 'function',
+          arguments: '(A NUMBER)',
+          definition: 'CREATE OR REPLACE FUNCTION "PROD"."PUBLIC"."full_fn"(A NUMBER) RETURNS NUMBER AS $$ A + 1 $$',
+        },
+      ],
+    },
+  );
+  const incItem = sfBodyDiff.items.find((i) => i.table === 'inc');
+  const jobItem = sfBodyDiff.items.find((i) => i.table === 'run_job');
+  const fullFnItem = sfBodyDiff.items.find((i) => i.table === 'full_fn');
+  assert.ok(incItem && incItem.requiresManualRebuild === true);
+  assert.deepEqual(incItem.sql, []);
+  assert.ok(jobItem && jobItem.requiresManualRebuild === true);
+  assert.deepEqual(jobItem.sql, []);
+  assert.doesNotMatch(sfBodyDiff.migrationSql, /A \+ 1;|BEGIN RETURN 2;/);
+  assert.ok(fullFnItem && !fullFnItem.requiresManualRebuild && fullFnItem.sql.length === 1);
+  assert.match(fullFnItem.sql[0], /^CREATE OR REPLACE FUNCTION/i);
+
+  // 3. P2 #4: Schema Diff detects CHECK predicate changes even when the constraint name is unchanged.
+  const sqliteCheckDiff = diffSchemas(
+    {
+      dialect: 'sqlite',
+      database: 'main',
+      schema: 'main',
+      tables: [
+        {
+          database: 'main',
+          schema: 'main',
+          table: 'items',
+          columns: [{ name: 'n', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'ck', expression: 'n > 1' }],
+          createDdl: 'CREATE TABLE items (n INTEGER NOT NULL, CONSTRAINT ck CHECK (n > 1));',
+        },
+      ],
+    },
+    {
+      dialect: 'sqlite',
+      database: 'main',
+      schema: 'main',
+      tables: [
+        {
+          database: 'main',
+          schema: 'main',
+          table: 'items',
+          columns: [{ name: 'n', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'ck', expression: 'n > 5' }],
+          createDdl: 'CREATE TABLE items (n INTEGER NOT NULL, CONSTRAINT ck CHECK (n > 5));',
+        },
+      ],
+    },
+  );
+  assert.equal(sqliteCheckDiff.modifiedTables.length, 1);
+  assert.equal(sqliteCheckDiff.items.length, 1);
+  assert.equal(sqliteCheckDiff.items[0].kind, 'check_constraint');
+  assert.equal(sqliteCheckDiff.items[0].action, 'modify');
+  assert.equal(sqliteCheckDiff.items[0].name, 'ck');
+  assert.equal(sqliteCheckDiff.items[0].requiresManualRebuild, true);
+  assert.deepEqual(sqliteCheckDiff.items[0].sql, []);
+  assert.match(sqliteCheckDiff.items[0].summary, /n > 1.*n > 5/);
+
+  const chCheckDiff = diffSchemas(
+    {
+      dialect: 'clickhouse',
+      database: 'analytics',
+      schema: 'analytics',
+      tables: [
+        {
+          database: 'analytics',
+          schema: 'analytics',
+          table: 'items',
+          columns: [{ name: 'n', dataType: 'Int32', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'ck', expression: 'n > 1' }],
+          createDdl: '',
+        },
+      ],
+    },
+    {
+      dialect: 'clickhouse',
+      database: 'analytics',
+      schema: 'analytics',
+      tables: [
+        {
+          database: 'analytics',
+          schema: 'analytics',
+          table: 'items',
+          columns: [{ name: 'n', dataType: 'Int32', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'ck', expression: 'n > 5' }],
+          createDdl: '',
+        },
+      ],
+    },
+  );
+  assert.equal(chCheckDiff.items.length, 1);
+  assert.equal(chCheckDiff.items[0].action, 'modify');
+  assert.ok(!chCheckDiff.items[0].requiresManualRebuild);
+  assert.deepEqual(chCheckDiff.items[0].sql, [
+    'ALTER TABLE `analytics`.`items` DROP CONSTRAINT IF EXISTS `ck`;',
+    'ALTER TABLE `analytics`.`items` ADD CONSTRAINT `ck` CHECK (n > 5);',
+  ]);
+
+  const sameCheckDiff = diffSchemas(
+    {
+      dialect: 'sqlite',
+      database: 'main',
+      schema: 'main',
+      tables: [
+        {
+          database: 'main',
+          schema: 'main',
+          table: 'items',
+          columns: [{ name: 'n', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'ck', expression: 'CHECK ((n > 1))' }],
+          createDdl: '',
+        },
+      ],
+    },
+    {
+      dialect: 'sqlite',
+      database: 'main',
+      schema: 'main',
+      tables: [
+        {
+          database: 'main',
+          schema: 'main',
+          table: 'items',
+          columns: [{ name: 'n', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'ck', expression: 'n > 1' }],
+          createDdl: '',
+        },
+      ],
+    },
+  );
+  assert.equal(sameCheckDiff.items.length, 0);
+  assert.equal(sameCheckDiff.modifiedTables.length, 0);
+
+  // 4. P2 #5: Databricks TVFs use DROP FUNCTION while BigQuery TVFs keep DROP TABLE FUNCTION via shared helper.
+  assert.equal(resolveRoutineDropKind('databricks', { kind: 'function', returnType: 'TABLE' }), 'function');
+  assert.equal(resolveRoutineDropKind('bigquery', { kind: 'function', returnType: 'TABLE' }), 'table_function');
+  const dbxDriver = new HttpSqlDriver('databricks');
+  const dbxDiff = dbxDriver.diffSchemas(
+    {
+      dialect: 'trino',
+      database: 'main',
+      schema: 'analytics',
+      tables: [],
+      routines: [
+        { name: 'my_tvf', database: 'main', schema: 'analytics', kind: 'function', returnType: 'TABLE' },
+      ],
+    },
+    {
+      dialect: 'trino',
+      database: 'main',
+      schema: 'analytics',
+      tables: [],
+      routines: [],
+    },
+  );
+  assert.equal(dbxDiff.items.length, 1);
+  assert.deepEqual(dbxDiff.items[0].sql, ['DROP FUNCTION IF EXISTS `main`.`analytics`.`my_tvf`;']);
+  assert.doesNotMatch(dbxDiff.migrationSql, /DROP TABLE FUNCTION/i);
+
+  const bqDriver = new HttpSqlDriver('bigquery');
+  const bqTvfDiff = bqDriver.diffSchemas(
+    {
+      dialect: 'trino',
+      database: 'my-proj',
+      schema: 'ds',
+      tables: [],
+      routines: [
+        { name: 'my_tvf', database: 'my-proj', schema: 'ds', kind: 'function', returnType: 'TABLE' },
+      ],
+    },
+    {
+      dialect: 'trino',
+      database: 'my-proj',
+      schema: 'ds',
+      tables: [],
+      routines: [],
+    },
+  );
+  assert.equal(bqTvfDiff.items.length, 1);
+  assert.deepEqual(bqTvfDiff.items[0].sql, ['DROP TABLE FUNCTION IF EXISTS `my-proj`.`ds`.`my_tvf`;']);
+});
+
+test('Round-8 SQLite rebuild dependent-view fingerprint and ClickHouse LowCardinality nullability fixes', async (t) => {
+  ensureDomShims();
+  const { buildColumnAlterSpec } = await import('../src/ui/components/StructureDesignerTab');
+
+  // 1. P2 #2: SQLite rebuild preview rejects apply when a dependent view is created or changed after preview.
+  const driver = new SqliteDriver();
+  await driver.connect({ engine: 'sqlite' });
+  try {
+    await driver.query(`
+      CREATE TABLE items (
+        id INTEGER PRIMARY KEY,
+        x TEXT,
+        y TEXT
+      );
+      INSERT INTO items VALUES (1, 'keep', 'val');
+    `);
+    const struct = await driver.getTableStructure('main', 'main', 'items');
+    const previewStmts = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'items',
+      {
+        dropColumns: ['x'],
+        alterColumns: [{ name: 'y', dataType: 'TEXT', nullable: false }],
+      },
+      struct,
+    );
+    // Another query tab creates a view referencing items.x after preview was generated.
+    await driver.query('CREATE VIEW v AS SELECT x FROM items;');
+    await assert.rejects(
+      driver.applyBatchMutations(previewStmts),
+      /changed since this rebuild preview was generated/i,
+    );
+    // Both items.x and view v remain intact and queryable.
+    const viewCheck = await driver.query('SELECT x FROM v;');
+    assert.deepEqual(viewCheck.results[0].rows, [['keep']]);
+
+    // A fresh preview after v exists includes EXPLAIN on v and rolls back instead of leaving v broken.
+    const freshStruct = await driver.getTableStructure('main', 'main', 'items');
+    const freshPreview = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'items',
+      {
+        dropColumns: ['x'],
+        alterColumns: [{ name: 'y', dataType: 'TEXT', nullable: false }],
+      },
+      freshStruct,
+    );
+    await assert.rejects(driver.applyBatchMutations(freshPreview), /no such column/i);
+    const stillValid = await driver.query('SELECT x FROM v;');
+    assert.deepEqual(stillValid.results[0].rows, [['keep']]);
+
+    // A later-created transitive dependent view also invalidates a rebuild preview.
+    const preview2 = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'items',
+      { alterColumns: [{ name: 'y', dataType: 'TEXT', nullable: false }] },
+      freshStruct,
+    );
+    await driver.query('CREATE VIEW v2 AS SELECT * FROM v;');
+    await assert.rejects(
+      driver.applyBatchMutations(preview2),
+      /changed since this rebuild preview was generated/i,
+    );
+  } finally {
+    await driver.close();
+  }
+
+  // 2. P2 #6: ClickHouse LowCardinality nullability detection and bidirectional toggling.
+  const chDriver = new ClickHouseDriver();
+  t.mock.method(chDriver, 'query', async (sql: string) => {
+    if (sql.includes('FROM system.columns')) {
+      return {
+        results: [{
+          columns: [],
+          rows: [
+            ['tag', 'LowCardinality(String)', '', 0, ''],
+            ['opt_tag', 'LowCardinality(Nullable(String))', '', 0, ''],
+            ['plain', 'String', '', 0, ''],
+            ['opt_plain', 'Nullable(String)', '', 0, ''],
+          ],
+          rowCount: 4,
+          affectedRows: 0,
+          executionMs: 0,
+          sql,
+        }],
+        totalExecutionMs: 0,
+      };
+    }
+    return { results: [{ columns: [], rows: [], rowCount: 0, affectedRows: 0, executionMs: 0, sql }], totalExecutionMs: 0 };
+  });
+  const chStruct = await chDriver.getTableStructure('analytics', 'analytics', 'events');
+  const tagCol = chStruct.columns.find((c) => c.name === 'tag')!;
+  const optTagCol = chStruct.columns.find((c) => c.name === 'opt_tag')!;
+  const plainCol = chStruct.columns.find((c) => c.name === 'plain')!;
+  const optPlainCol = chStruct.columns.find((c) => c.name === 'opt_plain')!;
+  assert.equal(tagCol.nullable, false);
+  assert.equal(optTagCol.nullable, true);
+  assert.equal(plainCol.nullable, false);
+  assert.equal(optPlainCol.nullable, true);
+
+  // Making LowCardinality(String) nullable -> LowCardinality(Nullable(String)), never Nullable(LowCardinality(String)).
+  const makeNullable = buildColumnAlterSpec('clickhouse', tagCol, {
+    name: 'tag',
+    dataType: tagCol.dataType,
+    nullable: true,
+    unique: false,
+    defaultValue: null,
+    comment: '',
+  });
+  assert.ok(makeNullable);
+  assert.deepEqual(
+    buildAlterTableDdl('clickhouse', 'analytics', 'analytics', 'events', { alterColumns: [makeNullable] }),
+    ['ALTER TABLE `analytics`.`events` MODIFY COLUMN `tag` LowCardinality(Nullable(String));'],
+  );
+
+  // Making LowCardinality(Nullable(String)) non-nullable -> LowCardinality(String).
+  const makeNonNullable = buildColumnAlterSpec('clickhouse', optTagCol, {
+    name: 'opt_tag',
+    dataType: optTagCol.dataType,
+    nullable: false,
+    unique: false,
+    defaultValue: null,
+    comment: '',
+  });
+  assert.ok(makeNonNullable);
+  assert.deepEqual(
+    buildAlterTableDdl('clickhouse', 'analytics', 'analytics', 'events', { alterColumns: [makeNonNullable] }),
+    ['ALTER TABLE `analytics`.`events` MODIFY COLUMN `opt_tag` LowCardinality(String);'],
+  );
+
+  // Changing inner type of LowCardinality while Nullable remains checked -> LowCardinality(Nullable(FixedString(16))).
+  const changeInnerType = buildColumnAlterSpec('clickhouse', optTagCol, {
+    name: 'opt_tag',
+    dataType: 'LowCardinality(FixedString(16))',
+    nullable: true,
+    unique: false,
+    defaultValue: null,
+    comment: '',
+  });
+  assert.ok(changeInnerType);
+  assert.deepEqual(
+    buildAlterTableDdl('clickhouse', 'analytics', 'analytics', 'events', { alterColumns: [changeInnerType] }),
+    ['ALTER TABLE `analytics`.`events` MODIFY COLUMN `opt_tag` LowCardinality(Nullable(FixedString(16)));'],
+  );
 });
