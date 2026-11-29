@@ -967,6 +967,13 @@ interface LiveSqliteTriggerState {
   sql: string;
 }
 
+interface LiveSqliteDependentTriggerState {
+  scope: string;
+  table: string;
+  name: string;
+  sql: string;
+}
+
 interface LiveSqliteViewState {
   scope: string;
   name: string;
@@ -983,6 +990,7 @@ interface LiveSqliteTableState {
   }>;
   indexes: LiveSqliteIndexState[];
   triggers: LiveSqliteTriggerState[];
+  dependentTriggers: LiveSqliteDependentTriggerState[];
   dependentViews: LiveSqliteViewState[];
   hasGenerated: boolean;
   columnsKey: string;
@@ -1032,25 +1040,9 @@ function readLiveSqliteTableState(db: Database, schema: string, table: string): 
       };
     })
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const readTriggersForScope = (scope: string): LiveSqliteTriggerState[] => {
-    const qScope = quoteIdent(scope, 'sqlite');
-    return (db.exec(
-      `SELECT name, sql FROM ${qScope}.sqlite_master WHERE type = 'trigger' AND LOWER(tbl_name) = LOWER('${escTable}')`,
-    )[0]?.values ?? [])
-      .map((row) => ({
-        scope,
-        name: String(row[0] ?? ''),
-        sql: normalizeSqliteMasterSql(row[1] !== null && row[1] !== undefined ? String(row[1]) : null) ?? '',
-      }))
-      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  };
-  const triggers: LiveSqliteTriggerState[] = [
-    ...readTriggersForScope(schema),
-    ...(schema === 'temp' ? [] : readTriggersForScope('temp')),
-  ];
-  const viewScopes = schema === 'temp' ? ['temp'] : [schema, 'temp'];
+  const scopes = schema === 'temp' ? ['temp'] : [schema, 'temp'];
   const allViews: LiveSqliteViewState[] = [];
-  for (const scope of viewScopes) {
+  for (const scope of scopes) {
     const qScope = quoteIdent(scope, 'sqlite');
     const rows = db.exec(`SELECT name, sql FROM ${qScope}.sqlite_master WHERE type = 'view'`)[0]?.values ?? [];
     for (const row of rows) {
@@ -1081,6 +1073,35 @@ function readLiveSqliteTableState(db: Database, schema: string, table: string): 
   dependentViews.sort((a, b) =>
     a.scope !== b.scope ? (a.scope < b.scope ? -1 : 1) : (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   );
+  const triggers: LiveSqliteTriggerState[] = [];
+  const dependentTriggers: LiveSqliteDependentTriggerState[] = [];
+  const depNamesList = Array.from(depNames);
+  for (const scope of scopes) {
+    const qScope = quoteIdent(scope, 'sqlite');
+    const scopeTriggers: LiveSqliteTriggerState[] = [];
+    const rows = db.exec(
+      `SELECT name, tbl_name, sql FROM ${qScope}.sqlite_master WHERE type = 'trigger'`,
+    )[0]?.values ?? [];
+    for (const row of rows) {
+      const trigName = String(row[0] ?? '');
+      const trigTbl = String(row[1] ?? '');
+      const trigSql = normalizeSqliteMasterSql(row[2] !== null && row[2] !== undefined ? String(row[2]) : null) ?? '';
+      if (trigTbl.toLowerCase() === table.toLowerCase()) {
+        scopeTriggers.push({ scope, name: trigName, sql: trigSql });
+      } else if (depNamesList.some((dep) => sqliteSqlReferencesTable(trigSql, dep))) {
+        dependentTriggers.push({ scope, table: trigTbl, name: trigName, sql: trigSql });
+      }
+    }
+    scopeTriggers.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    triggers.push(...scopeTriggers);
+  }
+  dependentTriggers.sort((a, b) =>
+    a.scope !== b.scope
+      ? (a.scope < b.scope ? -1 : 1)
+      : a.table !== b.table
+        ? (a.table < b.table ? -1 : 1)
+        : (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  );
   const rawDdl = db.exec(
     `SELECT sql FROM ${qSchema}.sqlite_master WHERE type = 'table' AND name = '${escTable}'`,
   )[0]?.values[0]?.[0];
@@ -1089,9 +1110,10 @@ function readLiveSqliteTableState(db: Database, schema: string, table: string): 
     visibleCols,
     indexes,
     triggers,
+    dependentTriggers,
     dependentViews,
     hasGenerated,
-    columnsKey: JSON.stringify({ visibleCols, indexes, triggers, dependentViews }),
+    columnsKey: JSON.stringify({ visibleCols, indexes, triggers, dependentTriggers, dependentViews }),
     createSql,
   };
 }
