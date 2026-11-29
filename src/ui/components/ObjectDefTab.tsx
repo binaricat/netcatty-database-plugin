@@ -85,15 +85,17 @@ export function ObjectDefTab({
   const runActionSql = async (sql: string, label: string) => {
     if (!onExecuteSql) {
       onOpenInQuery(sql);
-      return;
+      return false;
     }
     setSaving(true);
     setStatusMsg(null);
     try {
       await onExecuteSql(sql, label);
       setStatusMsg(`${label}: OK`);
+      return true;
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -101,7 +103,7 @@ export function ObjectDefTab({
 
   const handleSaveCompile = async () => {
     if (readOnly || !draftDdl.trim()) return;
-    await runActionSql(draftDdl, `${t('Save & Compile')} ${tab.name}`);
+    if (!await runActionSql(draftDdl, `${t('Save & Compile')} ${tab.name}`)) return;
     onUpdateTab?.({ definition: draftDdl, dirty: false });
     setEditing(false);
   };
@@ -180,7 +182,7 @@ export function ObjectDefTab({
                     enable: nextEnable,
                   }),
                   nextEnable ? t('Enable Trigger') : t('Disable Trigger'),
-                ).then(() => onUpdateTab?.({ enabled: nextEnable }));
+                ).then((applied) => { if (applied) onUpdateTab?.({ enabled: nextEnable }); });
               }}
             >
               {tab.enabled === false ? t('Enable Trigger') : t('Disable Trigger')}
@@ -196,7 +198,7 @@ export function ObjectDefTab({
                 void runActionSql(
                   buildMysqlEventToggleSql(tab.database, tab.name, nextEnable),
                   nextEnable ? t('Enable Event') : t('Disable Event'),
-                ).then(() => onUpdateTab?.({ enabled: nextEnable }));
+                ).then((applied) => { if (applied) onUpdateTab?.({ enabled: nextEnable }); });
               }}
             >
               {tab.enabled === false ? t('Enable Event') : t('Disable Event')}

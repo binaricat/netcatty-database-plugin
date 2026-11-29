@@ -4,6 +4,13 @@
  */
 
 export const ZH_TRANSLATIONS: Record<string, string> = {
+  'Vendor compatibility is unverified. Test this product variant before use.': '尚未验证厂商兼容性。请先测试此产品变体再使用。',
+  'Table comments are unsupported by this driver.': '此驱动不支持表注释。',
+  'Open the Database workbench to connect. Saving is available here.': '请打开数据库工作台以连接。此处可保存连接。',
+  'Query cancellation is unsupported by this driver.': '此驱动不支持取消查询。',
+  'Server execution plans are unsupported by this driver.': '此驱动不支持服务端执行计划。',
+  'Manual transactions are unsupported by this driver.': '此驱动不支持手动事务。',
+  'Toggle Auto / Manual Transaction Mode': '切换自动 / 手动事务模式',
   // General & chrome
   'Database': '数据库',
   'Connections': '连接',

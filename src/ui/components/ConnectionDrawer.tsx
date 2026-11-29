@@ -55,6 +55,7 @@ export interface ConnectionDrawerProps {
   initialEngine?: DriverId;
   initialPassword?: string;
   standalone?: boolean;
+  canConnect?: boolean;
   onClose: () => void;
   onSave: (
     conn: SavedConnection,
@@ -72,6 +73,7 @@ export function ConnectionDrawer({
   initialEngine,
   initialPassword,
   standalone = false,
+  canConnect = true,
   onClose,
   onSave,
 }: ConnectionDrawerProps) {
@@ -452,6 +454,10 @@ export function ConnectionDrawer({
               {t('Edit')}
             </button>
           </div>
+
+          {profile.qualification === 'alias' && (
+            <p className="ndb-muted">{t('Vendor compatibility is unverified. Test this product variant before use.')}</p>
+          )}
 
           {profile.variants && profile.variants.length > 1 && (
             <label className="ndb-field">
@@ -921,7 +927,8 @@ export function ConnectionDrawer({
           <button
             type="button"
             className="ndb-btn ndb-btn-primary"
-            disabled={!variantLiveSupported || saving}
+            disabled={!canConnect || !variantLiveSupported || saving}
+            title={!canConnect ? t('Open the Database workbench to connect. Saving is available here.') : undefined}
             onClick={() => void handleSubmit(true)}
           >
             {t('Save & Connect')}

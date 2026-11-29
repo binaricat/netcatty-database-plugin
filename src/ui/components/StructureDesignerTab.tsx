@@ -159,10 +159,10 @@ export function StructureDesignerTab({
       nextAlters.push({
         name: editRename.trim() || origName,
         dataType: editType.trim(),
-        nullable: editNullable,
-        unique: editUnique || undefined,
-        defaultValue: nextDef,
-        comment: editComment.trim() || undefined,
+        nullable: editNullable !== orig.nullable ? editNullable : undefined,
+        unique: editUnique !== Boolean(orig.unique) ? editUnique : undefined,
+        defaultValue: nextDef !== (orig.defaultValue ?? null) ? nextDef : undefined,
+        comment: editComment.trim() !== (orig.comment ?? '') ? editComment.trim() : undefined,
       });
     }
     updateDiff({
@@ -336,6 +336,8 @@ export function StructureDesignerTab({
                 <input
                   type="text"
                   className="ndb-input-compact"
+                  disabled={!['postgres', 'mysql', 'clickhouse'].includes(session.family)}
+                  title={!['postgres', 'mysql', 'clickhouse'].includes(session.family) ? t('Table comments are unsupported by this driver.') : undefined}
                   placeholder={structure.comment ?? t('Table comment...')}
                   value={tableCommentInput}
                   onChange={(e) => setTableCommentInput(e.currentTarget.value)}

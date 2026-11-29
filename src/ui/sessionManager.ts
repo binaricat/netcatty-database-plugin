@@ -566,6 +566,7 @@ export function formatCellForClipboard(value: CellValue): string {
 export interface ModalBridge {
   subscribe(listener: () => void): () => void;
   getVersion(): number;
+  hasSaveHandler(): boolean;
   requestSaveAndConnect(conn: SavedConnection, password: string | undefined, connectNow: boolean, sqliteBytes?: Uint8Array): Promise<void>;
   setSaveHandler(handler: ((conn: SavedConnection, password: string | undefined, connectNow: boolean, sqliteBytes?: Uint8Array) => Promise<void>) | null): void;
 }
@@ -588,6 +589,9 @@ export function createModalBridge(): ModalBridge {
     getVersion() {
       return version;
     },
+    hasSaveHandler() {
+      return saveHandler !== null;
+    },
     setSaveHandler(handler) {
       saveHandler = handler;
       notify();
@@ -595,6 +599,8 @@ export function createModalBridge(): ModalBridge {
     async requestSaveAndConnect(conn, password, connectNow, sqliteBytes) {
       if (saveHandler) {
         await saveHandler(conn, password, connectNow, sqliteBytes);
+      } else {
+        throw new Error('Open the Database workbench before connecting from this dialog.');
       }
     },
   };
