@@ -840,6 +840,7 @@ export interface CreateTableSpec {
   }>;
   ifNotExists?: boolean;
   comment?: string;
+  checkConstraints?: Array<{ name?: string; expression: string }>;
 }
 
 export interface AddForeignKeySpec {
@@ -958,6 +959,10 @@ export interface RelationalDriver {
   readonly connected: boolean;
   readonly inTransaction: boolean;
   readonly serverVersion: string;
+  /** False when this protocol cannot provide the corresponding server operation. */
+  readonly supportsTransactions?: boolean;
+  readonly supportsExplain?: boolean;
+  readonly supportsCancel?: boolean;
 
   connect(config: ConnectionConfig, transport?: ByteStreamTransport): Promise<ConnectionInfo>;
   switchDatabase?(db: string): Promise<ConnectionInfo>;

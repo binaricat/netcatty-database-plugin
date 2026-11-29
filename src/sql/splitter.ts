@@ -45,6 +45,10 @@ export function splitSqlStatements(
   let stmtStart = 0;
   let hasCodeToken = false;
   let i = 0;
+  let sqliteHeader: string[] = [];
+  let sqliteTrigger = false;
+  let sqliteTriggerBody = false;
+  let sqliteCaseDepth = 0;
 
   const pushSegment = (endIdx: number) => {
     const raw = sql.slice(stmtStart, endIdx);
@@ -64,6 +68,10 @@ export function splitSqlStatements(
     }
     stmtStart = endIdx + 1;
     hasCodeToken = false;
+    sqliteHeader = [];
+    sqliteTrigger = false;
+    sqliteTriggerBody = false;
+    sqliteCaseDepth = 0;
   };
 
   while (i < len) {
@@ -195,9 +203,29 @@ export function splitSqlStatements(
       }
     }
 
+    // SQLite trigger bodies contain statements separated by semicolons. CASE END
+    // expressions close independently of the trigger's final END.
+    if (dialect === 'sqlite' && /[A-Za-z_]/.test(ch)) {
+      const start = i++;
+      while (i < len && /[A-Za-z0-9_$]/.test(sql[i])) i++;
+      const word = sql.slice(start, i).toUpperCase();
+      if (sqliteHeader.length < 3) sqliteHeader.push(word);
+      if (sqliteHeader[0] === 'CREATE' &&
+        (sqliteHeader[1] === 'TRIGGER' ||
+          (['TEMP', 'TEMPORARY'].includes(sqliteHeader[1]) && sqliteHeader[2] === 'TRIGGER'))) sqliteTrigger = true;
+      if (sqliteTrigger && word === 'BEGIN') sqliteTriggerBody = true;
+      if (sqliteTriggerBody && word === 'CASE') sqliteCaseDepth++;
+      if (sqliteTriggerBody && word === 'END') {
+        if (sqliteCaseDepth > 0) sqliteCaseDepth--;
+        else { sqliteTriggerBody = false; sqliteTrigger = false; }
+      }
+      hasCodeToken = true;
+      continue;
+    }
+
     // Statement terminator
     if (ch === ';') {
-      pushSegment(i);
+      if (!sqliteTriggerBody) pushSegment(i);
       i++;
       continue;
     }

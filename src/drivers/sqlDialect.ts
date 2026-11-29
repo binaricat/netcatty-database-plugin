@@ -182,6 +182,9 @@ export function buildBatchMutations(
 }
 
 function formatColumnDef(col: CreateColumnSpec, dialect: SqlDialect, inlinePk: boolean): string {
+  if (col.comment && !['postgres', 'mysql', 'clickhouse'].includes(dialect)) throw new Error(`Column comments are unsupported for ${dialect}.`);
+  if (col.isAutoIncrement && !['postgres', 'mysql', 'sqlite', 'mssql'].includes(dialect)) throw new Error(`Auto-increment columns are unsupported for ${dialect}.`);
+  if (col.unique && ['clickhouse', 'cql', 'influx'].includes(dialect)) throw new Error(`Unique column constraints are unsupported for ${dialect}.`);
   const parts: string[] = [quoteIdent(col.name, dialect)];
   let dataType = col.dataType;
   if (col.isAutoIncrement) {
@@ -217,7 +220,7 @@ function formatColumnDef(col: CreateColumnSpec, dialect: SqlDialect, inlinePk: b
   if (col.defaultValue !== undefined && col.defaultValue !== null && col.defaultValue !== '') {
     parts.push(`DEFAULT ${col.defaultValue}`);
   }
-  if (col.comment && dialect === 'mysql') {
+  if (col.comment && (dialect === 'mysql' || dialect === 'clickhouse')) {
     parts.push(`COMMENT ${quoteString(col.comment, dialect)}`);
   }
   return parts.join(' ');
@@ -246,7 +249,8 @@ export function buildCreateTableDdl(
   }
   for (const fk of spec.foreignKeys ?? []) {
     const fkCols = fk.columns.map((c) => quoteIdent(c, dialect)).join(', ');
-    const refTable = qualifiedTableName(db, fk.referencedSchema ?? schema, fk.referencedTable, dialect);
+    const refTable = dialect === 'sqlite' ? quoteIdent(fk.referencedTable, dialect)
+      : qualifiedTableName(db, fk.referencedSchema ?? schema, fk.referencedTable, dialect);
     const refCols = fk.referencedColumns.map((c) => quoteIdent(c, dialect)).join(', ');
     const constraintPrefix = fk.name ? `CONSTRAINT ${quoteIdent(fk.name, dialect)} ` : '';
     let fkLine = `  ${constraintPrefix}FOREIGN KEY (${fkCols}) REFERENCES ${refTable} (${refCols})`;
@@ -255,7 +259,12 @@ export function buildCreateTableDdl(
     lines.push(fkLine);
   }
 
-  const ifNotExists = spec.ifNotExists ? 'IF NOT EXISTS ' : '';
+  for (const check of spec.checkConstraints ?? []) {
+    const prefix = check.name ? `CONSTRAINT ${quoteIdent(check.name, dialect)} ` : '';
+    const expression = /^\s*CHECK\s*\(/i.test(check.expression) ? check.expression : `CHECK (${check.expression})`;
+    lines.push(`  ${prefix}${expression}`);
+  }
+  const ifNotExists = spec.ifNotExists && dialect !== 'mssql' ? 'IF NOT EXISTS ' : '';
   let suffix = '';
   if (dialect === 'clickhouse') {
     const orderKey = explicitPk.length > 0 ? explicitPk.map((c) => quoteIdent(c, dialect)).join(', ') : 'tuple()';
@@ -264,7 +273,13 @@ export function buildCreateTableDdl(
     suffix = ` COMMENT=${quoteString(spec.comment, dialect)}`;
   }
 
-  return `CREATE TABLE ${ifNotExists}${qTable} (\n${lines.join(',\n')}\n)${suffix};`;
+  const ddl = `CREATE TABLE ${ifNotExists}${qTable} (\n${lines.join(',\n')}\n)${suffix};`;
+  const comments = dialect === 'postgres' ? [
+    ...(spec.comment !== undefined ? [`COMMENT ON TABLE ${qTable} IS ${quoteString(spec.comment, dialect)};`] : []),
+    ...spec.columns.filter((column) => column.comment).map((column) => `COMMENT ON COLUMN ${qTable}.${quoteIdent(column.name, dialect)} IS ${quoteString(column.comment!, dialect)};`),
+  ] : [];
+  return spec.ifNotExists && dialect === 'mssql'
+    ? `IF OBJECT_ID(${quoteString(qTable, dialect)}, 'U') IS NULL\n${ddl}` : [ddl, ...comments].join('\n');
 }
 
 export function buildAlterTableDdl(
@@ -274,6 +289,23 @@ export function buildAlterTableDdl(
   table: string,
   diff: TableStructureDiff,
 ): string[] {
+  if (diff.tableComment !== undefined && !['postgres', 'mysql', 'clickhouse'].includes(dialect)) {
+    throw new Error(`Table comments are unsupported by the ${dialect} structure designer.`);
+  }
+  if (dialect !== 'mysql' && (diff.tableEngine || diff.tableCharset || diff.tableCollation || diff.tableAutoIncrement !== undefined)) {
+    throw new Error(`Physical table options are unsupported by the ${dialect} structure designer.`);
+  }
+  if (!['postgres', 'mysql', 'mssql'].includes(dialect) &&
+    (diff.addForeignKeys?.length || diff.dropForeignKeys?.length)) {
+    throw new Error(`Foreign key changes require a table rebuild or are unsupported for ${dialect}.`);
+  }
+  if (!['postgres', 'mysql', 'mssql', 'clickhouse'].includes(dialect) &&
+    (diff.addCheckConstraints?.length || diff.dropCheckConstraints?.length)) {
+    throw new Error(`CHECK changes require a table rebuild or are unsupported for ${dialect}.`);
+  }
+  if (dialect === 'cql' && (diff.renameTableTo || diff.alterColumns?.length)) {
+    throw new Error('CQL table renames and column definition edits are unsupported by this driver.');
+  }
   const stmts: string[] = [];
   let currentTable = table;
   const qCurrent = () => qualifiedTableName(db, schema, currentTable, dialect);
@@ -281,6 +313,8 @@ export function buildAlterTableDdl(
   if (diff.renameTableTo && diff.renameTableTo !== table) {
     if (dialect === 'mysql') {
       stmts.push(`RENAME TABLE ${qCurrent()} TO ${qualifiedTableName(db, schema, diff.renameTableTo, dialect)};`);
+    } else if (dialect === 'mssql') {
+      stmts.push(`EXEC sp_rename ${quoteString(qCurrent(), dialect)}, ${quoteString(diff.renameTableTo, dialect)};`);
     } else {
       stmts.push(`ALTER TABLE ${qCurrent()} RENAME TO ${quoteIdent(diff.renameTableTo, dialect)};`);
     }
@@ -288,7 +322,7 @@ export function buildAlterTableDdl(
   }
 
   for (const col of diff.addColumns ?? []) {
-    stmts.push(`ALTER TABLE ${qCurrent()} ADD COLUMN ${formatColumnDef(col, dialect, false)};`);
+    stmts.push(`ALTER TABLE ${qCurrent()} ADD ${dialect === 'mssql' ? '' : 'COLUMN '}${formatColumnDef(col, dialect, false)};`);
     if (col.comment && dialect === 'postgres') {
       stmts.push(
         `COMMENT ON COLUMN ${qCurrent()}.${quoteIdent(col.name, dialect)} IS ${quoteString(col.comment, dialect)};`,
@@ -297,6 +331,10 @@ export function buildAlterTableDdl(
   }
 
   for (const ren of diff.renameColumns ?? []) {
+    if (dialect === 'mssql') {
+      stmts.push(`EXEC sp_rename ${quoteString(`${qCurrent()}.${quoteIdent(ren.from, dialect)}`, dialect)}, ${quoteString(ren.to, dialect)}, 'COLUMN';`);
+      continue;
+    }
     stmts.push(
       `ALTER TABLE ${qCurrent()} RENAME COLUMN ${quoteIdent(ren.from, dialect)} TO ${quoteIdent(ren.to, dialect)};`,
     );
@@ -304,6 +342,9 @@ export function buildAlterTableDdl(
 
   for (const alt of diff.alterColumns ?? []) {
     const qCol = quoteIdent(alt.name, dialect);
+    if (alt.unique === false && dialect !== 'sqlite') {
+      throw new Error('Remove the named unique index or constraint explicitly instead of clearing the column Unique option.');
+    }
     if (dialect === 'postgres') {
       if (alt.dataType) {
         stmts.push(`ALTER TABLE ${qCurrent()} ALTER COLUMN ${qCol} TYPE ${alt.dataType};`);
@@ -343,12 +384,37 @@ export function buildAlterTableDdl(
       );
       stmts.push(`ALTER TABLE ${qCurrent()} MODIFY COLUMN ${colDef};`);
     } else if (dialect === 'clickhouse') {
-      if (alt.dataType) {
-        stmts.push(`ALTER TABLE ${qCurrent()} MODIFY COLUMN ${qCol} ${alt.dataType};`);
+      if (alt.dataType || alt.nullable !== undefined) {
+        if (!alt.dataType) throw new Error('ClickHouse nullability changes require the current column data type.');
+        const type = alt.nullable === true && !/^Nullable\s*\(/i.test(alt.dataType) ? `Nullable(${alt.dataType})`
+          : alt.nullable === false ? alt.dataType.replace(/^Nullable\s*\((.*)\)$/i, '$1') : alt.dataType;
+        const defaultSql = alt.defaultValue ? ` DEFAULT ${alt.defaultValue}` : '';
+        stmts.push(`ALTER TABLE ${qCurrent()} MODIFY COLUMN ${qCol} ${type}${defaultSql};`);
+      } else if (alt.defaultValue) {
+        stmts.push(`ALTER TABLE ${qCurrent()} MODIFY COLUMN ${qCol} DEFAULT ${alt.defaultValue};`);
+      }
+      if (alt.defaultValue === null || alt.defaultValue === '') {
+        stmts.push(`ALTER TABLE ${qCurrent()} MODIFY COLUMN ${qCol} REMOVE DEFAULT;`);
       }
       if (alt.comment !== undefined) {
         stmts.push(`ALTER TABLE ${qCurrent()} COMMENT COLUMN ${qCol} ${quoteString(alt.comment, dialect)};`);
       }
+      if (alt.unique !== undefined) throw new Error('ClickHouse does not enforce unique column constraints.');
+    } else if (dialect === 'mssql') {
+      if (alt.dataType) stmts.push(`ALTER TABLE ${qCurrent()} ALTER COLUMN ${qCol} ${alt.dataType}${alt.nullable === false ? ' NOT NULL' : alt.nullable === true ? ' NULL' : ''};`);
+      else if (alt.nullable !== undefined) throw new Error('SQL Server nullability changes require the current column data type.');
+      if (alt.defaultValue !== undefined) {
+        const objectName = quoteString(qCurrent(), dialect);
+        stmts.push(`DECLARE @ndb_default sysname;
+SELECT @ndb_default = dc.name FROM sys.default_constraints dc JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
+WHERE dc.parent_object_id = OBJECT_ID(${objectName}) AND c.name = ${quoteString(alt.name, dialect)};
+IF @ndb_default IS NOT NULL EXEC(${quoteString(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT `, dialect)} + QUOTENAME(@ndb_default));`);
+        if (alt.defaultValue !== null && alt.defaultValue !== '') stmts.push(`ALTER TABLE ${qCurrent()} ADD DEFAULT ${alt.defaultValue} FOR ${qCol};`);
+      }
+      if (alt.unique) stmts.push(`ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${quoteIdent(`uq_${currentTable}_${alt.name}`, dialect)} UNIQUE (${qCol});`);
+      if (alt.comment !== undefined) throw new Error('Edit SQL Server extended properties explicitly to change column comments.');
+    } else {
+      throw new Error(`Column definition edits require a table rebuild or are unsupported for ${dialect}.`);
     }
   }
 
@@ -359,13 +425,13 @@ export function buildAlterTableDdl(
   for (const fkName of diff.dropForeignKeys ?? []) {
     if (dialect === 'mysql') {
       stmts.push(`ALTER TABLE ${qCurrent()} DROP FOREIGN KEY ${quoteIdent(fkName, dialect)};`);
-    } else if (dialect === 'postgres') {
+    } else if (dialect === 'postgres' || dialect === 'mssql') {
       stmts.push(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT IF EXISTS ${quoteIdent(fkName, dialect)};`);
     }
   }
 
   for (const fk of diff.addForeignKeys ?? []) {
-    if (dialect === 'postgres' || dialect === 'mysql') {
+    if (dialect === 'postgres' || dialect === 'mysql' || dialect === 'mssql') {
       const constraintName =
         fk.name || `fk_${currentTable}_${fk.columns.join('_')}_${fk.referencedTable}`;
       const srcCols = fk.columns.map((c) => quoteIdent(c, dialect)).join(', ');
@@ -386,13 +452,13 @@ export function buildAlterTableDdl(
   for (const chkName of diff.dropCheckConstraints ?? []) {
     if (dialect === 'mysql') {
       stmts.push(`ALTER TABLE ${qCurrent()} DROP CHECK ${quoteIdent(chkName, dialect)};`);
-    } else if (dialect === 'postgres') {
+    } else if (dialect === 'postgres' || dialect === 'mssql' || dialect === 'clickhouse') {
       stmts.push(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT IF EXISTS ${quoteIdent(chkName, dialect)};`);
     }
   }
 
   for (const chk of diff.addCheckConstraints ?? []) {
-    if (dialect === 'postgres' || dialect === 'mysql') {
+    if (dialect === 'postgres' || dialect === 'mysql' || dialect === 'mssql' || dialect === 'clickhouse') {
       const name = chk.name || `chk_${currentTable}_${stmts.length + 1}`;
       const expr = /^\s*CHECK\s*\(/i.test(chk.expression)
         ? chk.expression.trim()
@@ -406,15 +472,17 @@ export function buildAlterTableDdl(
   for (const idx of diff.addIndexes ?? []) {
     const uniqueKw = idx.unique ? 'UNIQUE ' : '';
     const cols = idx.columns.map((c) => quoteIdent(c, dialect)).join(', ');
-    stmts.push(`CREATE ${uniqueKw}INDEX ${quoteIdent(idx.name, dialect)} ON ${qCurrent()} (${cols});`);
+    const indexName = dialect === 'sqlite' && schema ? `${quoteIdent(schema, dialect)}.${quoteIdent(idx.name, dialect)}` : quoteIdent(idx.name, dialect);
+    const indexTable = dialect === 'sqlite' ? quoteIdent(currentTable, dialect) : qCurrent();
+    stmts.push(`CREATE ${uniqueKw}INDEX ${indexName} ON ${indexTable} (${cols});`);
   }
 
   for (const idxName of diff.dropIndexes ?? []) {
-    if (dialect === 'mysql') {
+    if (dialect === 'mysql' || dialect === 'mssql') {
       stmts.push(`DROP INDEX ${quoteIdent(idxName, dialect)} ON ${qCurrent()};`);
     } else {
       const qIdx =
-        dialect === 'postgres' && schema
+        (dialect === 'postgres' || dialect === 'sqlite') && schema
           ? `${quoteIdent(schema, dialect)}.${quoteIdent(idxName, dialect)}`
           : quoteIdent(idxName, dialect);
       stmts.push(`DROP INDEX IF EXISTS ${qIdx};`);
@@ -468,15 +536,15 @@ export function buildDropObjectSql(
     case 'view':
       return `DROP VIEW IF EXISTS ${qName}${cascadeSql};`;
     case 'materialized_view':
-      return dialect === 'postgres'
+      return dialect === 'postgres' || dialect === 'cql'
         ? `DROP MATERIALIZED VIEW IF EXISTS ${qName}${cascadeSql};`
         : `DROP VIEW IF EXISTS ${qName}${cascadeSql};`;
     case 'index':
       return `DROP INDEX IF EXISTS ${qName}${cascadeSql};`;
     case 'trigger':
-      if (dialect === 'postgres' && tableName) {
-        const qTable = qualifiedTableName(db, schema, tableName, 'postgres');
-        return `DROP TRIGGER IF EXISTS ${quoteIdent(name, 'postgres')} ON ${qTable}${cascadeSql};`;
+      if ((dialect === 'postgres' || dialect === 'cql') && tableName) {
+        const qTable = qualifiedTableName(db, schema, tableName, dialect);
+        return `DROP TRIGGER IF EXISTS ${quoteIdent(name, dialect)} ON ${qTable}${cascadeSql};`;
       }
       return `DROP TRIGGER IF EXISTS ${qName}${cascadeSql};`;
     case 'procedure':

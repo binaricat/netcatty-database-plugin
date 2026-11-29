@@ -413,10 +413,12 @@ export class ClickHouseDriver implements RelationalDriver {
   }
 
   async beginTransaction(): Promise<void> {
-    // ClickHouse HTTP interface is auto-commit per statement
+    throw new Error('Manual transactions are unsupported by the ClickHouse HTTP driver. Statements auto-commit.');
   }
-  async commitTransaction(): Promise<void> {}
-  async rollbackTransaction(): Promise<void> {}
+  async commitTransaction(): Promise<void> { await this.beginTransaction(); }
+  async rollbackTransaction(): Promise<void> { await this.beginTransaction(); }
+
+  readonly supportsTransactions = false;
 
   async listDatabases(): Promise<DatabaseInfo[]> {
     const res = await this.query('SELECT name FROM system.databases ORDER BY name');

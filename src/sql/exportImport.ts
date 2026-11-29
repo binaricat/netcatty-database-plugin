@@ -230,23 +230,27 @@ export function importJson(text: string, dialect: SqlDialect = 'postgres'): Impo
   if (trimmed.startsWith('[')) {
     const parsed = JSON.parse(trimmed);
     if (!Array.isArray(parsed)) throw new Error('Expected JSON array');
-    objects = parsed.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    if (parsed.some((x) => !x || typeof x !== 'object' || Array.isArray(x))) throw new Error('Expected JSON object rows');
+    objects = parsed as Record<string, unknown>[];
   } else if (trimmed.startsWith('{')) {
-    const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed.columns) && Array.isArray(parsed.rows)) {
+    let parsed: Record<string, unknown> | undefined;
+    try { parsed = JSON.parse(trimmed); } catch {
+      // A sequence of newline-delimited objects is not a single JSON document.
+    }
+    if (parsed && Array.isArray(parsed.columns) && Array.isArray(parsed.rows)) {
       const columns = parsed.columns.map(String);
       const rows = parsed.rows as CellValue[][];
       return { columns, rows, inferredTypes: inferColumnTypes(columns, rows, dialect) };
     }
-    // Maybe NDJSON
-    const lines = trimmed.split(/\r?\n/).filter((l) => l.trim());
-    objects = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+    objects = parsed ? [parsed] : trimmed.split(/\r?\n/).filter((l) => l.trim())
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
   } else {
     throw new Error('Unsupported JSON import format');
   }
 
   const colSet = new Set<string>();
   for (const obj of objects) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('Expected JSON object rows');
     for (const key of Object.keys(obj)) colSet.add(key);
   }
   const columns = Array.from(colSet);

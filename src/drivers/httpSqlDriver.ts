@@ -2640,20 +2640,25 @@ export class HttpSqlDriver implements RelationalDriver {
    * -------------------------------------------------------------------------- */
 
   async beginTransaction(): Promise<void> {
-    this.requireConnected();
-    if (this._engine === 'rqlite' || this._engine === 'turso' || this._engine === 'cloudflare-d1') {
-      this._inTransaction = true;
-    }
+    throw new Error(`Manual transactions are unsupported by the ${this._engine} HTTP driver. Requests do not share a transaction session.`);
   }
 
   async commitTransaction(): Promise<void> {
-    this.requireConnected();
-    this._inTransaction = false;
+    await this.beginTransaction();
   }
 
   async rollbackTransaction(): Promise<void> {
-    this.requireConnected();
-    this._inTransaction = false;
+    await this.beginTransaction();
+  }
+
+  readonly supportsTransactions = false;
+
+  get supportsExplain(): boolean {
+    return !['victoriametrics', 'influxdb', 'salesforce'].includes(this._engine);
+  }
+
+  get supportsCancel(): boolean {
+    return ['trino', 'prestosql', 'databend', 'databricks', 'snowflake'].includes(this._engine);
   }
 
   /* --------------------------------------------------------------------------
@@ -3316,12 +3321,60 @@ export class HttpSqlDriver implements RelationalDriver {
       }
     }
 
+    if (['snowflake', 'databricks'].includes(this._engine)) {
+      const catalog = targetDb ? `${quoteIdent(targetDb, this._engine === 'databricks' ? 'mysql' : this.dialect)}.` : '';
+      const where = targetSchema ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'` : '';
+      const result = await this.query(`SELECT table_name, view_definition FROM ${catalog}information_schema.views${where} ORDER BY table_name`,
+        { database: targetDb || undefined, schema: targetSchema || undefined });
+      return (result.results[0]?.rows ?? []).map((row) => ({
+        name: String(row[0]), database: targetDb, schema: targetSchema,
+        definition: row[1] ? String(row[1]) : undefined,
+      }));
+    }
     return [];
   }
 
-  async listRoutines(): Promise<RoutineSummary[]> {
+  async listRoutines(db?: string, schema?: string): Promise<RoutineSummary[]> {
     this.requireConnected();
-    return [];
+    const targetDb = this.resolveDb(db, schema);
+    const targetSchema = this.resolveSchema(schema);
+    if (this._engine === 'trino' || this._engine === 'prestosql') {
+      const from = this._engine === 'trino' && targetDb && targetSchema
+        ? ` FROM ${quoteIdent(targetDb, 'trino')}.${quoteIdent(targetSchema, 'trino')}` : '';
+      const res = await this.query(`SHOW FUNCTIONS${from}`, { database: targetDb || undefined, schema: targetSchema || undefined });
+      return (res.results[0]?.rows ?? []).map((row) => ({
+        name: String(row[0]), database: targetDb, schema: targetSchema, kind: 'function',
+        returnType: row[1] ? String(row[1]) : undefined, arguments: row[2] ? String(row[2]) : undefined,
+      }));
+    }
+    if (this._engine === 'snowflake') {
+      const catalog = targetDb ? `${quoteIdent(targetDb, this.dialect)}.` : '';
+      const filter = targetSchema ? ` = '${escapeSqlString(targetSchema)}'` : '';
+      const res = await this.query(
+        `SELECT function_name, 'FUNCTION', data_type, function_definition, argument_signature FROM ${catalog}information_schema.functions${filter ? ` WHERE function_schema${filter}` : ''}
+UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, argument_signature FROM ${catalog}information_schema.procedures${filter ? ` WHERE procedure_schema${filter}` : ''} ORDER BY 1`,
+        { database: targetDb || undefined, schema: targetSchema || undefined });
+      return (res.results[0]?.rows ?? []).map((row) => ({
+        name: String(row[0]), database: targetDb, schema: targetSchema,
+        kind: String(row[1]) === 'PROCEDURE' ? 'procedure' : 'function',
+        returnType: row[2] ? String(row[2]) : undefined, definition: row[3] ? String(row[3]) : undefined,
+        arguments: row[4] ? String(row[4]) : undefined,
+      }));
+    }
+    if (this._engine !== 'databricks' && this._engine !== 'bigquery') return [];
+    if (this._engine === 'bigquery' && !targetSchema) return [];
+    const source = this._engine === 'bigquery'
+      ? quoteIdent(`${this.resolveBigQueryProject(targetDb)}.${targetSchema}.INFORMATION_SCHEMA.ROUTINES`, 'mysql')
+      : `${targetDb ? `${quoteIdent(targetDb, 'mysql')}.` : ''}information_schema.routines`;
+    const where = targetSchema && this._engine !== 'bigquery' ? ` WHERE routine_schema = '${escapeSqlString(targetSchema)}'` : '';
+    const definitionColumn = this._engine === 'bigquery' ? 'ddl' : 'routine_definition';
+    const res = await this.query(`SELECT routine_name, routine_type, data_type, ${definitionColumn} FROM ${source}${where} ORDER BY routine_name`,
+      { database: targetDb || undefined, schema: targetSchema || undefined });
+    return (res.results[0]?.rows ?? []).map((row) => ({
+      name: String(row[0]), database: targetDb, schema: targetSchema,
+      kind: String(row[1]).toUpperCase() === 'PROCEDURE' ? 'procedure' : 'function',
+      returnType: row[2] ? String(row[2]) : undefined, definition: row[3] ? String(row[3]) : undefined,
+    }));
   }
 
   async listTriggers(db?: string): Promise<TriggerSummary[]> {
@@ -4068,12 +4121,8 @@ export class HttpSqlDriver implements RelationalDriver {
       return parseSqliteExplainQueryPlan(rows);
     }
 
-    if (this._engine === 'victoriametrics' || this._engine === 'influxdb' || this._engine === 'salesforce') {
-      return buildTextExplainResult(
-        this.dialect,
-        [`Direct query execution (${this._engine}): ${clean}`],
-        analyze,
-      );
+    if (!this.supportsExplain) {
+      throw new Error(`EXPLAIN is unsupported by the ${this._engine} HTTP driver. No server execution plan is available.`);
     }
 
     const prefix =
