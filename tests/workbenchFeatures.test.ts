@@ -7,9 +7,9 @@ import { ClickHouseDriver, parseClickHouseCheckConstraints } from '../src/driver
 import { CassandraDriver } from '../src/drivers/cassandraDriver';
 import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
-import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDialect';
+import { buildAlterTableDdl, buildCreateTableDdl, joinSqlScriptStatements } from '../src/drivers/sqlDialect';
 import type { ColumnStructure, RelationalDriver, SchemaSnapshot } from '../src/drivers/types';
-import { diffSchemas, diffSourceToTarget } from '../src/sql/schemaDiff';
+import { diffSchemas, diffSourceToTarget, loadSchemaSnapshotForDiff } from '../src/sql/schemaDiff';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
 import {
   buildEngineDropObjectSql,
@@ -3455,4 +3455,426 @@ test('Round-8 SQLite rebuild dependent-view fingerprint and ClickHouse LowCardin
     buildAlterTableDdl('clickhouse', 'analytics', 'analytics', 'events', { alterColumns: [changeInnerType] }),
     ['ALTER TABLE `analytics`.`events` MODIFY COLUMN `opt_tag` LowCardinality(Nullable(FixedString(16)));'],
   );
+});
+
+test('Round-9 Schema Diff P1 & P2 fixes: failed metadata guard, non-overloaded routines, cross-namespace CHECKs/FKs, quoted CHECK whitespace, Databricks view drops', async () => {
+  // 1. P1 #1: Source routine lookup failure must not emit executable drops for target routines.
+  const failingSourceDriver = {
+    engine: 'postgres' as const,
+    listTables: async () => [{ name: 'new_tbl', schema: 'src', database: 'app', kind: 'table' as const }],
+    getTableStructure: async () => ({
+      database: 'app',
+      schema: 'src',
+      table: 'new_tbl',
+      columns: [{ name: 'id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false }],
+      indexes: [],
+      foreignKeys: [],
+      checkConstraints: [],
+      createDdl: '',
+    }),
+    listViews: async () => [],
+    listRoutines: async () => { throw new Error('permission denied for pg_proc'); },
+    listTriggers: async () => [],
+    listSequences: async () => [],
+  };
+  const healthyTargetDriver = {
+    engine: 'postgres' as const,
+    listTables: async () => [],
+    getTableStructure: async () => { throw new Error('unused'); },
+    listViews: async () => [],
+    listRoutines: async () => [
+      { name: 'keep_fn', database: 'app', schema: 'tgt', kind: 'function' as const, arguments: 'integer', definition: 'CREATE FUNCTION tgt.keep_fn(integer) RETURNS integer AS $$ SELECT $1 $$ LANGUAGE sql;' },
+      { name: 'keep_proc', database: 'app', schema: 'tgt', kind: 'procedure' as const, arguments: '', definition: 'CREATE PROCEDURE tgt.keep_proc() AS $$ BEGIN END; $$ LANGUAGE plpgsql;' },
+    ],
+    listTriggers: async () => [],
+    listSequences: async () => [],
+    diffSchemas: (left: SchemaSnapshot, right: SchemaSnapshot) => diffSchemas(left, right),
+  };
+  const srcSnap = await loadSchemaSnapshotForDiff(failingSourceDriver, 'postgres', 'app', 'src');
+  const tgtSnap = await loadSchemaSnapshotForDiff(healthyTargetDriver, 'postgres', 'app', 'tgt');
+  assert.deepEqual(srcSnap.unavailableMetadata, ['routines']);
+  const guardedDiff = diffSourceToTarget(healthyTargetDriver, srcSnap, tgtSnap);
+  assert.deepEqual(guardedDiff.skippedMetadata, ['routines']);
+  assert.equal(guardedDiff.items.some((i) => i.kind === 'routine'), false);
+  assert.doesNotMatch(guardedDiff.migrationSql, /DROP\s+(?:FUNCTION|PROCEDURE)/i);
+  assert.deepEqual(guardedDiff.addedTables, ['new_tbl']);
+
+  // 2. P1 #2: Non-overloading engines (BigQuery, Databricks) match routines by name so parameter changes are modifications, not drops.
+  const bqDriver = new HttpSqlDriver('bigquery');
+  const bqParamChangeDiff = diffSourceToTarget(
+    bqDriver,
+    {
+      dialect: 'postgres',
+      engine: 'bigquery',
+      database: 'proj',
+      schema: 'src_ds',
+      tables: [],
+      routines: [
+        {
+          name: 'score',
+          database: 'proj',
+          schema: 'src_ds',
+          kind: 'function',
+          arguments: 'IN x FLOAT64',
+          returnType: 'FLOAT64',
+          definition: 'CREATE FUNCTION `proj`.`src_ds`.`score`(x FLOAT64) RETURNS FLOAT64 AS (x * 2);',
+        },
+      ],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'bigquery',
+      database: 'proj',
+      schema: 'tgt_ds',
+      tables: [],
+      routines: [
+        {
+          name: 'score',
+          database: 'proj',
+          schema: 'tgt_ds',
+          kind: 'function',
+          arguments: 'IN x INT64',
+          returnType: 'INT64',
+          definition: 'CREATE FUNCTION `proj`.`tgt_ds`.`score`(x INT64) RETURNS INT64 AS (x * 2);',
+        },
+      ],
+    },
+  );
+  assert.equal(bqParamChangeDiff.items.length, 1);
+  assert.equal(bqParamChangeDiff.items[0].kind, 'routine');
+  assert.equal(bqParamChangeDiff.items[0].action, 'modify');
+  assert.equal(bqParamChangeDiff.items[0].requiresManualRebuild, true);
+  assert.deepEqual(bqParamChangeDiff.items[0].sql, []);
+  assert.equal(bqParamChangeDiff.migrationStatements.length, 0);
+  assert.doesNotMatch(bqParamChangeDiff.migrationSql, /DROP\s+FUNCTION/i);
+
+  // Databricks body-only routine whose parameter type changed is also detected as modify (never a drop).
+  const dbxDriver = new HttpSqlDriver('databricks');
+  const dbxParamChangeDiff = diffSourceToTarget(
+    dbxDriver,
+    {
+      dialect: 'postgres',
+      engine: 'databricks',
+      database: 'main',
+      schema: 'src',
+      tables: [],
+      routines: [
+        { name: 'bump', database: 'main', schema: 'src', kind: 'function', arguments: 'IN x BIGINT', returnType: 'BIGINT', definition: 'x + 1' },
+      ],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'databricks',
+      database: 'main',
+      schema: 'tgt',
+      tables: [],
+      routines: [
+        { name: 'bump', database: 'main', schema: 'tgt', kind: 'function', arguments: 'IN x INT', returnType: 'INT', definition: 'x + 1' },
+      ],
+    },
+  );
+  assert.equal(dbxParamChangeDiff.items.length, 1);
+  assert.equal(dbxParamChangeDiff.items[0].action, 'modify');
+  assert.equal(dbxParamChangeDiff.items[0].requiresManualRebuild, true);
+  assert.doesNotMatch(dbxParamChangeDiff.migrationSql, /DROP\s+FUNCTION/i);
+
+  // 3. P2 #3 & P2 #4: Cross-namespace CREATE TABLE preserves CHECK constraints and ALTER TABLE ADD FK remaps source schema to target schema.
+  const crossTableAndFkDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'src',
+      tables: [
+        {
+          database: 'app',
+          schema: 'src',
+          table: 'parent',
+          columns: [{ name: 'id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+        {
+          database: 'app',
+          schema: 'src',
+          table: 'child',
+          columns: [
+            { name: 'id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+            { name: 'parent_id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+            { name: 'lookup_id', dataType: 'integer', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+          ],
+          indexes: [],
+          foreignKeys: [
+            { name: 'fk_child_parent', columns: ['parent_id'], referencedSchema: 'src', referencedTable: 'parent', referencedColumns: ['id'] },
+            { name: 'fk_child_shared', columns: ['lookup_id'], referencedSchema: 'shared', referencedTable: 'lookup', referencedColumns: ['id'] },
+          ],
+          checkConstraints: [],
+          createDdl: '',
+        },
+        {
+          database: 'app',
+          schema: 'src',
+          table: 'orders',
+          columns: [{ name: 'n', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [{ name: 'chk_positive_n', expression: 'n > 0' }],
+          createDdl: 'CREATE TABLE "src"."orders" ("n" integer NOT NULL, CONSTRAINT "chk_positive_n" CHECK (n > 0));',
+        },
+      ],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'tgt',
+      tables: [
+        {
+          database: 'app',
+          schema: 'tgt',
+          table: 'parent',
+          columns: [{ name: 'id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+        {
+          database: 'app',
+          schema: 'tgt',
+          table: 'child',
+          columns: [
+            { name: 'id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+            { name: 'parent_id', dataType: 'integer', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+            { name: 'lookup_id', dataType: 'integer', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+      ],
+    },
+  );
+  const addOrdersItem = crossTableAndFkDiff.items.find((i) => i.id === 'table:add:orders');
+  assert.ok(addOrdersItem && addOrdersItem.sql.length === 1);
+  assert.match(addOrdersItem.sql[0], /CREATE TABLE "tgt"\."orders"/);
+  assert.match(addOrdersItem.sql[0], /CONSTRAINT "chk_positive_n" CHECK \(n > 0\)/);
+
+  const addParentFkItem = crossTableAndFkDiff.items.find((i) => i.id === 'fk:add:child.fk_child_parent');
+  assert.ok(addParentFkItem && addParentFkItem.sql.length === 1);
+  assert.equal(
+    addParentFkItem.sql[0],
+    'ALTER TABLE "tgt"."child" ADD CONSTRAINT "fk_child_parent" FOREIGN KEY ("parent_id") REFERENCES "tgt"."parent" ("id");',
+  );
+  const addSharedFkItem = crossTableAndFkDiff.items.find((i) => i.id === 'fk:add:child.fk_child_shared');
+  assert.ok(addSharedFkItem && addSharedFkItem.sql.length === 1);
+  assert.equal(
+    addSharedFkItem.sql[0],
+    'ALTER TABLE "tgt"."child" ADD CONSTRAINT "fk_child_shared" FOREIGN KEY ("lookup_id") REFERENCES "shared"."lookup" ("id");',
+  );
+
+  // 4. P2 #6: CHECK whitespace normalization preserves whitespace inside quoted literals and quoted identifiers.
+  const makeCheckSnap = (expr: string): SchemaSnapshot => ({
+    dialect: 'postgres',
+    database: 'app',
+    schema: 'public',
+    tables: [
+      {
+        database: 'app',
+        schema: 'public',
+        table: 'codes',
+        columns: [{ name: 'code', dataType: 'text', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+        indexes: [],
+        foreignKeys: [],
+        checkConstraints: [{ name: 'chk_code', expression: expr }],
+        createDdl: '',
+      },
+    ],
+  });
+  const literalDiff = diffSchemas(makeCheckSnap("CHECK (code <> 'A  B')"), makeCheckSnap("CHECK (code <> 'A B')"));
+  assert.equal(literalDiff.items.length, 1);
+  assert.equal(literalDiff.items[0].kind, 'check_constraint');
+  assert.equal(literalDiff.items[0].action, 'modify');
+
+  const quotedIdentDiff = diffSchemas(makeCheckSnap('CHECK ("my  col" > 0)'), makeCheckSnap('CHECK ("my col" > 0)'));
+  assert.equal(quotedIdentDiff.items.length, 1);
+  assert.equal(quotedIdentDiff.items[0].action, 'modify');
+
+  const outsideWsSame = diffSchemas(makeCheckSnap("CHECK (  code   <>   'A  B'  )"), makeCheckSnap("CHECK (code <> 'A  B')"));
+  assert.equal(outsideWsSame.items.length, 0);
+
+  // 5. P2 #7: Databricks view drops emit backtick-quoted 3-part catalog.schema.view SQL via buildEngineDropObjectSql.
+  const dbxViewDropDiff = dbxDriver.diffSchemas(
+    {
+      dialect: 'postgres',
+      database: 'main',
+      schema: 'analytics',
+      tables: [],
+      views: [
+        { name: 'old_view', database: 'main', schema: 'analytics', definition: 'SELECT 1' },
+        { name: 'old_mv', database: 'main', schema: 'analytics', definition: 'SELECT 2', isMaterialized: true },
+      ],
+    },
+    {
+      dialect: 'postgres',
+      database: 'main',
+      schema: 'analytics',
+      tables: [],
+      views: [],
+    },
+  );
+  const dropViewItem = dbxViewDropDiff.items.find((i) => i.id === 'view:drop:old_view');
+  const dropMvItem = dbxViewDropDiff.items.find((i) => i.id === 'materialized_view:drop:old_mv');
+  assert.ok(dropViewItem);
+  assert.ok(dropMvItem);
+  assert.deepEqual(dropViewItem.sql, ['DROP VIEW IF EXISTS `main`.`analytics`.`old_view`;']);
+  assert.deepEqual(dropMvItem.sql, ['DROP MATERIALIZED VIEW IF EXISTS `main`.`analytics`.`old_mv`;']);
+});
+
+test('Round-9 SQLite cross-table trigger rebuild fingerprint and SQL Server multi-column default batch scoping', async () => {
+  // 1. P2 #5: Creating a trigger on another table referencing the rebuilt table after preview invalidates apply.
+  const driver = new SqliteDriver();
+  await driver.connect({ engine: 'sqlite' });
+  try {
+    await driver.query(`
+      CREATE TABLE items (id INTEGER PRIMARY KEY, x TEXT, y TEXT);
+      CREATE TABLE events (id INTEGER PRIMARY KEY, note TEXT);
+      CREATE TABLE audit (val TEXT);
+      INSERT INTO items VALUES (1, 'keep', 'val');
+    `);
+    const struct = await driver.getTableStructure('main', 'main', 'items');
+    const previewStmts = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'items',
+      {
+        dropColumns: ['x'],
+        alterColumns: [{ name: 'y', dataType: 'TEXT', nullable: false }],
+      },
+      struct,
+    );
+    // Create a trigger on another table reading items.x after the rebuild preview was generated.
+    await driver.query(`
+      CREATE TRIGGER tr_events_reads_items AFTER INSERT ON events BEGIN
+        INSERT INTO audit (val) SELECT x FROM items;
+      END;
+    `);
+    await assert.rejects(
+      driver.applyBatchMutations(previewStmts),
+      /changed since this rebuild preview was generated/i,
+    );
+    // items.x remains intact and the trigger still executes without "no such column".
+    await driver.query("INSERT INTO events VALUES (1, 'ping');");
+    assert.deepEqual((await driver.query('SELECT val FROM audit;')).results[0].rows, [['keep']]);
+
+    // A fresh preview now refuses because of the cross-table trigger.
+    const freshStruct = await driver.getTableStructure('main', 'main', 'items');
+    assert.throws(
+      () =>
+        driver.generateAlterTableDdl(
+          'main',
+          'main',
+          'items',
+          {
+            dropColumns: ['x'],
+            alterColumns: [{ name: 'y', dataType: 'TEXT', nullable: false }],
+          },
+          freshStruct,
+        ),
+      /triggers on other tables/i,
+    );
+
+    // Dropping the dependent trigger and adding an unrelated trigger on events allows a fresh rebuild to succeed.
+    await driver.query('DROP TRIGGER tr_events_reads_items;');
+    const preview2 = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'items',
+      { alterColumns: [{ name: 'y', dataType: 'TEXT', nullable: false }] },
+      freshStruct,
+    );
+    await driver.query(`
+      CREATE TRIGGER tr_events_unrelated AFTER INSERT ON events BEGIN
+        INSERT INTO audit (val) VALUES ('unrelated');
+      END;
+    `);
+    await driver.applyBatchMutations(preview2);
+  } finally {
+    await driver.close();
+  }
+
+  // 2. P2 #8: SQL Server default changes on multiple columns use unique variable names per block and GO batch boundaries in scripts.
+  const multiAlter = buildAlterTableDdl('mssql', 'app', 'dbo', 'orders', {
+    alterColumns: [
+      { name: 'a', defaultValue: '1' },
+      { name: 'b', defaultValue: '2' },
+    ],
+  });
+  const declareBlocks = multiAlter.filter((s) => /DECLARE\s+@ndb_default/i.test(s));
+  assert.equal(declareBlocks.length, 2);
+  assert.match(declareBlocks[0], /DECLARE @ndb_default sysname, @ndb_drop_sql nvarchar\(max\)/);
+  assert.match(declareBlocks[1], /DECLARE @ndb_default_2 sysname, @ndb_drop_sql_2 nvarchar\(max\)/);
+
+  const mssqlDiff = diffSchemas(
+    {
+      dialect: 'mssql',
+      engine: 'sqlserver',
+      database: 'app',
+      schema: 'dbo',
+      tables: [
+        {
+          database: 'app',
+          schema: 'dbo',
+          table: 'orders',
+          columns: [
+            { name: 'a', dataType: 'INT', nullable: false, defaultValue: '0', isPrimaryKey: false, isAutoIncrement: false },
+            { name: 'b', dataType: 'INT', nullable: false, defaultValue: '0', isPrimaryKey: false, isAutoIncrement: false },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+      ],
+    },
+    {
+      dialect: 'mssql',
+      engine: 'sqlserver',
+      database: 'app',
+      schema: 'dbo',
+      tables: [
+        {
+          database: 'app',
+          schema: 'dbo',
+          table: 'orders',
+          columns: [
+            { name: 'a', dataType: 'INT', nullable: false, defaultValue: '1', isPrimaryKey: false, isAutoIncrement: false },
+            { name: 'b', dataType: 'INT', nullable: false, defaultValue: '2', isPrimaryKey: false, isAutoIncrement: false },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+      ],
+    },
+  );
+  assert.match(mssqlDiff.migrationSql, /\nGO\n/);
+  const migrationBatches = mssqlDiff.migrationSql.split(/^\s*GO\s*$/gim).filter((b) => b.trim());
+  assert.ok(migrationBatches.length >= 4);
+  for (const batch of migrationBatches) {
+    const declMatches = batch.match(/DECLARE\s+@ndb_default\b/gi) ?? [];
+    assert.ok(declMatches.length <= 1, `Batch declared @ndb_default more than once:\n${batch}`);
+  }
+  const exportedPreview = joinSqlScriptStatements(mssqlDiff.migrationStatements, 'mssql', '\n\n');
+  assert.match(exportedPreview, /\nGO\n\n/);
+  const previewBatches = exportedPreview.split(/^\s*GO\s*$/gim).filter((b) => b.trim());
+  for (const batch of previewBatches) {
+    const declMatches = batch.match(/DECLARE\s+@ndb_default\b/gi) ?? [];
+    assert.ok(declMatches.length <= 1, `Exported preview batch declared @ndb_default more than once:\n${batch}`);
+  }
 });
