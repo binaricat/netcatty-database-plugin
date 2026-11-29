@@ -281,6 +281,35 @@ try {
   assert.ok(text(tree).includes('113'));
   await snapshot('02-connection-picker');
 
+  // Switch engines (SQLite -> Back -> PostgreSQL) -> verify no duplicate Color Tag or Read-Only Mode nodes (#10)
+  const hasClass = (n, cls) => String(n.attributes?.class ?? '').split(/\s+/).includes(cls);
+  const isColorSwatches = (n) => hasClass(n, 'ndb-color-swatches');
+  const isReadOnlyBox = (n) => hasClass(n, 'ndb-section-box') && text(n).includes('Read-Only Mode');
+  const sqliteTile = find((n) => isEngineTile(n) && text(n).includes('SQLite'));
+  assert.ok(sqliteTile, 'Expected SQLite engine tile');
+  await fireEvent(sqliteTile, { type: 'click' });
+  await settle(
+    () =>
+      Boolean(find((n) => hasClass(n, 'ndb-form-body'))) &&
+      text(tree).includes('Color Tag') &&
+      findAll(isColorSwatches).length > 0 &&
+      findAll(isReadOnlyBox).length > 0,
+  );
+  const backBtn = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').includes('Back'));
+  assert.ok(backBtn, 'Expected drawer back button');
+  await fireEvent(backBtn, { type: 'click' });
+  await settle(() => findAll(isEngineTile).length === 24);
+  const pgTile = find((n) => isEngineTile(n) && text(n).includes('PostgreSQL'));
+  assert.ok(pgTile, 'Expected PostgreSQL engine tile');
+  await fireEvent(pgTile, { type: 'click' });
+  await settle(
+    () =>
+      Boolean(find((n) => hasClass(n, 'ndb-form-body'))) &&
+      Boolean(find((n) => hasClass(n, 'ndb-selected-engine-info') && text(n).includes('PostgreSQL'))),
+  );
+  assert.equal(findAll(isColorSwatches).length, 1, 'Expected exactly one .ndb-color-swatches after engine switch');
+  assert.equal(findAll(isReadOnlyBox).length, 1, 'Expected exactly one Read-Only Mode section after engine switch');
+
   // Close drawer
   const closeDrawerBtn = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').includes('Close'));
   assert.ok(closeDrawerBtn, 'Expected drawer close button');

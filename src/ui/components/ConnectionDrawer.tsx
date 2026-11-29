@@ -349,7 +349,7 @@ export function ConnectionDrawer({
       </header>
 
       {step === 'picker' ? (
-        <div className="ndb-drawer-body">
+        <div key="picker" className="ndb-drawer-body">
           <div className="ndb-picker-search">
             <Icon name="search" />
             <input
@@ -432,7 +432,7 @@ export function ConnectionDrawer({
           )}
         </div>
       ) : (
-        <div className="ndb-drawer-body ndb-form-body">
+        <div key="form" className="ndb-drawer-body ndb-form-body">
           {/* Selected Engine Banner */}
           <div className="ndb-selected-engine-bar">
             <EngineIcon engine={draft.engine} theme={theme} size={26} />
