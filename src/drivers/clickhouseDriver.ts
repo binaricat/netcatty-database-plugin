@@ -636,7 +636,7 @@ export class ClickHouseDriver implements RelationalDriver {
       columns,
       indexes: [],
       foreignKeys: [],
-      checkConstraints: [],
+      checkConstraints: parseClickHouseCheckConstraints(createDdl),
       createDdl,
     };
   }
@@ -772,4 +772,106 @@ export class ClickHouseDriver implements RelationalDriver {
   diffSchemas(leftSchema: SchemaSnapshot, rightSchema: SchemaSnapshot): SchemaDiffResult {
     return runSchemaDiff(leftSchema, rightSchema);
   }
+}
+
+function unquoteClickHouseIdent(token: string): string {
+  if (token.startsWith('`') && token.endsWith('`')) {
+    return token.slice(1, -1).replaceAll('``', '`').replaceAll('\\`', '`');
+  }
+  if (token.startsWith('"') && token.endsWith('"')) {
+    return token.slice(1, -1).replaceAll('""', '"').replaceAll('\\"', '"');
+  }
+  return token;
+}
+
+/**
+ * Extract table-level CHECK constraints from ClickHouse `SHOW CREATE TABLE` DDL.
+ * ClickHouse formats these as `CONSTRAINT <name> CHECK <expr>` (often without outer
+ * parentheses around simple expressions) inside the table's top-level `(...)` block.
+ */
+export function parseClickHouseCheckConstraints(createDdl: string): TableStructure['checkConstraints'] {
+  if (!createDdl) return [];
+
+  const len = createDdl.length;
+  let i = 0;
+  let depth = 0;
+  let itemStart = -1;
+  const items: string[] = [];
+
+  while (i < len) {
+    const ch = createDdl[i];
+    const next = i + 1 < len ? createDdl[i + 1] : '';
+
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < len && createDdl[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(createDdl[i] === '*' && createDdl[i + 1] === '/')) i++;
+      if (i < len) i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < len) {
+        if (createDdl[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (createDdl[i] === q) {
+          if (createDdl[i + 1] === q) {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '(') {
+      depth++;
+      if (depth === 1 && itemStart === -1) {
+        itemStart = i + 1;
+      }
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (depth === 1 && itemStart >= 0) {
+        items.push(createDdl.slice(itemStart, i));
+        break;
+      }
+      depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+    if (ch === ',' && depth === 1 && itemStart >= 0) {
+      items.push(createDdl.slice(itemStart, i));
+      itemStart = i + 1;
+      i++;
+      continue;
+    }
+    i++;
+  }
+
+  const checks: TableStructure['checkConstraints'] = [];
+  const leadRe =
+    /^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*CONSTRAINT(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)+(`(?:[^`\\]|\\.|``)*`|"(?:[^"\\]|\\.|"")*"|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*)(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)+CHECK\b/i;
+
+  for (const rawItem of items) {
+    const m = rawItem.match(leadRe);
+    if (!m) continue;
+    const name = unquoteClickHouseIdent(m[1]);
+    const expression = rawItem.slice(m[0].length).trim();
+    if (name && expression) {
+      checks.push({ name, expression });
+    }
+  }
+  return checks;
 }
