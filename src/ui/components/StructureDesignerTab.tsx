@@ -1011,10 +1011,12 @@ export function StructureDesignerTab({
                 </tr>
               </thead>
               <tbody>
-                {(structure.checkConstraints ?? []).map((chk) => {
-                  const dropped = (diff.dropCheckConstraints ?? []).includes(chk.name);
+                {(structure.checkConstraints ?? []).map((chk, idx) => {
+                  const duplicateName =
+                    (structure.checkConstraints ?? []).filter((c) => c.name === chk.name).length > 1;
+                  const dropped = !duplicateName && (diff.dropCheckConstraints ?? []).includes(chk.name);
                   return (
-                    <tr key={chk.name} className={dropped ? 'is-dropped-row' : ''}>
+                    <tr key={`${chk.name}-${idx}`} className={dropped ? 'is-dropped-row' : ''}>
                       <td className="ndb-mono"><strong>{chk.name}</strong></td>
                       <td className="ndb-mono">{chk.expression}</td>
                       {!readOnly && (
@@ -1022,6 +1024,12 @@ export function StructureDesignerTab({
                           <button
                             type="button"
                             className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                            disabled={duplicateName}
+                            title={
+                              duplicateName
+                                ? 'Multiple CHECK constraints share this name; edit the table DDL explicitly.'
+                                : undefined
+                            }
                             onClick={() => handleToggleDropCheck(chk.name)}
                           >
                             {dropped ? t('Undo') : 'Drop'}

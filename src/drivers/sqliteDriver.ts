@@ -117,6 +117,10 @@ export class SqliteDriver implements RelationalDriver {
   private _inTransaction = false;
   private _serverVersion = 'SQLite 3';
   private dbLabel = 'main';
+  private pendingRebuildSnapshots = new WeakMap<
+    readonly string[],
+    { schema: string; table: string; columnsKey: string; createSql: string }
+  >();
 
   get connected(): boolean {
     return this._connected;
@@ -496,13 +500,14 @@ export class SqliteDriver implements RelationalDriver {
     const pkCount = visibleColRows.filter((r) => Number(r[5] ?? 0) > 0).length;
     const columns: ColumnStructure[] = visibleColRows.map((r) => {
       const pkOrd = Number(r[5] ?? 0);
-      const rawType = r[2] !== null && r[2] !== undefined ? String(r[2]).trim() : '';
+      const rawDeclaredType = r[2] !== null && r[2] !== undefined ? String(r[2]) : '';
+      const rawType = rawDeclaredType.trim();
       const colName = String(r[1]);
-      const isSingleIntegerPk = pkCount === 1 && pkOrd > 0 && /^INTEGER$/i.test(rawType) && !hasPkDesc;
+      const isSingleIntegerPk = pkCount === 1 && pkOrd > 0 && /^INTEGER$/i.test(rawDeclaredType) && !hasPkDesc;
       return {
         name: colName,
         dataType: rawType || 'ANY',
-        declaredDataType: rawType,
+        declaredDataType: rawDeclaredType,
         nullable: Number(r[3]) === 0 && !isSingleIntegerPk,
         defaultValue: r[4] !== null ? String(r[4]) : null,
         isPrimaryKey: pkOrd > 0,
@@ -641,6 +646,18 @@ export class SqliteDriver implements RelationalDriver {
       splitSqlStatements(sql, 'sqlite').some((s) => /^BEGIN\b/i.test(stripSqliteLeadingComments(s.sql))),
     );
     if (wasInTx && explicitTransaction) throw new Error('Finish the current transaction before applying a table rebuild.');
+    const rebuildExpectation = this.pendingRebuildSnapshots.get(sqlStatements);
+    if (rebuildExpectation) {
+      const liveState = readLiveSqliteTableState(this.assertOpen(), rebuildExpectation.schema, rebuildExpectation.table);
+      if (
+        liveState.columnsKey !== rebuildExpectation.columnsKey ||
+        (rebuildExpectation.createSql && liveState.createSql !== rebuildExpectation.createSql)
+      ) {
+        throw new Error(
+          'Table schema changed since this rebuild preview was generated. Refresh the table structure and generate a fresh preview.',
+        );
+      }
+    }
     const foreignKeys = this.assertOpen().exec('PRAGMA foreign_keys')[0]?.values[0]?.[0];
     const legacyAlterTable = this.assertOpen().exec('PRAGMA legacy_alter_table')[0]?.values[0]?.[0];
     if (!wasInTx && !explicitTransaction) await this.beginTransaction();
@@ -718,13 +735,13 @@ export class SqliteDriver implements RelationalDriver {
     if ((diff.alterColumns?.length || diff.addForeignKeys?.length || diff.dropForeignKeys?.length ||
       diff.addCheckConstraints?.length || diff.dropCheckConstraints?.length || diff.addColumns?.some((c) => c.unique)) && currentStructure) {
       const qSchema = quoteIdent(targetSchema, 'sqlite');
-      const qTable = quoteIdent(table, 'sqlite');
-      const liveCols = this.assertOpen().exec(`PRAGMA ${qSchema}.table_xinfo(${qTable})`)[0]?.values ?? [];
-      const liveHasGenerated = liveCols.some((row) => {
-        const hidden = Number(row[6] ?? 0);
-        return hidden === 2 || hidden === 3;
-      });
-      const structureForRebuild = liveHasGenerated && !currentStructure.hasGeneratedColumns
+      const liveState = readLiveSqliteTableState(this.assertOpen(), targetSchema, table);
+      if (!sqliteSnapshotMatchesLiveTable(currentStructure, liveState)) {
+        throw new Error(
+          'Table schema changed since this structure snapshot was loaded. Refresh the table structure and generate a fresh preview before rebuilding.',
+        );
+      }
+      const structureForRebuild = liveState.hasGenerated && !currentStructure.hasGeneratedColumns
         ? { ...currentStructure, hasGeneratedColumns: true }
         : currentStructure;
       const escTable = table.replaceAll("'", "''");
@@ -878,6 +895,12 @@ export class SqliteDriver implements RelationalDriver {
       const statements = buildSqliteTableRebuildDdl(db, targetSchema, table, structureForRebuild, diff);
       const fkCheckIdx = statements.findIndex((s) => /^PRAGMA\s+.*foreign_key_check\b/i.test(stripSqliteLeadingComments(s)));
       statements.splice(fkCheckIdx >= 0 ? fkCheckIdx : statements.length - 2, 0, ...triggers, ...viewChecks);
+      this.pendingRebuildSnapshots.set(statements, {
+        schema: targetSchema,
+        table,
+        columnsKey: liveState.columnsKey,
+        createSql: liveState.createSql,
+      });
       return statements;
     }
     return buildAlterTableDdl('sqlite', db, targetSchema, table, diff);
@@ -929,6 +952,100 @@ export class SqliteDriver implements RelationalDriver {
   diffSchemas(leftSchema: SchemaSnapshot, rightSchema: SchemaSnapshot): SchemaDiffResult {
     return runSchemaDiff(leftSchema, rightSchema);
   }
+}
+
+interface LiveSqliteTableState {
+  visibleCols: Array<{
+    name: string;
+    declaredType: string;
+    notnull: number;
+    defaultValue: string | null;
+    pk: number;
+  }>;
+  indexNames: string[];
+  hasGenerated: boolean;
+  columnsKey: string;
+  createSql: string;
+}
+
+function readLiveSqliteTableState(db: Database, schema: string, table: string): LiveSqliteTableState {
+  const qSchema = quoteIdent(schema, 'sqlite');
+  const qTable = quoteIdent(table, 'sqlite');
+  const escTable = table.replaceAll("'", "''");
+  const liveCols = db.exec(`PRAGMA ${qSchema}.table_xinfo(${qTable})`)[0]?.values ?? [];
+  const hasGenerated = liveCols.some((row) => {
+    const hidden = Number(row[6] ?? 0);
+    return hidden === 2 || hidden === 3;
+  });
+  const visibleCols = liveCols
+    .filter((row) => Number(row[6] ?? 0) === 0)
+    .map((row) => ({
+      name: String(row[1] ?? ''),
+      declaredType: row[2] !== null && row[2] !== undefined ? String(row[2]) : '',
+      notnull: Number(row[3] ?? 0),
+      defaultValue: row[4] !== null && row[4] !== undefined ? String(row[4]) : null,
+      pk: Number(row[5] ?? 0),
+    }));
+  const indexNames = (db.exec(`PRAGMA ${qSchema}.index_list(${qTable})`)[0]?.values ?? [])
+    .map((row) => String(row[1] ?? ''))
+    .sort();
+  const rawDdl = db.exec(
+    `SELECT sql FROM ${qSchema}.sqlite_master WHERE type = 'table' AND name = '${escTable}'`,
+  )[0]?.values[0]?.[0];
+  const createSql = rawDdl ? `${String(rawDdl).trim()};` : '';
+  return {
+    visibleCols,
+    indexNames,
+    hasGenerated,
+    columnsKey: JSON.stringify({ visibleCols, indexNames }),
+    createSql,
+  };
+}
+
+function sqliteSnapshotMatchesLiveTable(snapshot: TableStructure, live: LiveSqliteTableState): boolean {
+  if (live.visibleCols.length === 0 || live.visibleCols.length !== snapshot.columns.length) {
+    return false;
+  }
+  for (let i = 0; i < live.visibleCols.length; i++) {
+    const liveCol = live.visibleCols[i];
+    const snapCol = snapshot.columns[i];
+    if (liveCol.name !== snapCol.name) return false;
+    if ((liveCol.pk > 0) !== snapCol.isPrimaryKey) return false;
+    if (liveCol.defaultValue !== (snapCol.defaultValue ?? null)) return false;
+    if (snapCol.declaredDataType !== undefined) {
+      if (liveCol.declaredType !== snapCol.declaredDataType) return false;
+    } else {
+      const snapType = snapCol.dataType === 'ANY' ? '' : snapCol.dataType;
+      if (liveCol.declaredType.trim().toLowerCase() !== snapType.trim().toLowerCase()) return false;
+    }
+  }
+  const snapIndexNames = snapshot.indexes.map((idx) => idx.name).sort();
+  if (
+    snapIndexNames.length !== live.indexNames.length ||
+    snapIndexNames.some((name, i) => name !== live.indexNames[i])
+  ) {
+    return false;
+  }
+  if (snapshot.createDdl && live.createSql) {
+    const normSnapDdl = snapshot.createDdl.trim().endsWith(';')
+      ? snapshot.createDdl.trim()
+      : `${snapshot.createDdl.trim()};`;
+    if (normSnapDdl !== live.createSql) return false;
+  }
+  return true;
+}
+
+const SAFE_UNQUOTED_SQLITE_TYPE_RE =
+  /^[A-Za-z_][A-Za-z0-9_]*(?: [A-Za-z_][A-Za-z0-9_]*)*(?: ?\([+-]?\d+(?:, ?[+-]?\d+)?\))?$/;
+const SQLITE_COL_CONSTRAINT_KW_RE =
+  /\b(?:CONSTRAINT|PRIMARY|KEY|NOT|NULL|UNIQUE|CHECK|DEFAULT|COLLATE|REFERENCES|GENERATED|ALWAYS|AS|STORED|VIRTUAL|AUTOINCREMENT|ON|CONFLICT)\b/i;
+
+function formatSqliteDeclaredType(rawType: string): string {
+  if (!rawType) return '';
+  if (SAFE_UNQUOTED_SQLITE_TYPE_RE.test(rawType) && !SQLITE_COL_CONSTRAINT_KW_RE.test(rawType)) {
+    return rawType;
+  }
+  return quoteIdent(rawType, 'sqlite');
 }
 
 function stripSqliteLeadingComments(sql: string): string {
@@ -1068,7 +1185,12 @@ function isSimpleSingleColumnUniqueIndex(index: IndexStructure, columnName: stri
   if (index.partial || index.predicate || index.hasExpressions) return false;
   if (index.columns.length !== 1 || index.columns[0] !== columnName) return false;
   if (index.definition) {
-    const tokens = sqliteSchemaTokens(index.definition);
+    let tokens: string[];
+    try {
+      tokens = sqliteSchemaTokens(index.definition);
+    } catch {
+      return false;
+    }
     if (tokens.includes('WHERE')) return false;
     const onIdx = tokens.indexOf('ON');
     const openParen = onIdx >= 0 ? tokens.indexOf('(', onIdx + 1) : -1;
@@ -1209,6 +1331,14 @@ export function buildSqliteTableRebuildDdl(
   if ((diff.alterColumns ?? []).some((a) => a.comment !== undefined)) {
     throw new Error('Column comments are unsupported for sqlite.');
   }
+  for (const dropName of diff.dropCheckConstraints ?? []) {
+    const matchCount = current.checkConstraints.filter((check) => check.name === dropName).length;
+    if (matchCount > 1) {
+      throw new Error(
+        `Cannot drop SQLite CHECK constraint "${dropName}" by name because ${matchCount} constraints share that name. Edit the table DDL explicitly.`,
+      );
+    }
+  }
   const checks = current.checkConstraints.filter((check) => !diff.dropCheckConstraints?.includes(check.name));
   if (checks.length && (diff.renameColumns?.length || diff.dropColumns?.length)) {
     throw new Error('Rename or drop columns separately before rebuilding a table with CHECK constraints.');
@@ -1244,13 +1374,14 @@ export function buildSqliteTableRebuildDdl(
       const nextName = renameMap.get(c.name) ?? c.name;
       const alt = alterMap.get(nextName) ?? alterMap.get(c.name);
       const typeChanged = alt?.dataType !== undefined && alt.dataType !== c.dataType;
-      const dataType = typeChanged
+      const rawDataType = typeChanged
         ? alt!.dataType!
         : (c.declaredDataType !== undefined ? c.declaredDataType : c.dataType);
+      const dataType = typeChanged ? rawDataType : formatSqliteDeclaredType(rawDataType);
       const isAutoIncrement = alt?.isAutoIncrement ?? c.isAutoIncrement;
-      if (isAutoIncrement && (!c.isPrimaryKey || !/^INTEGER$/i.test(dataType.trim()))) {
+      if (isAutoIncrement && (!c.isPrimaryKey || !/^INTEGER$/i.test(rawDataType))) {
         throw new Error(
-          `Cannot change SQLite AUTOINCREMENT column "${c.name}" to incompatible type "${dataType}". Remove AUTOINCREMENT explicitly or edit DDL manually.`,
+          `Cannot change SQLite AUTOINCREMENT column "${c.name}" to incompatible type "${rawDataType}". Remove AUTOINCREMENT explicitly or edit DDL manually.`,
         );
       }
       return {
