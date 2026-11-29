@@ -333,13 +333,41 @@ try {
   assert.equal(findAll((n) => n.element === 'svg' || n.element === 'canvas').length, 0);
   assert.equal(findAll((n) => n.attributes?.['data-plugin-widget'] === 'er-canvas').length, 0);
 
+  const sampleGraphNodes = () => {
+    const map = new Map();
+    for (const n of findAll((el) => el.element === 'button' && hasClass(el, 'ndb-graph-node'))) {
+      const label = String(n.attributes?.['aria-label'] ?? '');
+      const pos = parseTranslate(n.attributes?.style);
+      if (label && pos) map.set(label, pos);
+    }
+    return map;
+  };
+  const maxGraphDelta = (beforeMap, afterMap) => {
+    let maxDelta = 0;
+    for (const [label, beforePos] of beforeMap.entries()) {
+      const afterPos = afterMap.get(label);
+      if (!afterPos) continue;
+      const d = Math.hypot(afterPos.x - beforePos.x, afterPos.y - beforePos.y);
+      if (d > maxDelta) maxDelta = d;
+    }
+    return maxDelta;
+  };
+  const waitSimMs = async (ms) => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+    assert.deepEqual(errors, []);
+  };
+
   const stageNode = find((n) => n.attributes?.['aria-label'] === 'Graph result canvas');
   const aliceBeforeNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
   const bobBeforeNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Bob Patel'));
+  const nodesBefore = sampleGraphNodes();
   const aliceBeforePos = parseTranslate(aliceBeforeNode?.attributes?.style);
   const bobBeforePos = parseTranslate(bobBeforeNode?.attributes?.style);
   const edgesBefore = findAll((n) => hasClass(n, 'ndb-graph-edge-line')).map((n) => String(n.attributes?.style ?? ''));
   assert.ok(aliceBeforePos && bobBeforePos, 'Expected valid initial node transform coordinates');
+  assert.ok(nodesBefore.size >= 6, `Expected >=6 fixture graph nodes, got ${nodesBefore.size}`);
   assert.ok(edgesBefore.length >= 6, 'Expected fixture graph edge lines');
 
   await fireEvent(aliceBeforeNode, { type: 'pointerdown', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1, x: 400, y: 240 });
@@ -358,6 +386,46 @@ try {
   assert.ok(bobMidDelta < 100, `Expected connected neighbor Bob to follow elastically rather than teleport, got delta=${bobMidDelta}`);
 
   await fireEvent(aliceBeforeNode, { type: 'pointerup', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 0, x: 520, y: 310 });
+
+  // Sample across two consecutive post-release windows so freezing immediately or after a couple rAF callbacks fails
+  const nodesPostRelease0 = sampleGraphNodes();
+  await waitSimMs(200);
+  const nodesPostRelease1 = sampleGraphNodes();
+  const postReleaseDelta1 = maxGraphDelta(nodesPostRelease0, nodesPostRelease1);
+  assert.ok(
+    postReleaseDelta1 > 2,
+    `Expected post-release settle motion in first window after pointerup, got maxDelta=${postReleaseDelta1}`,
+  );
+  await waitSimMs(200);
+  const nodesPostRelease2 = sampleGraphNodes();
+  const postReleaseDelta2 = maxGraphDelta(nodesPostRelease1, nodesPostRelease2);
+  assert.ok(
+    postReleaseDelta2 > 2,
+    `Expected post-release settle motion to continue past initial frames, got maxDelta=${postReleaseDelta2}`,
+  );
+
+  // Wait for damped settle to reach stable rest and verify later samples do not run away
+  let prevSample = nodesPostRelease2;
+  let nodesSettled = null;
+  for (let i = 0; i < 40; i++) {
+    await waitSimMs(100);
+    const nextSample = sampleGraphNodes();
+    if (maxGraphDelta(prevSample, nextSample) < 0.25) {
+      nodesSettled = nextSample;
+      break;
+    }
+    prevSample = nextSample;
+  }
+  assert.ok(nodesSettled, 'Expected post-release graph simulation to damp and stabilize to rest');
+  await waitSimMs(120);
+  const nodesPostRestConfirm = sampleGraphNodes();
+  const postRestDrift = maxGraphDelta(nodesSettled, nodesPostRestConfirm);
+  assert.ok(postRestDrift < 0.25, `Expected settled graph positions to remain at rest, got drift=${postRestDrift}`);
+  const totalMaxDisplacement = maxGraphDelta(nodesBefore, nodesPostRestConfirm);
+  assert.ok(
+    totalMaxDisplacement < 300,
+    `Expected settled graph not to run away from initial layout, got maxDisplacement=${totalMaxDisplacement}`,
+  );
 
   const aliceAfterNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
   const bobAfterNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Bob Patel'));

@@ -365,8 +365,8 @@ export function GraphWorkbenchTab({
         <div className="ndb-toolbar-group">
           <span className="ndb-context-chip ndb-mono">
             {extDriver.isSyntheticFixture
-              ? `${tab.database || 'synthetic'} (SYNTHETIC)`
-              : `${tab.database || 'neo4j'} (${driver.transportProtocol.toUpperCase()})`}
+              ? `${tab.database.trim() || 'synthetic'} (SYNTHETIC)`
+              : `${tab.database.trim() || 'graph'} (${driver.transportProtocol.toUpperCase()})`}
           </span>
           {extDriver.isSyntheticFixture && (
             <span className="ndb-tag ndb-tag-warn">{t('Synthetic Fixture')}</span>

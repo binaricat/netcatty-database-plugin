@@ -107,6 +107,8 @@ export interface GraphCanvasState {
   positions: Record<string, GraphPoint>;
   velocities: Record<string, GraphVelocity>;
   simulationAlpha: number;
+  simulationComponentIds: string[];
+  simulationAnchorPositions: Record<string, GraphPoint>;
   selectedNodeId: string | null;
   viewport: GraphViewport;
   drag: GraphDragState | null;
@@ -227,6 +229,85 @@ const SIM_SLEEP_SPEED = 1.5;
 const SIM_SLEEP_ACCEL = 18;
 const SIM_MAX_STEP_MS = 100;
 const SIM_MAX_SUBSTEP_MS = 16;
+
+// Bounded, heavily damped short-range contact between active component and unrelated nodes
+const SIM_UNRELATED_CONTACT_RANGE = GRAPH_NODE_RADIUS * 2 + 16;
+const SIM_UNRELATED_ACTIVE_PUSH = 95;
+const SIM_UNRELATED_YIELD_PUSH = 22;
+const SIM_UNRELATED_VELOCITY_DAMPING = 28;
+const SIM_UNRELATED_MAX_ACCEL = 2400;
+const SIM_UNRELATED_MAX_SPEED = 120;
+const SIM_UNRELATED_MAX_SUBSTEP_DISP = 2.0;
+const SIM_UNRELATED_MAX_GESTURE_DISP = 24;
+
+function collectConnectedComponent(
+  rootNodeId: string,
+  edges: readonly GraphCanvasEdge[],
+  validNodeIds?: ReadonlySet<string>,
+): string[] {
+  if (validNodeIds && !validNodeIds.has(rootNodeId)) {
+    return [];
+  }
+  const adj = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.isSelfLoop) continue;
+    if (validNodeIds && (!validNodeIds.has(edge.sourceId) || !validNodeIds.has(edge.targetId))) {
+      continue;
+    }
+    let listA = adj.get(edge.sourceId);
+    if (!listA) {
+      listA = [];
+      adj.set(edge.sourceId, listA);
+    }
+    listA.push(edge.targetId);
+
+    let listB = adj.get(edge.targetId);
+    if (!listB) {
+      listB = [];
+      adj.set(edge.targetId, listB);
+    }
+    listB.push(edge.sourceId);
+  }
+
+  const visited = new Set<string>([rootNodeId]);
+  const queue: string[] = [rootNodeId];
+  for (let head = 0; head < queue.length; head++) {
+    const current = queue[head];
+    const neighbors = adj.get(current);
+    if (!neighbors) continue;
+    for (const nextId of neighbors) {
+      if (!visited.has(nextId)) {
+        visited.add(nextId);
+        queue.push(nextId);
+      }
+    }
+  }
+  return queue;
+}
+
+function buildUnrelatedAnchorRecord(
+  positions: Record<string, GraphPoint>,
+  activeSet: ReadonlySet<string>,
+  existingAnchors?: Record<string, GraphPoint>,
+): Record<string, GraphPoint> {
+  const anchors = createPositionRecord();
+  for (const nodeId of Object.keys(positions)) {
+    if (activeSet.has(nodeId)) continue;
+    const preserved =
+      existingAnchors && hasGraphPosition(existingAnchors, nodeId)
+        ? existingAnchors[nodeId]
+        : undefined;
+    if (preserved && Number.isFinite(preserved.x) && Number.isFinite(preserved.y)) {
+      anchors[nodeId] = { x: preserved.x, y: preserved.y };
+    } else {
+      const pos = positions[nodeId];
+      if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+        anchors[nodeId] = { x: pos.x, y: pos.y };
+      }
+    }
+  }
+  return anchors;
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -676,6 +757,8 @@ export function createGraphCanvasState(
     positions,
     velocities: createVelocityRecord(),
     simulationAlpha: 0,
+    simulationComponentIds: [],
+    simulationAnchorPositions: createPositionRecord(),
     selectedNodeId,
     viewport,
     drag: null,
@@ -748,12 +831,40 @@ export function syncGraphCanvasResult(
       ? null
       : state.drag;
 
+  let nextAlpha = nodes.length > 1 ? state.simulationAlpha : 0;
+  let nextComponentIds: string[] = [];
+  let nextAnchors = createPositionRecord();
+  let finalVelocities = nodes.length > 1 ? nextVelocities : createVelocityRecord();
+
+  if (nodes.length > 1) {
+    if (nextDrag?.kind === 'node' && nextDrag.nodeId && nextDrag.moved) {
+      nextComponentIds = collectConnectedComponent(nextDrag.nodeId, edges, validNodeIds);
+      const activeSet = new Set(nextComponentIds);
+      nextAnchors = buildUnrelatedAnchorRecord(nextPositions, activeSet, state.simulationAnchorPositions);
+      delete finalVelocities[nextDrag.nodeId];
+    } else if (state.simulationComponentIds.length > 0 && (nextAlpha > 0 || Object.keys(finalVelocities).length > 0)) {
+      nextComponentIds = state.simulationComponentIds.filter((id) => validNodeIds.has(id));
+      if (nextComponentIds.length > 0) {
+        const activeSet = new Set(nextComponentIds);
+        nextAnchors = buildUnrelatedAnchorRecord(nextPositions, activeSet, state.simulationAnchorPositions);
+      } else {
+        nextAlpha = 0;
+        finalVelocities = createVelocityRecord();
+      }
+    } else if (nextAlpha > 0 || Object.keys(finalVelocities).length > 0) {
+      nextAlpha = 0;
+      finalVelocities = createVelocityRecord();
+    }
+  }
+
   return {
     ...state,
     bounds,
     positions: nextPositions,
-    velocities: nodes.length > 1 ? nextVelocities : createVelocityRecord(),
-    simulationAlpha: nodes.length > 1 ? state.simulationAlpha : 0,
+    velocities: finalVelocities,
+    simulationAlpha: nextAlpha,
+    simulationComponentIds: nextComponentIds,
+    simulationAnchorPositions: nextAnchors,
     nodes: buildCanvasNodes(nodes, nextPositions),
     edges,
     selectedNodeId: nextSelectedId,
@@ -777,6 +888,8 @@ export function relayoutGraphCanvas(
     positions,
     velocities: createVelocityRecord(),
     simulationAlpha: 0,
+    simulationComponentIds: [],
+    simulationAnchorPositions: createPositionRecord(),
     nodes: buildCanvasNodes(rawNodes, positions),
     drag: null,
   };
@@ -861,11 +974,41 @@ export function moveNodeDrag(
     item.id === nodeId ? { ...item, x: nextX, y: nextY } : item,
   );
 
+  let nextAlpha = state.simulationAlpha;
+  let nextComponentIds = state.simulationComponentIds;
+  let nextAnchors = state.simulationAnchorPositions;
+
+  if (moved && state.nodes.length > 1) {
+    nextAlpha = 1;
+    const alreadyInActiveComponent = state.simulationComponentIds.includes(nodeId);
+    if (!drag.moved || !alreadyInActiveComponent) {
+      nextComponentIds = collectConnectedComponent(nodeId, state.edges);
+      const activeSet = new Set(nextComponentIds);
+      if (!alreadyInActiveComponent) {
+        // Switching to a different component clears residual velocity outside the new component
+        for (const velId of Object.keys(nextVelocities)) {
+          if (!activeSet.has(velId)) {
+            delete nextVelocities[velId];
+          }
+        }
+        nextAnchors = buildUnrelatedAnchorRecord(nextPositions, activeSet);
+      } else {
+        nextAnchors = buildUnrelatedAnchorRecord(
+          nextPositions,
+          activeSet,
+          state.simulationAnchorPositions,
+        );
+      }
+    }
+  }
+
   return {
     ...state,
     positions: nextPositions,
     velocities: nextVelocities,
-    simulationAlpha: moved && state.nodes.length > 1 ? 1 : state.simulationAlpha,
+    simulationAlpha: nextAlpha,
+    simulationComponentIds: nextComponentIds,
+    simulationAnchorPositions: nextAnchors,
     nodes: nextNodes,
     drag: {
       ...drag,
@@ -878,9 +1021,12 @@ export function moveNodeDrag(
 
 export function endNodeDrag(state: GraphCanvasState): GraphCanvasState {
   if (!state.drag) return state;
+  const isSettled = state.simulationAlpha <= 0 && getGraphMaxSpeed(state) < SIM_SLEEP_SPEED;
   return {
     ...state,
     drag: null,
+    simulationComponentIds: isSettled ? [] : state.simulationComponentIds,
+    simulationAnchorPositions: isSettled ? createPositionRecord() : state.simulationAnchorPositions,
   };
 }
 
@@ -915,9 +1061,10 @@ export function isGraphSimulationActive(state: GraphCanvasState): boolean {
 /**
  * Pure, deterministic elastic simulation stepper.
  *
- * Applies edge springs, short-range node repulsion, and viscous velocity damping
- * with internal substeps so connected neighbors follow a pinned dragged node
- * elastically and smoothly settle to rest after pointer release.
+ * Scopes edge springs and full repulsion to the dragged node's connected
+ * component (while pinned and through post-release settle). Unrelated
+ * components are never re-relaxed, and short-range contact with unrelated nodes
+ * is heavily damped and displacement-capped per substep and per gesture.
  */
 export function stepGraphSimulation(
   state: GraphCanvasState,
@@ -927,27 +1074,41 @@ export function stepGraphSimulation(
     return state;
   }
 
+  const isPinned = state.drag?.kind === 'node' && Boolean(state.drag.nodeId);
   const count = state.nodes.length;
   if (count <= 1) {
-    if (state.simulationAlpha === 0 && Object.keys(state.velocities).length === 0) {
+    if (
+      state.simulationAlpha === 0 &&
+      Object.keys(state.velocities).length === 0 &&
+      state.simulationComponentIds.length === 0 &&
+      Object.keys(state.simulationAnchorPositions).length === 0
+    ) {
       return state;
     }
     return {
       ...state,
       velocities: createVelocityRecord(),
       simulationAlpha: 0,
+      simulationComponentIds: [],
+      simulationAnchorPositions: createPositionRecord(),
     };
   }
 
   const currentMaxSpeed = getGraphMaxSpeed(state);
   if (state.simulationAlpha <= 0 && currentMaxSpeed < SIM_SLEEP_SPEED) {
-    if (Object.keys(state.velocities).length === 0) {
+    const shouldClearScope =
+      !isPinned &&
+      (state.simulationComponentIds.length > 0 ||
+        Object.keys(state.simulationAnchorPositions).length > 0);
+    if (Object.keys(state.velocities).length === 0 && !shouldClearScope) {
       return state;
     }
     return {
       ...state,
       velocities: createVelocityRecord(),
       simulationAlpha: 0,
+      simulationComponentIds: isPinned ? state.simulationComponentIds : [],
+      simulationAnchorPositions: isPinned ? state.simulationAnchorPositions : createPositionRecord(),
     };
   }
 
@@ -968,10 +1129,39 @@ export function stepGraphSimulation(
     vys[i] = vel && Number.isFinite(vel.vy) ? vel.vy : 0;
   }
 
-  const isPinned = state.drag?.kind === 'node' && Boolean(state.drag.nodeId);
   const pinnedIdx = isPinned && state.drag?.nodeId ? (indexById.get(state.drag.nodeId) ?? -1) : -1;
 
-  const uniqueEdges: Array<[number, number]> = [];
+  const activeIds =
+    state.simulationComponentIds.length > 0
+      ? state.simulationComponentIds
+      : isPinned && state.drag?.nodeId
+        ? collectConnectedComponent(state.drag.nodeId, state.edges)
+        : [];
+  const activeSet = new Set(activeIds);
+  const activeMask = new Uint8Array(count);
+  let activeCount = 0;
+  for (let i = 0; i < count; i++) {
+    if (activeSet.has(state.nodes[i].id)) {
+      activeMask[i] = 1;
+      activeCount++;
+    }
+  }
+
+  const anchorRecord =
+    Object.keys(state.simulationAnchorPositions).length > 0
+      ? state.simulationAnchorPositions
+      : buildUnrelatedAnchorRecord(state.positions, activeSet);
+
+  const anchorX = new Float64Array(count);
+  const anchorY = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const id = state.nodes[i].id;
+    const anchor = hasGraphPosition(anchorRecord, id) ? anchorRecord[id] : undefined;
+    anchorX[i] = anchor && Number.isFinite(anchor.x) ? anchor.x : xs[i];
+    anchorY[i] = anchor && Number.isFinite(anchor.y) ? anchor.y : ys[i];
+  }
+
+  const activeEdges: Array<[number, number]> = [];
   const seenUndirected = new Set<string>();
   const degrees = new Int32Array(count);
   for (const edge of state.edges) {
@@ -979,23 +1169,27 @@ export function stepGraphSimulation(
     const a = indexById.get(edge.sourceId);
     const b = indexById.get(edge.targetId);
     if (a === undefined || b === undefined || a === b) continue;
+    if (activeMask[a] !== 1 || activeMask[b] !== 1) continue;
     const pairKey = a < b ? `${a}:${b}` : `${b}:${a}`;
     if (seenUndirected.has(pairKey)) continue;
     seenUndirected.add(pairKey);
-    uniqueEdges.push([a, b]);
+    activeEdges.push([a, b]);
     degrees[a]++;
     degrees[b]++;
   }
 
-  const restLength = clamp(168 + Math.sqrt(count) * 8, 178, 215);
+  const restLength = clamp(168 + Math.sqrt(Math.max(1, activeCount)) * 8, 178, 215);
   const totalDtMs = Math.min(dtMs, SIM_MAX_STEP_MS);
   const substeps = Math.max(1, Math.ceil(totalDtMs / SIM_MAX_SUBSTEP_MS));
   const dt = totalDtMs / substeps / 1000;
-  const damp = Math.exp(-SIM_VELOCITY_DAMPING * dt);
+  const dampActive = Math.exp(-SIM_VELOCITY_DAMPING * dt);
+  const dampUnrelated = Math.exp(-SIM_UNRELATED_VELOCITY_DAMPING * dt);
   const alphaDecay = Math.exp(-(isPinned ? SIM_PINNED_ALPHA_DECAY : SIM_RELEASE_ALPHA_DECAY) * dt);
+  const maxGestureDisp = SIM_UNRELATED_MAX_GESTURE_DISP - 0.01;
 
   const forcesX = new Float64Array(count);
   const forcesY = new Float64Array(count);
+  const touched = new Uint8Array(count);
   let alpha = clamp(Number.isFinite(state.simulationAlpha) ? state.simulationAlpha : 0, 0, 1);
 
   for (let step = 0; step < substeps; step++) {
@@ -1009,34 +1203,59 @@ export function stepGraphSimulation(
     forcesX.fill(0);
     forcesY.fill(0);
 
-    if (forceScale > 0) {
-      // Short-range pairwise repulsion cushions nearby nodes without pulling distant ones
+    if (forceScale > 0 && activeCount > 0) {
       for (let i = 0; i < count; i++) {
+        const iActive = activeMask[i] === 1;
         for (let j = i + 1; j < count; j++) {
+          const jActive = activeMask[j] === 1;
+          if (!iActive && !jActive) continue;
+
           let dx = xs[i] - xs[j];
           let dy = ys[i] - ys[j];
-          if (Math.abs(dx) >= SIM_REPEL_RANGE || Math.abs(dy) >= SIM_REPEL_RANGE) continue;
+          const range = iActive && jActive ? SIM_REPEL_RANGE : SIM_UNRELATED_CONTACT_RANGE;
+          if (Math.abs(dx) >= range || Math.abs(dy) >= range) continue;
           let dist = Math.hypot(dx, dy);
-          if (dist >= SIM_REPEL_RANGE) continue;
+          if (dist >= range) continue;
           if (dist < 0.5) {
             const fallbackAngle = ((i * 7 + j * 13 + state.layoutSeed) % 360) * (Math.PI / 180);
             dx = Math.cos(fallbackAngle);
             dy = Math.sin(fallbackAngle);
             dist = 1;
           }
-          const overlap = SIM_REPEL_RANGE - dist;
-          const mag = forceScale * SIM_REPEL_STRENGTH * ((overlap * overlap) / SIM_REPEL_RANGE);
-          const fx = (dx / dist) * mag;
-          const fy = (dy / dist) * mag;
-          forcesX[i] += fx;
-          forcesY[i] += fy;
-          forcesX[j] -= fx;
-          forcesY[j] -= fy;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          const overlap = range - dist;
+
+          if (iActive && jActive) {
+            // Active-component repulsion cushions siblings within the dragged cluster
+            const mag = forceScale * SIM_REPEL_STRENGTH * ((overlap * overlap) / SIM_REPEL_RANGE);
+            const fx = ux * mag;
+            const fy = uy * mag;
+            forcesX[i] += fx;
+            forcesY[i] += fy;
+            forcesX[j] -= fx;
+            forcesY[j] -= fy;
+          } else {
+            // Asymmetric short-range contact: firmly deflect active nodes, gently yield unrelated ones
+            const activeMag = forceScale * SIM_UNRELATED_ACTIVE_PUSH * overlap;
+            const unrelatedMag = forceScale * SIM_UNRELATED_YIELD_PUSH * overlap;
+            if (iActive) {
+              forcesX[i] += ux * activeMag;
+              forcesY[i] += uy * activeMag;
+              forcesX[j] -= ux * unrelatedMag;
+              forcesY[j] -= uy * unrelatedMag;
+            } else {
+              forcesX[i] += ux * unrelatedMag;
+              forcesY[i] += uy * unrelatedMag;
+              forcesX[j] -= ux * activeMag;
+              forcesY[j] -= uy * activeMag;
+            }
+          }
         }
       }
 
-      // Edge springs pull connected neighbors smoothly toward restLength
-      for (const [a, b] of uniqueEdges) {
+      // Edge springs apply strictly inside the dragged node's connected component
+      for (const [a, b] of activeEdges) {
         const dx = xs[b] - xs[a];
         const dy = ys[b] - ys[a];
         const dist = Math.hypot(dx, dy);
@@ -1060,30 +1279,124 @@ export function stepGraphSimulation(
         vys[i] = 0;
         continue;
       }
-      const mass = 1 + 0.15 * Math.max(0, degrees[i] - 1);
-      let ax = forcesX[i] / mass;
-      let ay = forcesY[i] / mass;
-      const accelMag = Math.hypot(ax, ay);
-      if (accelMag > SIM_MAX_ACCEL) {
-        const scale = SIM_MAX_ACCEL / accelMag;
+
+      if (activeMask[i] === 1) {
+        const mass = 1 + 0.15 * Math.max(0, degrees[i] - 1);
+        let ax = forcesX[i] / mass;
+        let ay = forcesY[i] / mass;
+        let accelMag = Math.hypot(ax, ay);
+        if (accelMag > SIM_MAX_ACCEL) {
+          const scale = SIM_MAX_ACCEL / accelMag;
+          ax *= scale;
+          ay *= scale;
+          accelMag = SIM_MAX_ACCEL;
+        }
+        if (accelMag > maxAccel) maxAccel = accelMag;
+
+        let vx = (vxs[i] + ax * dt) * dampActive;
+        let vy = (vys[i] + ay * dt) * dampActive;
+        let speedMag = Math.hypot(vx, vy);
+        if (speedMag > SIM_MAX_SPEED) {
+          const scale = SIM_MAX_SPEED / speedMag;
+          vx *= scale;
+          vy *= scale;
+          speedMag = SIM_MAX_SPEED;
+        }
+        if (speedMag > maxSpeed) maxSpeed = speedMag;
+
+        const nextX = xs[i] + vx * dt;
+        const nextY = ys[i] + vy * dt;
+        if (Number.isFinite(nextX) && Number.isFinite(nextY)) {
+          if (nextX !== xs[i] || nextY !== ys[i]) touched[i] = 1;
+          xs[i] = nextX;
+          ys[i] = nextY;
+          vxs[i] = vx;
+          vys[i] = vy;
+        } else {
+          vxs[i] = 0;
+          vys[i] = 0;
+        }
+        continue;
+      }
+
+      // Unrelated node: skip completely when untouched so distant components stay bit-exact
+      if (forcesX[i] === 0 && forcesY[i] === 0 && vxs[i] === 0 && vys[i] === 0) {
+        continue;
+      }
+
+      let ax = forcesX[i];
+      let ay = forcesY[i];
+      const ox = xs[i] - anchorX[i];
+      const oy = ys[i] - anchorY[i];
+      const offsetDist = Math.hypot(ox, oy);
+      if (offsetDist >= maxGestureDisp - 1e-6 && offsetDist > 0) {
+        const nx = ox / offsetDist;
+        const ny = oy / offsetDist;
+        const aOut = ax * nx + ay * ny;
+        if (aOut > 0) {
+          ax -= aOut * nx;
+          ay -= aOut * ny;
+        }
+        const vOut = vxs[i] * nx + vys[i] * ny;
+        if (vOut > 0) {
+          vxs[i] -= vOut * nx;
+          vys[i] -= vOut * ny;
+        }
+      }
+
+      let accelMag = Math.hypot(ax, ay);
+      if (accelMag > SIM_UNRELATED_MAX_ACCEL) {
+        const scale = SIM_UNRELATED_MAX_ACCEL / accelMag;
         ax *= scale;
         ay *= scale;
+        accelMag = SIM_UNRELATED_MAX_ACCEL;
       }
       if (accelMag > maxAccel) maxAccel = accelMag;
 
-      let vx = (vxs[i] + ax * dt) * damp;
-      let vy = (vys[i] + ay * dt) * damp;
-      const speedMag = Math.hypot(vx, vy);
-      if (speedMag > SIM_MAX_SPEED) {
-        const scale = SIM_MAX_SPEED / speedMag;
+      let vx = (vxs[i] + ax * dt) * dampUnrelated;
+      let vy = (vys[i] + ay * dt) * dampUnrelated;
+      let speedMag = Math.hypot(vx, vy);
+      if (speedMag > SIM_UNRELATED_MAX_SPEED) {
+        const scale = SIM_UNRELATED_MAX_SPEED / speedMag;
         vx *= scale;
         vy *= scale;
+        speedMag = SIM_UNRELATED_MAX_SPEED;
       }
+
+      let stepDx = vx * dt;
+      let stepDy = vy * dt;
+      const stepDist = Math.hypot(stepDx, stepDy);
+      if (stepDist > SIM_UNRELATED_MAX_SUBSTEP_DISP && stepDist > 0) {
+        const scale = SIM_UNRELATED_MAX_SUBSTEP_DISP / stepDist;
+        stepDx *= scale;
+        stepDy *= scale;
+        vx = stepDx / dt;
+        vy = stepDy / dt;
+      }
+
+      let nextX = xs[i] + stepDx;
+      let nextY = ys[i] + stepDy;
+      const gx = nextX - anchorX[i];
+      const gy = nextY - anchorY[i];
+      const gDist = Math.hypot(gx, gy);
+      if (gDist > maxGestureDisp && gDist > 0) {
+        const scale = maxGestureDisp / gDist;
+        nextX = anchorX[i] + gx * scale;
+        nextY = anchorY[i] + gy * scale;
+        const nx = gx / gDist;
+        const ny = gy / gDist;
+        const vOut = vx * nx + vy * ny;
+        if (vOut > 0) {
+          vx -= vOut * nx;
+          vy -= vOut * ny;
+        }
+      }
+
+      speedMag = Math.hypot(vx, vy);
       if (speedMag > maxSpeed) maxSpeed = speedMag;
 
-      const nextX = xs[i] + vx * dt;
-      const nextY = ys[i] + vy * dt;
       if (Number.isFinite(nextX) && Number.isFinite(nextY)) {
+        if (nextX !== xs[i] || nextY !== ys[i]) touched[i] = 1;
         xs[i] = nextX;
         ys[i] = nextY;
         vxs[i] = vx;
@@ -1122,6 +1435,13 @@ export function stepGraphSimulation(
       continue;
     }
 
+    if (activeMask[i] === 0 && touched[i] === 0 && hasGraphPosition(state.positions, item.id)) {
+      const origPos = state.positions[item.id];
+      nextPositions[item.id] = { x: origPos.x, y: origPos.y };
+      nextNodes[i] = item.x === origPos.x && item.y === origPos.y ? item : { ...item, x: origPos.x, y: origPos.y };
+      continue;
+    }
+
     const nextX = roundCoord(xs[i]);
     const nextY = roundCoord(ys[i]);
     nextPositions[item.id] = { x: nextX, y: nextY };
@@ -1136,11 +1456,15 @@ export function stepGraphSimulation(
     }
   }
 
+  const isFullyResting = !isPinned && alpha === 0 && Object.keys(nextVelocities).length === 0;
+
   return {
     ...state,
     positions: nextPositions,
     velocities: nextVelocities,
     simulationAlpha: alpha,
+    simulationComponentIds: isFullyResting ? [] : activeIds,
+    simulationAnchorPositions: isFullyResting ? createPositionRecord() : anchorRecord,
     nodes: nextNodes,
   };
 }
@@ -1161,11 +1485,17 @@ export function nudgeNode(
   nextPositions[nodeId] = { x: nextX, y: nextY };
   const nextVelocities = Object.assign(createVelocityRecord(), state.velocities);
   delete nextVelocities[nodeId];
+  let nextAnchors = state.simulationAnchorPositions;
+  if (hasGraphPosition(state.simulationAnchorPositions, nodeId)) {
+    nextAnchors = Object.assign(createPositionRecord(), state.simulationAnchorPositions);
+    nextAnchors[nodeId] = { x: nextX, y: nextY };
+  }
   return {
     ...state,
     selectedNodeId: nodeId,
     positions: nextPositions,
     velocities: nextVelocities,
+    simulationAnchorPositions: nextAnchors,
     nodes: state.nodes.map((item) =>
       item.id === nodeId ? { ...item, x: nextX, y: nextY } : item,
     ),

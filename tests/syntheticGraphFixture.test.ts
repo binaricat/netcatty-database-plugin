@@ -4,6 +4,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createUiTranslator } from '../src/ui/i18n';
+import { Neo4jDriver } from '../src/drivers/neo4jDriver';
 import {
   SYNTHETIC_GRAPH_CONNECTION_ID,
   SYNTHETIC_GRAPH_DATABASE,
@@ -177,4 +178,57 @@ test('WelcomeView renders the Open Synthetic Graph quick-start button when wired
   );
   assert.match(html, /Open Synthetic Graph/);
   assert.match(html, /in-memory property graph fixture/i);
+});
+
+test('GraphWorkbenchTab uses a neutral toolbar fallback when no database name is known and preserves explicit names', () => {
+  const t = createUiTranslator('en');
+  const driver = new Neo4jDriver();
+
+  const baseTab: GraphWorkbenchTabState = {
+    id: 'tab-live-graph-neutral',
+    connectionId: 'conn-graph-1',
+    kind: 'graph',
+    title: 'Local Graph · Graph',
+    database: '',
+    cypher: 'MATCH (n) RETURN n LIMIT 10',
+    viewMode: 'graph',
+    result: {
+      cypher: 'MATCH (n) RETURN n LIMIT 10',
+      columns: ['n'],
+      rows: [['Alice']],
+      nodes: [{ id: '1', labels: ['Person'], properties: { name: 'Alice' } }],
+      relationships: [],
+      rowCount: 1,
+      executionMs: 2,
+      truncated: false,
+    },
+    schema: null,
+    selectedNodeId: null,
+    running: false,
+  };
+
+  const neutralHtml = renderToStaticMarkup(
+    React.createElement(GraphWorkbenchTab, {
+      tab: baseTab,
+      driver,
+      t,
+      onUpdateTab() {},
+      onRunCypher: async () => {},
+      onRefreshSchema: async () => {},
+    }),
+  );
+  assert.match(neutralHtml, /graph \(BOLT\)/);
+  assert.equal(/neo4j/i.test(neutralHtml), false, 'empty tab.database must not fabricate a branded engine fallback');
+
+  const explicitHtml = renderToStaticMarkup(
+    React.createElement(GraphWorkbenchTab, {
+      tab: { ...baseTab, database: 'analytics' },
+      driver,
+      t,
+      onUpdateTab() {},
+      onRunCypher: async () => {},
+      onRefreshSchema: async () => {},
+    }),
+  );
+  assert.match(explicitHtml, /analytics \(BOLT\)/);
 });
