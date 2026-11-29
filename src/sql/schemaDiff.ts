@@ -12,6 +12,7 @@ import type {
   SchemaTableDiff,
   SqlDialect,
   TableStructure,
+  TableStructureDiff,
 } from '../drivers/types';
 import {
   buildAlterTableDdl,
@@ -24,6 +25,24 @@ import {
 
 function fkSignature(fk: ForeignKeyStructure): string {
   return `${fk.columns.join(',')}->${fk.referencedTable}(${fk.referencedColumns.join(',')})`;
+}
+
+function tryBuildAlterTableDdl(
+  dialect: SqlDialect,
+  db: string,
+  schema: string,
+  table: string,
+  diff: TableStructureDiff,
+): { sql: string[]; requiresManualRebuild?: boolean; manualNote?: string } {
+  try {
+    return { sql: buildAlterTableDdl(dialect, db, schema, table, diff) };
+  } catch (err) {
+    return {
+      sql: [],
+      requiresManualRebuild: true,
+      manualNote: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export function diffSchemas(
@@ -167,161 +186,163 @@ export function diffSchemas(
         droppedCheckConstraints,
       });
 
-      for (const c of addedColumns) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          addColumns: [{ name: c.name, dataType: c.dataType, nullable: c.nullable, defaultValue: c.defaultValue }],
-        });
-        migrationStatements.push(...sql);
+      const pushAlterDiffItem = (
+        base: Omit<SchemaDiffItem, 'sql' | 'requiresManualRebuild' | 'manualNote'>,
+        diffSpec: TableStructureDiff,
+      ) => {
+        const built = tryBuildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, diffSpec);
+        migrationStatements.push(...built.sql);
         items.push({
-          id: `col:add:${name}.${c.name}`,
-          kind: 'column',
-          action: 'add',
-          table: name,
-          name: c.name,
-          summary: `Add column ${c.name} ${c.dataType}`,
-          sql,
+          ...base,
+          summary: built.requiresManualRebuild ? `${base.summary} (requires manual rebuild)` : base.summary,
+          sql: built.sql,
+          ...(built.requiresManualRebuild
+            ? { requiresManualRebuild: true, manualNote: built.manualNote }
+            : {}),
         });
+      };
+
+      for (const c of addedColumns) {
+        pushAlterDiffItem(
+          {
+            id: `col:add:${name}.${c.name}`,
+            kind: 'column',
+            action: 'add',
+            table: name,
+            name: c.name,
+            summary: `Add column ${c.name} ${c.dataType}`,
+          },
+          { addColumns: [{ name: c.name, dataType: c.dataType, nullable: c.nullable, defaultValue: c.defaultValue }] },
+        );
       }
 
       for (const c of droppedColumns) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          dropColumns: [c.name],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `col:drop:${name}.${c.name}`,
-          kind: 'column',
-          action: 'drop',
-          table: name,
-          name: c.name,
-          summary: `Drop column ${c.name}`,
-          sql,
-        });
+        pushAlterDiffItem(
+          {
+            id: `col:drop:${name}.${c.name}`,
+            kind: 'column',
+            action: 'drop',
+            table: name,
+            name: c.name,
+            summary: `Drop column ${c.name}`,
+          },
+          { dropColumns: [c.name] },
+        );
       }
 
       for (const m of modifiedColumns) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          alterColumns: [{
+        pushAlterDiffItem(
+          {
+            id: `col:modify:${name}.${m.name}`,
+            kind: 'column',
+            action: 'modify',
+            table: name,
             name: m.name,
-            dataType: m.after.dataType,
-            nullable: m.after.nullable,
-            defaultValue: m.after.defaultValue,
-          }],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `col:modify:${name}.${m.name}`,
-          kind: 'column',
-          action: 'modify',
-          table: name,
-          name: m.name,
-          summary: `Alter column ${m.name}: ${m.before.dataType} -> ${m.after.dataType}`,
-          sql,
-        });
+            summary: `Alter column ${m.name}: ${m.before.dataType} -> ${m.after.dataType}`,
+          },
+          {
+            alterColumns: [{
+              name: m.name,
+              dataType: m.after.dataType,
+              nullable: m.after.nullable,
+              defaultValue: m.after.defaultValue,
+            }],
+          },
+        );
       }
 
       for (const idx of droppedIndexes) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          dropIndexes: [idx.name],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `idx:drop:${name}.${idx.name}`,
-          kind: 'index',
-          action: 'drop',
-          table: name,
-          name: idx.name,
-          summary: `Drop index ${idx.name}`,
-          sql,
-        });
+        pushAlterDiffItem(
+          {
+            id: `idx:drop:${name}.${idx.name}`,
+            kind: 'index',
+            action: 'drop',
+            table: name,
+            name: idx.name,
+            summary: `Drop index ${idx.name}`,
+          },
+          { dropIndexes: [idx.name] },
+        );
       }
 
       for (const idx of addedIndexes) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          addIndexes: [{ name: idx.name, columns: idx.columns, unique: idx.unique }],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `idx:add:${name}.${idx.name}`,
-          kind: 'index',
-          action: 'add',
-          table: name,
-          name: idx.name,
-          summary: `Create ${idx.unique ? 'unique ' : ''}index ${idx.name} (${idx.columns.join(', ')})`,
-          sql,
-        });
+        pushAlterDiffItem(
+          {
+            id: `idx:add:${name}.${idx.name}`,
+            kind: 'index',
+            action: 'add',
+            table: name,
+            name: idx.name,
+            summary: `Create ${idx.unique ? 'unique ' : ''}index ${idx.name} (${idx.columns.join(', ')})`,
+          },
+          { addIndexes: [{ name: idx.name, columns: idx.columns, unique: idx.unique }] },
+        );
       }
 
       for (const fk of droppedForeignKeys) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          dropForeignKeys: [fk.name],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `fk:drop:${name}.${fk.name}`,
-          kind: 'foreign_key',
-          action: 'drop',
-          table: name,
-          name: fk.name,
-          summary: `Drop FK ${fk.name} (${fkSignature(fk)})`,
-          sql,
-        });
+        pushAlterDiffItem(
+          {
+            id: `fk:drop:${name}.${fk.name}`,
+            kind: 'foreign_key',
+            action: 'drop',
+            table: name,
+            name: fk.name,
+            summary: `Drop FK ${fk.name} (${fkSignature(fk)})`,
+          },
+          { dropForeignKeys: [fk.name] },
+        );
       }
 
       for (const fk of addedForeignKeys) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          addForeignKeys: [{
+        pushAlterDiffItem(
+          {
+            id: `fk:add:${name}.${fk.name}`,
+            kind: 'foreign_key',
+            action: 'add',
+            table: name,
             name: fk.name,
-            columns: fk.columns,
-            referencedSchema: fk.referencedSchema,
-            referencedTable: fk.referencedTable,
-            referencedColumns: fk.referencedColumns,
-            onDelete: fk.onDelete,
-            onUpdate: fk.onUpdate,
-          }],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `fk:add:${name}.${fk.name}`,
-          kind: 'foreign_key',
-          action: 'add',
-          table: name,
-          name: fk.name,
-          summary: `Add FK ${fk.name} (${fkSignature(fk)})`,
-          sql,
-        });
+            summary: `Add FK ${fk.name} (${fkSignature(fk)})`,
+          },
+          {
+            addForeignKeys: [{
+              name: fk.name,
+              columns: fk.columns,
+              referencedSchema: fk.referencedSchema,
+              referencedTable: fk.referencedTable,
+              referencedColumns: fk.referencedColumns,
+              onDelete: fk.onDelete,
+              onUpdate: fk.onUpdate,
+            }],
+          },
+        );
       }
 
       for (const chk of droppedCheckConstraints) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          dropCheckConstraints: [chk.name],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `chk:drop:${name}.${chk.name}`,
-          kind: 'check_constraint',
-          action: 'drop',
-          table: name,
-          name: chk.name,
-          summary: `Drop CHECK ${chk.name}`,
-          sql,
-        });
+        pushAlterDiffItem(
+          {
+            id: `chk:drop:${name}.${chk.name}`,
+            kind: 'check_constraint',
+            action: 'drop',
+            table: name,
+            name: chk.name,
+            summary: `Drop CHECK ${chk.name}`,
+          },
+          { dropCheckConstraints: [chk.name] },
+        );
       }
 
       for (const chk of addedCheckConstraints) {
-        const sql = buildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, {
-          addCheckConstraints: [{ name: chk.name, expression: chk.expression }],
-        });
-        migrationStatements.push(...sql);
-        items.push({
-          id: `chk:add:${name}.${chk.name}`,
-          kind: 'check_constraint',
-          action: 'add',
-          table: name,
-          name: chk.name,
-          summary: `Add CHECK ${chk.name} (${chk.expression})`,
-          sql,
-        });
+        pushAlterDiffItem(
+          {
+            id: `chk:add:${name}.${chk.name}`,
+            kind: 'check_constraint',
+            action: 'add',
+            table: name,
+            name: chk.name,
+            summary: `Add CHECK ${chk.name} (${chk.expression})`,
+          },
+          { addCheckConstraints: [{ name: chk.name, expression: chk.expression }] },
+        );
       }
     }
   }

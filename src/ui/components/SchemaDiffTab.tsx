@@ -80,9 +80,14 @@ export function SchemaDiffTab({
 
   const diffPreviewSql = useMemo(() => {
     if (!tab.diffResult) return '';
-    if (selectedDiffStatements.length === 0) return '-- No migration statements selected';
-    return selectedDiffStatements.join('\n\n');
-  }, [tab.diffResult, selectedDiffStatements]);
+    const selectedSet = new Set(tab.selectedItemIds);
+    const manualNotes = (tab.diffResult.items ?? [])
+      .filter((item) => selectedSet.has(item.id) && item.requiresManualRebuild)
+      .map((item) => `-- Manual rebuild required for ${item.table}: ${item.summary}${item.manualNote ? ` — ${item.manualNote}` : ''}`);
+    const blocks = [...selectedDiffStatements, ...manualNotes];
+    if (blocks.length === 0) return '-- No migration statements selected';
+    return blocks.join('\n\n');
+  }, [tab.diffResult, tab.selectedItemIds, selectedDiffStatements]);
 
   const toggleDiffItem = (id: string) => {
     const next = new Set(tab.selectedItemIds);
@@ -300,6 +305,11 @@ export function SchemaDiffTab({
                     />
                     <span className={`ndb-tag ndb-mono ${badgeCls}`}>{item.action.toUpperCase()}</span>
                     <span className="ndb-tag ndb-mono">{item.kind}</span>
+                    {item.requiresManualRebuild && (
+                      <span className="ndb-tag ndb-tag-warn ndb-mono" title={item.manualNote}>
+                        manual rebuild
+                      </span>
+                    )}
                     <span className="ndb-mono ndb-truncate">{item.summary}</span>
                   </label>
                 );

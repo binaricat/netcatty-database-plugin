@@ -947,6 +947,8 @@ export interface SchemaDiffItem {
   name: string;
   summary: string;
   sql: string[];
+  requiresManualRebuild?: boolean;
+  manualNote?: string;
 }
 
 export interface SchemaDiffResult {
