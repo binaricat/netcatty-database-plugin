@@ -9,7 +9,8 @@ import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
 import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDialect';
 import type { ColumnStructure, RelationalDriver } from '../src/drivers/types';
-import { executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
+import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
+import { buildRoutineExecutionSql, canGenerateRoutineExecutionSql, parseRoutineParameters } from '../src/sql/routineSql';
 import { executeTableImport } from '../src/ui/tableImport';
 import { createModalBridge, makeDefaultConnection } from '../src/ui/sessionManager';
 import { importCsv, importJson, importXlsx, exportXlsx } from '../src/sql/exportImport';
@@ -65,7 +66,7 @@ test('imports real CSV, JSON, NDJSON, XLSX and SQL rows through the table driver
   } finally { await driver.close(); }
 });
 
-test('multi-database execution skips unnecessary switches when already on target and restores after failure', async () => {
+test('multi-database execution restores actual database after user SQL and preserves completed targets on failure', async () => {
   let current = 'original';
   const calls: string[] = [];
   const driver = {
@@ -73,24 +74,63 @@ test('multi-database execution skips unnecessary switches when already on target
     async query(sql: string, options: { database: string }) {
       assert.equal(current, options.database);
       calls.push(`query:${current}`);
+      if (sql.includes('USE hijacked')) current = 'hijacked';
       if (current === 'bad') throw new Error('query failed');
       return { results: [{ sql, rows: [[current]] }], totalExecutionMs: 1 };
     },
   } as unknown as RelationalDriver;
-  // Starting on the current database should not reconnect/switch at all.
+  // Starting on the current database skips an unnecessary upfront switch, then restores after user SQL.
   await executeMultiDatabaseQuery(driver, 'SELECT 1', ['original'], 'original');
-  assert.deepEqual(calls, ['query:original']);
+  assert.deepEqual(calls, ['query:original', 'use:original']);
   calls.length = 0;
 
-  await executeMultiDatabaseQuery(driver, 'SELECT 1', ['original', 'other'], 'original');
-  assert.deepEqual(calls, ['query:original', 'use:other', 'query:other', 'use:original']);
-  calls.length = 0;
-
-  const result = await executeMultiDatabaseQuery(driver, 'SELECT 1', ['other', 'original'], 'original');
-  assert.deepEqual(calls, ['use:other', 'query:other', 'use:original', 'query:original']);
-  assert.equal(result.results[0].sql, '[other] SELECT 1');
-  await assert.rejects(executeMultiDatabaseQuery(driver, 'bad', ['other', 'bad'], 'original'), /query failed/);
+  // A script that executes USE on the original database (or last target) must still restore original.
+  await executeMultiDatabaseQuery(driver, 'USE hijacked; SELECT 1', ['original'], 'original');
   assert.equal(current, 'original');
+  assert.deepEqual(calls, ['query:original', 'use:original']);
+  calls.length = 0;
+
+  await executeMultiDatabaseQuery(driver, 'USE hijacked; SELECT 1', ['other', 'original'], 'original');
+  assert.equal(current, 'original');
+  assert.deepEqual(calls, ['use:other', 'query:other', 'use:original', 'query:original', 'use:original']);
+  calls.length = 0;
+
+  const result = await executeMultiDatabaseQuery(driver, 'SELECT 1', ['original', 'other'], 'original');
+  assert.deepEqual(calls, ['query:original', 'use:other', 'query:other', 'use:original']);
+  assert.equal(result.results[0].sql, '[original] SELECT 1');
+
+  // When target 2 fails after target 1 succeeds, completed target messages and results are retained on the error.
+  let partialErr: unknown;
+  try {
+    await executeMultiDatabaseQuery(driver, 'bad', ['other', 'bad'], 'original');
+  } catch (err) {
+    partialErr = err;
+  }
+  assert.ok(partialErr instanceof MultiDatabaseQueryError);
+  assert.match(partialErr.message, /query failed/);
+  assert.equal(partialErr.failedDatabase, 'bad');
+  assert.equal(partialErr.messages.length, 1);
+  assert.match(partialErr.messages[0], /^\[other\] /);
+  assert.equal(partialErr.results.length, 1);
+  assert.equal(current, 'original');
+
+  // When all targets succeed but final restore fails, all completed targets are still reported.
+  driver.switchDatabase = async (database) => {
+    if (database === 'original') throw new Error('restore failed');
+    current = database;
+    return {} as never;
+  };
+  let restoreErr: unknown;
+  try {
+    await executeMultiDatabaseQuery(driver, 'SELECT 1', ['other'], 'original');
+  } catch (err) {
+    restoreErr = err;
+  }
+  assert.ok(restoreErr instanceof MultiDatabaseQueryError);
+  assert.match(restoreErr.message, /restore failed/);
+  assert.equal(restoreErr.messages.length, 1);
+  assert.match(restoreErr.messages[0], /^\[other\] /);
+
   driver.switchDatabase = async (database) => {
     current = database;
     if (database === 'bad-switch') throw new Error('switch failed');
@@ -316,12 +356,18 @@ test('catalog routines, views and CQL triggers query backend metadata instead of
       assert.ok(queries.some((q) => /information_schema\.parameters/i.test(q)));
       assert.equal(routines[0].arguments, 'IN x INT64');
     }
-    if (engine === 'snowflake' || engine === 'databricks') {
+    if (engine === 'databricks') {
       const views = await driver.listViews('project', 'schema');
       assert.equal(views[0].name, 'active_orders');
       assert.ok(queries.some((q) => /information_schema\.views/i.test(q)));
-      assert.match(views[0].definition!, /^CREATE OR REPLACE VIEW /);
-      assert.match(views[0].definition!, /SELECT id FROM orders;/);
+      assert.match(views[0].definition!, /^ALTER VIEW `project`\.`schema`\.`active_orders` AS\nSELECT id FROM orders;$/);
+    }
+    if (engine === 'snowflake') {
+      const views = await driver.listViews('project', 'schema');
+      assert.equal(views[0].name, 'active_orders');
+      assert.ok(queries.some((q) => /information_schema\.views/i.test(q)));
+      // Body-only Snowflake views must not be wrapped in CREATE OR REPLACE VIEW (which drops grants/properties).
+      assert.equal(views[0].definition, 'SELECT id FROM orders');
     }
   }
   const cql = new CassandraDriver();
@@ -702,7 +748,7 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
 
   const ddlViewHtml = renderToStaticMarkup(
     React.createElement(ObjectDefTab, {
-      tab: { ...bodyOnlyViewTab, definition: 'CREATE OR REPLACE VIEW "proj"."ds"."v_orders" AS\nSELECT id, total FROM orders;' },
+      tab: { ...bodyOnlyViewTab, definition: 'ALTER VIEW `proj`.`ds`.`v_orders` AS\nSELECT id, total FROM orders;' },
       session: bqSession,
       t: (k) => k,
       onOpenInQuery: () => {},
@@ -710,4 +756,272 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
     }),
   );
   assert.match(ddlViewHtml, /Edit Source/);
+
+  // HTTP SQL routines with OUT/INOUT params or unsupported engines hide Execute.
+  const outParamHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: { ...unknownSigTab, objectKind: 'procedure', arguments: 'IN x INT64, OUT y INT64' },
+      session: bqSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(outParamHtml, />Execute</);
+
+  const unsupportedSession = {
+    connectionId: 'c-db',
+    connection: { id: 'c-db', name: 'Databend', engine: 'databend', readOnly: false } as ActiveSession['connection'],
+    family: 'http_sql',
+  } as ActiveSession;
+  const unsupportedHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: { ...unknownSigTab, arguments: 'IN x INT' },
+      session: unsupportedSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(unsupportedHtml, />Execute</);
+});
+
+test('SQLite rebuild qualifies main tables against temp shadowing, rejects INTEGER PRIMARY KEY DESC, preserves non-integer NOT NULL PKs, and detects real AUTOINCREMENT', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. Same-named temp table must never be read or dropped when rebuilding main.t.
+    await driver.query(`
+      CREATE TABLE main.t (id INTEGER PRIMARY KEY, val TEXT);
+      INSERT INTO main.t VALUES (1, 'from_main');
+      CREATE TEMP TABLE t (id INTEGER PRIMARY KEY, val TEXT);
+      INSERT INTO temp.t VALUES (99, 'from_temp');
+    `);
+    const mainStruct = await driver.getTableStructure('main', 'main', 't');
+    const renameRebuild = driver.generateAlterTableDdl('main', 'main', 't', {
+      renameTableTo: 't_rebuilt',
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, mainStruct);
+    assert.ok(renameRebuild.some((s) => s.includes('"main"."t"')));
+    assert.ok(renameRebuild.some((s) => s.includes('"main"."__netcatty_rebuild_t"')));
+    await driver.applyBatchMutations(renameRebuild);
+    assert.deepEqual((await driver.query('SELECT id, val FROM main.t_rebuilt')).results[0].rows, [[1, 'from_main']]);
+    assert.deepEqual((await driver.query('SELECT id, val FROM temp.t')).results[0].rows, [[99, 'from_temp']]);
+    const mainOld = (await driver.query("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name = 't'")).results[0].rows;
+    assert.deepEqual(mainOld, []);
+
+    // 2. INTEGER PRIMARY KEY DESC (non-rowid-alias) must reject rebuild so (rowid, id) pairs are never rewritten.
+    await driver.query("CREATE TABLE desc_pk (id INTEGER PRIMARY KEY DESC, val TEXT); INSERT INTO desc_pk VALUES (10, 'a'), (NULL, 'b');");
+    const descStruct = await driver.getTableStructure('main', 'main', 'desc_pk');
+    assert.equal(descStruct.columns[0].nullable, true);
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'desc_pk', { addCheckConstraints: [{ expression: "val <> ''" }] }, descStruct),
+      /PRIMARY KEY DESC/i,
+    );
+    assert.deepEqual((await driver.query('SELECT rowid, id, val FROM desc_pk ORDER BY rowid')).results[0].rows, [[1, 10, 'a'], [2, null, 'b']]);
+
+    // 3. Explicit NOT NULL on non-integer SQLite primary keys is preserved across rebuild.
+    await driver.query("CREATE TABLE text_pk (id TEXT NOT NULL PRIMARY KEY, val INT); INSERT INTO text_pk VALUES ('k1', 1);");
+    const textPkStruct = await driver.getTableStructure('main', 'main', 'text_pk');
+    assert.equal(textPkStruct.columns[0].nullable, false);
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'text_pk', {
+      addCheckConstraints: [{ expression: 'val > 0' }],
+    }, textPkStruct));
+    await assert.rejects(driver.query('INSERT INTO text_pk VALUES (NULL, 2)'), /NOT NULL/);
+
+    // 4. AUTOINCREMENT in quoted default or identifier must not mark a plain INTEGER PRIMARY KEY as autoincrementing.
+    await driver.query(`
+      CREATE TABLE fake_auto (id INTEGER PRIMARY KEY, "AUTOINCREMENT" TEXT DEFAULT 'AUTOINCREMENT');
+      INSERT INTO fake_auto (id, "AUTOINCREMENT") VALUES (1, 'a'), (2, 'b');
+      DELETE FROM fake_auto WHERE id = 2;
+    `);
+    const fakeAutoStruct = await driver.getTableStructure('main', 'main', 'fake_auto');
+    assert.equal(fakeAutoStruct.columns[0].isAutoIncrement, false);
+    const fakeAutoStmts = driver.generateAlterTableDdl('main', 'main', 'fake_auto', {
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, fakeAutoStruct);
+    assert.ok(!fakeAutoStmts.some((s) => /PRIMARY KEY AUTOINCREMENT/i.test(s)));
+    await driver.applyBatchMutations(fakeAutoStmts);
+    await driver.query('INSERT INTO fake_auto ("AUTOINCREMENT") VALUES (\'c\')');
+    assert.deepEqual((await driver.query('SELECT id FROM fake_auto ORDER BY id')).results[0].rows, [[1], [2]]);
+  } finally { await driver.close(); }
+});
+
+test('SQLite rebuild preserves TEMP triggers when safe, handles dependent views, and qualifies Unicode object names', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. TEMP trigger on main table survives rebuild and keeps firing; dependent views survive compatible edits.
+    await driver.query(`
+      CREATE TABLE v_audit (val INT);
+      CREATE TABLE v_items (id INTEGER PRIMARY KEY, val INT);
+      CREATE INDEX アイテム ON v_items(val);
+      CREATE VIEW main.v_items_view AS SELECT id, val FROM v_items;
+      CREATE TEMP VIEW tv_items_view AS SELECT val FROM v_items;
+      CREATE TEMP TRIGGER tr_tmp_items AFTER INSERT ON v_items BEGIN INSERT INTO v_audit VALUES (new.val); END;
+      INSERT INTO v_items VALUES (1, 10);
+    `);
+    const struct = await driver.getTableStructure('main', 'main', 'v_items');
+    const stmts = driver.generateAlterTableDdl('main', 'main', 'v_items', {
+      addCheckConstraints: [{ expression: 'val > 0' }],
+    }, struct);
+    assert.ok(stmts.some((s) => /CREATE INDEX "main"\.アイテム ON/i.test(s)));
+    assert.ok(stmts.some((s) => /CREATE TRIGGER "temp"\.tr_tmp_items\b/i.test(s)));
+    await driver.applyBatchMutations(stmts);
+    assert.equal((await driver.query('PRAGMA legacy_alter_table')).results[0].rows[0][0], 0);
+    await driver.query('INSERT INTO v_items VALUES (2, 20)');
+    assert.deepEqual((await driver.query('SELECT val FROM v_audit ORDER BY val')).results[0].rows, [[10], [20]]);
+    assert.deepEqual((await driver.query('SELECT id, val FROM main.v_items_view ORDER BY id')).results[0].rows, [[1, 10], [2, 20]]);
+    assert.deepEqual((await driver.query('SELECT val FROM temp.tv_items_view ORDER BY val')).results[0].rows, [[10], [20]]);
+    const mainIdxNames = (await driver.query("SELECT name FROM main.sqlite_master WHERE type = 'index' AND tbl_name = 'v_items'")).results[0].rows;
+    assert.deepEqual(mainIdxNames, [['アイテム']]);
+    const mainTrigs = (await driver.query("SELECT name FROM main.sqlite_master WHERE type = 'trigger'")).results[0].rows;
+    assert.deepEqual(mainTrigs, []);
+    const tempTrigs = (await driver.query("SELECT name FROM temp.sqlite_master WHERE type = 'trigger'")).results[0].rows;
+    assert.deepEqual(tempTrigs, [['tr_tmp_items']]);
+
+    // 2. Ambiguous TEMP trigger (when a same-named temp table also exists) refuses rebuild safely.
+    await driver.query('CREATE TEMP TABLE v_items (id INT);');
+    const structWithShadow = await driver.getTableStructure('main', 'main', 'v_items');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'v_items', { addCheckConstraints: [{ expression: 'val < 100' }] }, structWithShadow),
+      /temporary triggers/i,
+    );
+    await driver.query('DROP TABLE temp.v_items; DROP TRIGGER temp.tr_tmp_items;');
+
+    // 3. Dropping a column referenced by a dependent view rolls back cleanly instead of leaving a broken view.
+    await driver.query('CREATE TABLE v_drop (id INTEGER PRIMARY KEY, val INT); INSERT INTO v_drop VALUES (1, 10); CREATE VIEW main.v_drop_view AS SELECT id, val FROM v_drop;');
+    const dropColStmts = driver.generateAlterTableDdl('main', 'main', 'v_drop', {
+      dropColumns: ['val'],
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, await driver.getTableStructure('main', 'main', 'v_drop'));
+    await assert.rejects(driver.applyBatchMutations(dropColStmts), /no such column/i);
+    assert.equal(driver.inTransaction, false);
+    assert.equal((await driver.query('PRAGMA legacy_alter_table')).results[0].rows[0][0], 0);
+    assert.deepEqual((await driver.query('SELECT id, val FROM main.v_drop_view')).results[0].rows, [[1, 10]]);
+  } finally { await driver.close(); }
+});
+
+test('SQL Server DDL uses nvarchar variable for default-drop EXEC, explicit NULL for nullable ADD COLUMN, and N-prefixed Unicode sp_rename literals', () => {
+  const stmts = buildAlterTableDdl('mssql', 'app', 'dbo', '订单', {
+    renameTableTo: '新订单',
+    renameColumns: [{ from: '旧列', to: '新列' }],
+    addColumns: [
+      { name: 'notes', dataType: 'NVARCHAR(100)', nullable: true },
+      { name: 'count', dataType: 'INT', nullable: false },
+    ],
+    alterColumns: [{ name: 'amount', defaultValue: null }],
+  });
+  assert.equal(stmts[0], "EXEC sp_rename N'[app].[dbo].[订单]', N'新订单';");
+  assert.equal(stmts[1], 'ALTER TABLE [app].[dbo].[新订单] ADD [notes] NVARCHAR(100) NULL;');
+  assert.equal(stmts[2], 'ALTER TABLE [app].[dbo].[新订单] ADD [count] INT NOT NULL;');
+  assert.equal(stmts[3], "EXEC sp_rename N'[app].[dbo].[新订单].[旧列]', N'新列', N'COLUMN';");
+  const dropDefaultBatch = stmts[4];
+  assert.match(dropDefaultBatch, /DECLARE @ndb_default sysname, @ndb_drop_sql nvarchar\(max\)/);
+  assert.match(dropDefaultBatch, /SET @ndb_drop_sql = N'ALTER TABLE \[app\]\.\[dbo\]\.\[新订单\] DROP CONSTRAINT ' \+ QUOTENAME\(@ndb_default\)/);
+  assert.match(dropDefaultBatch, /IF @ndb_default IS NOT NULL EXEC\(@ndb_drop_sql\);/);
+  assert.doesNotMatch(dropDefaultBatch, /EXEC\([^)]*QUOTENAME/);
+  assert.equal(splitSqlStatements(dropDefaultBatch, 'mssql').length, 1);
+});
+
+test('HTTP SQL routine call generation uses engine-specific quoting/call syntax and disables unsupported signatures', async (t) => {
+  const bqScalarParams = parseRoutineParameters('IN x INT64, IN tag STRING', 'postgres');
+  assert.equal(
+    buildRoutineExecutionSql({
+      dialect: 'postgres',
+      engine: 'bigquery',
+      db: 'my-proj',
+      schema: 'analytics',
+      name: 'score_user',
+      kind: 'function',
+      returnType: 'INT64',
+      params: bqScalarParams,
+      values: { x: '7', tag: "o'clock" },
+    }),
+    "SELECT `my-proj`.`analytics`.`score_user`(7, 'o\\'clock') AS result;",
+  );
+  assert.equal(
+    buildRoutineExecutionSql({
+      dialect: 'postgres',
+      engine: 'bigquery',
+      db: 'my-proj',
+      schema: 'analytics',
+      name: 'active_rows',
+      kind: 'function',
+      returnType: 'TABLE',
+      params: bqScalarParams.slice(0, 1),
+      values: { x: '7' },
+    }),
+    'SELECT * FROM `my-proj`.`analytics`.`active_rows`(7);',
+  );
+  assert.equal(
+    buildRoutineExecutionSql({
+      dialect: 'postgres',
+      engine: 'bigquery',
+      db: 'my-proj',
+      schema: 'analytics',
+      name: 'refresh_kpi',
+      kind: 'procedure',
+      params: bqScalarParams.slice(0, 1),
+      values: { x: '7' },
+    }),
+    'CALL `my-proj`.`analytics`.`refresh_kpi`(7);',
+  );
+  assert.equal(
+    buildRoutineExecutionSql({
+      dialect: 'postgres',
+      engine: 'databricks',
+      db: 'main',
+      schema: 'sales',
+      name: 'fmt',
+      kind: 'function',
+      returnType: 'STRING',
+      params: parseRoutineParameters('IN label STRING', 'postgres'),
+      values: { label: 'vip' },
+    }),
+    "SELECT `main`.`sales`.`fmt`('vip') AS result;",
+  );
+  assert.equal(
+    buildRoutineExecutionSql({
+      dialect: 'postgres',
+      engine: 'snowflake',
+      db: 'PROD',
+      schema: 'PUBLIC',
+      name: 'tvf_orders',
+      kind: 'function',
+      returnType: 'TABLE (ID NUMBER)',
+      params: parseRoutineParameters('(N NUMBER)', 'postgres'),
+      values: { N: '5' },
+    }),
+    'SELECT * FROM TABLE("PROD"."PUBLIC"."tvf_orders"(5));',
+  );
+  assert.equal(
+    buildRoutineExecutionSql({
+      dialect: 'trino',
+      engine: 'trino',
+      db: 'hive',
+      schema: 'default',
+      name: 'add_one',
+      kind: 'function',
+      returnType: 'bigint',
+      params: parseRoutineParameters('bigint', 'trino'),
+      values: { arg_1: '9' },
+    }),
+    'SELECT "hive"."default"."add_one"(9) AS result;',
+  );
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN x INT64', params: bqScalarParams }), true);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'procedure', argumentsText: 'OUT x INT64', params: parseRoutineParameters('OUT x INT64', 'postgres') }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'trino', kind: 'function', argumentsText: 'bigint', returnType: 'TABLE', params: [] }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'rqlite', kind: 'function', argumentsText: 'x INT', params: [] }), false);
+
+  // BigQuery TVFs with NULL data_type get returnType='TABLE' from routine_type.
+  const bq = new HttpSqlDriver('bigquery');
+  t.mock.method(bq as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: { accountId: 'proj' } }));
+  t.mock.method(bq, 'query', async (sql: string) => {
+    if (/INFORMATION_SCHEMA\.PARAMETERS/i.test(sql)) {
+      return { results: [{ rows: [['tvf_spec', 'IN', 'lim', 'INT64']] }], totalExecutionMs: 0 } as never;
+    }
+    return { results: [{ rows: [['my_tvf', 'TABLE VALUED FUNCTION', null, 'CREATE TABLE FUNCTION ...', 'tvf_spec']] }], totalExecutionMs: 0 } as never;
+  });
+  const tvfs = await bq.listRoutines('proj', 'ds');
+  assert.equal(tvfs[0].returnType, 'TABLE');
+  assert.equal(tvfs[0].arguments, 'IN lim INT64');
 });
