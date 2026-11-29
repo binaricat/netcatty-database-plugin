@@ -305,6 +305,73 @@ export function buildCreateTableDdl(
   return [ddl, ...comments].join('\n');
 }
 
+function unwrapClickHouseWrapper(
+  dataType: string,
+  wrapper: 'Nullable' | 'LowCardinality',
+): string | null {
+  const trimmed = dataType.trim();
+  const prefixMatch = trimmed.match(new RegExp(`^${wrapper}\\s*\\(`, 'i'));
+  if (!prefixMatch || !trimmed.endsWith(')')) return null;
+  let depth = 0;
+  let inSingle = false;
+  for (let i = prefixMatch[0].length - 1; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inSingle) {
+      if (ch === '\\' && i + 1 < trimmed.length) {
+        i++;
+      } else if (ch === "'" && trimmed[i + 1] === "'") {
+        i++;
+      } else if (ch === "'") {
+        inSingle = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0 && i < trimmed.length - 1) return null;
+    }
+  }
+  if (depth !== 0 || inSingle) return null;
+  return trimmed.slice(prefixMatch[0].length, -1).trim();
+}
+
+/** Detect ClickHouse nullability, including `LowCardinality(Nullable(T))`. */
+export function isClickHouseNullableType(dataType: string): boolean {
+  if (unwrapClickHouseWrapper(dataType, 'Nullable') !== null) return true;
+  const lcInner = unwrapClickHouseWrapper(dataType, 'LowCardinality');
+  return lcInner !== null && unwrapClickHouseWrapper(lcInner, 'Nullable') !== null;
+}
+
+/**
+ * Toggle ClickHouse nullability while keeping `LowCardinality(...)` as the outer wrapper
+ * (`LowCardinality(Nullable(T))` instead of invalid `Nullable(LowCardinality(T))`).
+ */
+export function formatClickHouseColumnType(
+  dataType: string,
+  nullable: boolean | undefined,
+): string {
+  const trimmed = dataType.trim();
+  if (nullable === undefined) return trimmed;
+  const lcInner = unwrapClickHouseWrapper(trimmed, 'LowCardinality');
+  if (lcInner !== null) {
+    const innerNullable = unwrapClickHouseWrapper(lcInner, 'Nullable');
+    if (nullable) {
+      return innerNullable !== null ? trimmed : `LowCardinality(Nullable(${lcInner}))`;
+    }
+    return innerNullable !== null ? `LowCardinality(${innerNullable})` : trimmed;
+  }
+  const nullableInner = unwrapClickHouseWrapper(trimmed, 'Nullable');
+  if (nullable) {
+    return nullableInner !== null ? trimmed : `Nullable(${trimmed})`;
+  }
+  return nullableInner !== null ? nullableInner : trimmed;
+}
+
 export function buildAlterTableDdl(
   dialect: SqlDialect,
   db: string,
@@ -411,8 +478,7 @@ export function buildAlterTableDdl(
     } else if (dialect === 'clickhouse') {
       if (alt.dataType || alt.nullable !== undefined) {
         if (!alt.dataType) throw new Error('ClickHouse nullability changes require the current column data type.');
-        const type = alt.nullable === true && !/^Nullable\s*\(/i.test(alt.dataType) ? `Nullable(${alt.dataType})`
-          : alt.nullable === false ? alt.dataType.replace(/^Nullable\s*\((.*)\)$/i, '$1') : alt.dataType;
+        const type = formatClickHouseColumnType(alt.dataType, alt.nullable);
         const defaultSql = alt.defaultValue ? ` DEFAULT ${alt.defaultValue}` : '';
         stmts.push(`ALTER TABLE ${qCurrent()} MODIFY COLUMN ${qCol} ${type}${defaultSql};`);
       } else if (alt.defaultValue) {

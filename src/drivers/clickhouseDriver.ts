@@ -12,6 +12,7 @@ import {
   buildCreateTableDdl,
   buildDropObjectSql,
   buildTruncateTableSql,
+  isClickHouseNullableType,
   qualifiedTableName,
   quoteIdent,
 } from './sqlDialect';
@@ -617,7 +618,7 @@ export class ClickHouseDriver implements RelationalDriver {
       return {
         name: String(r[0]),
         dataType,
-        nullable: /^Nullable\(/i.test(dataType),
+        nullable: isClickHouseNullableType(dataType),
         defaultValue: r[2] ? String(r[2]) : null,
         isPrimaryKey: Number(r[3]) === 1,
         isAutoIncrement: false,
