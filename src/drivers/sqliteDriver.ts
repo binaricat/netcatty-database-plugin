@@ -967,6 +967,12 @@ interface LiveSqliteTriggerState {
   sql: string;
 }
 
+interface LiveSqliteViewState {
+  scope: string;
+  name: string;
+  sql: string;
+}
+
 interface LiveSqliteTableState {
   visibleCols: Array<{
     name: string;
@@ -977,6 +983,7 @@ interface LiveSqliteTableState {
   }>;
   indexes: LiveSqliteIndexState[];
   triggers: LiveSqliteTriggerState[];
+  dependentViews: LiveSqliteViewState[];
   hasGenerated: boolean;
   columnsKey: string;
   createSql: string;
@@ -1041,6 +1048,39 @@ function readLiveSqliteTableState(db: Database, schema: string, table: string): 
     ...readTriggersForScope(schema),
     ...(schema === 'temp' ? [] : readTriggersForScope('temp')),
   ];
+  const viewScopes = schema === 'temp' ? ['temp'] : [schema, 'temp'];
+  const allViews: LiveSqliteViewState[] = [];
+  for (const scope of viewScopes) {
+    const qScope = quoteIdent(scope, 'sqlite');
+    const rows = db.exec(`SELECT name, sql FROM ${qScope}.sqlite_master WHERE type = 'view'`)[0]?.values ?? [];
+    for (const row of rows) {
+      allViews.push({
+        scope,
+        name: String(row[0] ?? ''),
+        sql: normalizeSqliteMasterSql(row[1] !== null && row[1] !== undefined ? String(row[1]) : null) ?? '',
+      });
+    }
+  }
+  const depNames = new Set<string>([table.toLowerCase()]);
+  const seenViewKeys = new Set<string>();
+  const dependentViews: LiveSqliteViewState[] = [];
+  let addedDepView = true;
+  while (addedDepView) {
+    addedDepView = false;
+    for (const v of allViews) {
+      const key = `${v.scope}:${v.name.toLowerCase()}`;
+      if (seenViewKeys.has(key)) continue;
+      if (Array.from(depNames).some((dep) => sqliteSqlReferencesTable(v.sql, dep))) {
+        seenViewKeys.add(key);
+        depNames.add(v.name.toLowerCase());
+        dependentViews.push(v);
+        addedDepView = true;
+      }
+    }
+  }
+  dependentViews.sort((a, b) =>
+    a.scope !== b.scope ? (a.scope < b.scope ? -1 : 1) : (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  );
   const rawDdl = db.exec(
     `SELECT sql FROM ${qSchema}.sqlite_master WHERE type = 'table' AND name = '${escTable}'`,
   )[0]?.values[0]?.[0];
@@ -1049,8 +1089,9 @@ function readLiveSqliteTableState(db: Database, schema: string, table: string): 
     visibleCols,
     indexes,
     triggers,
+    dependentViews,
     hasGenerated,
-    columnsKey: JSON.stringify({ visibleCols, indexes, triggers }),
+    columnsKey: JSON.stringify({ visibleCols, indexes, triggers, dependentViews }),
     createSql,
   };
 }
