@@ -5,6 +5,7 @@
 
 import type {
   CellValue,
+  CheckConstraintStructure,
   CreateTableSpec,
   DatabaseEngineId,
   DropObjectKind,
@@ -31,6 +32,7 @@ import {
   buildEngineDropObjectSql,
   formatSnowflakeRoutineDropSignature,
   formatTrinoRoutineDropSignature,
+  resolveRoutineDropKind,
 } from './routineSql';
 
 function fkSignature(fk: ForeignKeyStructure): string {
@@ -48,6 +50,62 @@ const READ_ONLY_BODY_VIEW_ENGINES = new Set<string>([
 
 function stripLeadingSqlComments(sql: string): string {
   return sql.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '').trim();
+}
+
+function isCompleteRoutineCreateDdl(definition: string | undefined): boolean {
+  const cleaned = stripLeadingSqlComments(definition ?? '');
+  if (!cleaned) return false;
+  return /^CREATE\s+(?:OR\s+(?:REPLACE|ALTER)\s+)?(?:DEFINER\s*=\s*(?:'(?:[^']|'')*'|`(?:[^`]|``)*`|"(?:[^"]|"")*"|\S+)\s+)?(?:(?:TEMP|TEMPORARY|SECURE|EXTERNAL|AGGREGATE|WINDOW|TABLE|VOLATILE)\s+)*(?:FUNCTION|PROCEDURE)\b/i.test(
+    cleaned,
+  );
+}
+
+function normalizeCheckExpression(expression: string): string {
+  let normalized = expression.replace(/\s+/g, ' ').trim();
+  const checkMatch = normalized.match(/^CHECK\s*\(([\s\S]*)\)$/i);
+  if (checkMatch) normalized = checkMatch[1].trim();
+  while (normalized.startsWith('(') && normalized.endsWith(')')) {
+    let depth = 0;
+    let inQuote: string | null = null;
+    let wrapsAll = true;
+    for (let i = 0; i < normalized.length; i++) {
+      const ch = normalized[i];
+      if (inQuote) {
+        if (ch === inQuote) {
+          if (normalized[i + 1] === inQuote) i++;
+          else inQuote = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        inQuote = ch;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < normalized.length - 1) {
+          wrapsAll = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsAll || depth !== 0) break;
+    normalized = normalized.slice(1, -1).trim();
+  }
+  return normalized;
+}
+
+/**
+ * Generate a migration plan to update `targetSchema` (current state) to match
+ * `sourceSchema` (desired state).
+ */
+export function diffSourceToTarget(
+  driver: { diffSchemas(leftSchema: SchemaSnapshot, rightSchema: SchemaSnapshot): SchemaDiffResult },
+  sourceSchema: SchemaSnapshot,
+  targetSchema: SchemaSnapshot,
+): SchemaDiffResult {
+  return driver.diffSchemas(targetSchema, sourceSchema);
 }
 
 function isReadOnlyBodyOnlyView(view: ViewSummary, snap: SchemaSnapshot): boolean {
@@ -127,7 +185,14 @@ export function diffSchemas(
   leftSchema: SchemaSnapshot,
   rightSchema: SchemaSnapshot,
 ): SchemaDiffResult {
-  const dialect = rightSchema.dialect ?? leftSchema.dialect;
+  // Generates a migration from leftSchema (current/target state) toward rightSchema (desired/source state).
+  // All emitted SQL must be qualified with the target (leftSchema) namespace, never rightSchema.
+  const dialect = leftSchema.dialect ?? rightSchema.dialect;
+  const targetDb = leftSchema.database;
+  const targetSchema = leftSchema.schema;
+  const sameNamespace =
+    (leftSchema.database || '') === (rightSchema.database || '') &&
+    (leftSchema.schema || '') === (rightSchema.schema || '');
   const leftMap = new Map(leftSchema.tables.map((t) => [t.table, t]));
   const rightMap = new Map(rightSchema.tables.map((t) => [t.table, t]));
 
@@ -137,12 +202,12 @@ export function diffSchemas(
   const items: SchemaDiffItem[] = [];
   const migrationStatements: string[] = [];
 
-  // Tables in right but not in left -> CREATE TABLE
+  // Tables in right but not in left -> CREATE TABLE (qualified with target namespace)
   for (const [name, rightTable] of rightMap) {
     if (!leftMap.has(name)) {
       addedTables.push(name);
       const built =
-        rightTable.createDdl && rightTable.createDdl.trim().length > 0
+        sameNamespace && rightTable.createDdl && rightTable.createDdl.trim().length > 0
           ? {
               sql: [
                 rightTable.createDdl.trim().endsWith(';')
@@ -150,7 +215,7 @@ export function diffSchemas(
                   : `${rightTable.createDdl.trim()};`,
               ],
             }
-          : tryBuildCreateTableDdl(dialect, rightTable.database, rightTable.schema, {
+          : tryBuildCreateTableDdl(dialect, targetDb, targetSchema, {
               name: rightTable.table,
               columns: rightTable.columns.map((c) => ({
                 name: c.name,
@@ -164,7 +229,10 @@ export function diffSchemas(
               foreignKeys: rightTable.foreignKeys.map((fk) => ({
                 name: fk.name,
                 columns: fk.columns,
-                referencedSchema: fk.referencedSchema,
+                referencedSchema:
+                  !sameNamespace && fk.referencedSchema === rightTable.schema && targetSchema
+                    ? targetSchema
+                    : fk.referencedSchema,
                 referencedTable: fk.referencedTable,
                 referencedColumns: fk.referencedColumns,
                 onDelete: fk.onDelete,
@@ -189,11 +257,18 @@ export function diffSchemas(
     }
   }
 
-  // Tables in left but not in right -> DROP TABLE
+  // Tables in left but not in right -> DROP TABLE (qualified with target namespace)
   for (const [name, leftTable] of leftMap) {
     if (!rightMap.has(name)) {
       droppedTables.push(name);
-      const stmt = buildDropObjectSql(dialect, leftTable.database, leftTable.schema, name, 'table', false);
+      const stmt = buildDropObjectSql(
+        dialect,
+        targetDb || leftTable.database,
+        targetSchema || leftTable.schema,
+        name,
+        'table',
+        false,
+      );
       migrationStatements.push(stmt);
       items.push({
         id: `table:drop:${name}`,
@@ -243,10 +318,61 @@ export function diffSchemas(
     const addedForeignKeys = rightTable.foreignKeys.filter((fk) => !leftFkBySig.has(fkSignature(fk)));
     const droppedForeignKeys = leftTable.foreignKeys.filter((fk) => !rightFkBySig.has(fkSignature(fk)));
 
-    const leftChk = new Map((leftTable.checkConstraints ?? []).map((c) => [c.name, c]));
-    const rightChk = new Map((rightTable.checkConstraints ?? []).map((c) => [c.name, c]));
-    const addedCheckConstraints = (rightTable.checkConstraints ?? []).filter((c) => !leftChk.has(c.name));
-    const droppedCheckConstraints = (leftTable.checkConstraints ?? []).filter((c) => !rightChk.has(c.name));
+    const leftChkList = leftTable.checkConstraints ?? [];
+    const rightChkList = rightTable.checkConstraints ?? [];
+    const checkPairKey = (c: CheckConstraintStructure) => `${c.name}\0${normalizeCheckExpression(c.expression)}`;
+    const rightExactCounts = new Map<string, number>();
+    for (const c of rightChkList) {
+      const k = checkPairKey(c);
+      rightExactCounts.set(k, (rightExactCounts.get(k) ?? 0) + 1);
+    }
+    const unmatchedLeftChecks: CheckConstraintStructure[] = [];
+    for (const c of leftChkList) {
+      const k = checkPairKey(c);
+      const count = rightExactCounts.get(k) ?? 0;
+      if (count > 0) rightExactCounts.set(k, count - 1);
+      else unmatchedLeftChecks.push(c);
+    }
+    const leftExactCounts = new Map<string, number>();
+    for (const c of leftChkList) {
+      const k = checkPairKey(c);
+      leftExactCounts.set(k, (leftExactCounts.get(k) ?? 0) + 1);
+    }
+    const unmatchedRightChecks: CheckConstraintStructure[] = [];
+    for (const c of rightChkList) {
+      const k = checkPairKey(c);
+      const count = leftExactCounts.get(k) ?? 0;
+      if (count > 0) leftExactCounts.set(k, count - 1);
+      else unmatchedRightChecks.push(c);
+    }
+    const unmatchedLeftByName = new Map<string, CheckConstraintStructure[]>();
+    for (const c of unmatchedLeftChecks) {
+      const list = unmatchedLeftByName.get(c.name) ?? [];
+      list.push(c);
+      unmatchedLeftByName.set(c.name, list);
+    }
+    const unmatchedRightByName = new Map<string, CheckConstraintStructure[]>();
+    for (const c of unmatchedRightChecks) {
+      const list = unmatchedRightByName.get(c.name) ?? [];
+      list.push(c);
+      unmatchedRightByName.set(c.name, list);
+    }
+    const modifiedCheckNames = new Set<string>();
+    const modifiedCheckConstraints: Array<{
+      before: CheckConstraintStructure;
+      after: CheckConstraintStructure;
+    }> = [];
+    for (const [chkName, leftEntries] of unmatchedLeftByName) {
+      const rightEntries = unmatchedRightByName.get(chkName);
+      if (leftEntries.length === 1 && rightEntries?.length === 1) {
+        modifiedCheckNames.add(chkName);
+        modifiedCheckConstraints.push({ before: leftEntries[0], after: rightEntries[0] });
+      }
+    }
+    const purelyDroppedCheckConstraints = unmatchedLeftChecks.filter((c) => !modifiedCheckNames.has(c.name));
+    const purelyAddedCheckConstraints = unmatchedRightChecks.filter((c) => !modifiedCheckNames.has(c.name));
+    const addedCheckConstraints = unmatchedRightChecks;
+    const droppedCheckConstraints = unmatchedLeftChecks;
 
     if (
       addedColumns.length > 0 ||
@@ -277,7 +403,13 @@ export function diffSchemas(
         base: Omit<SchemaDiffItem, 'sql' | 'requiresManualRebuild' | 'manualNote'>,
         diffSpec: TableStructureDiff,
       ) => {
-        const built = tryBuildAlterTableDdl(dialect, rightTable.database, rightTable.schema, name, diffSpec);
+        const built = tryBuildAlterTableDdl(
+          dialect,
+          targetDb || leftTable.database,
+          targetSchema || leftTable.schema,
+          name,
+          diffSpec,
+        );
         migrationStatements.push(...built.sql);
         items.push({
           ...base,
@@ -404,10 +536,12 @@ export function diffSchemas(
         );
       }
 
-      for (const chk of droppedCheckConstraints) {
+      for (let i = 0; i < purelyDroppedCheckConstraints.length; i++) {
+        const chk = purelyDroppedCheckConstraints[i];
+        const dup = (unmatchedLeftByName.get(chk.name)?.length ?? 0) > 1;
         pushAlterDiffItem(
           {
-            id: `chk:drop:${name}.${chk.name}`,
+            id: dup ? `chk:drop:${name}.${chk.name}#${i}` : `chk:drop:${name}.${chk.name}`,
             kind: 'check_constraint',
             action: 'drop',
             table: name,
@@ -418,10 +552,29 @@ export function diffSchemas(
         );
       }
 
-      for (const chk of addedCheckConstraints) {
+      for (const mod of modifiedCheckConstraints) {
         pushAlterDiffItem(
           {
-            id: `chk:add:${name}.${chk.name}`,
+            id: `chk:modify:${name}.${mod.after.name}`,
+            kind: 'check_constraint',
+            action: 'modify',
+            table: name,
+            name: mod.after.name,
+            summary: `Replace CHECK ${mod.after.name} (${mod.before.expression} -> ${mod.after.expression})`,
+          },
+          {
+            dropCheckConstraints: [mod.before.name],
+            addCheckConstraints: [{ name: mod.after.name, expression: mod.after.expression }],
+          },
+        );
+      }
+
+      for (let i = 0; i < purelyAddedCheckConstraints.length; i++) {
+        const chk = purelyAddedCheckConstraints[i];
+        const dup = (unmatchedRightByName.get(chk.name)?.length ?? 0) > 1;
+        pushAlterDiffItem(
+          {
+            id: dup ? `chk:add:${name}.${chk.name}#${i}` : `chk:add:${name}.${chk.name}`,
             kind: 'check_constraint',
             action: 'add',
             table: name,
@@ -443,17 +596,19 @@ export function diffSchemas(
     const kind = rv.isMaterialized ? 'materialized_view' : 'view';
     const label = rv.isMaterialized ? 'materialized view' : 'view';
     const isReadOnlyBody = isReadOnlyBodyOnlyView(rv, rightSchema);
-    const qView = qualifiedTableName(rightSchema.database, rightSchema.schema, vName, dialect);
+    const qView = qualifiedTableName(targetDb, targetSchema, vName, dialect);
     const rawDef = rv.definition?.trim() ?? '';
+    const isRawCreateDdl = Boolean(rawDef) && /^CREATE\s+/i.test(stripLeadingSqlComments(rawDef));
+    const isCrossNamespaceCreateDdl = !sameNamespace && isRawCreateDdl;
     const createStmt = rawDef
-      ? /^CREATE\s+/i.test(stripLeadingSqlComments(rawDef))
+      ? isRawCreateDdl
         ? (rawDef.endsWith(';') ? rawDef : `${rawDef};`)
         : rv.isMaterialized
           ? `CREATE MATERIALIZED VIEW ${qView} AS\n${rawDef.replace(/;+\s*$/, '')};`
           : `CREATE OR REPLACE VIEW ${qView} AS\n${rawDef.replace(/;+\s*$/, '')};`
       : `-- Missing definition for ${kind} ${vName}`;
     if (!lv) {
-      if (isReadOnlyBody) {
+      if (isReadOnlyBody || isCrossNamespaceCreateDdl) {
         items.push({
           id: `${kind}:add:${vName}`,
           kind,
@@ -463,14 +618,16 @@ export function diffSchemas(
           summary: `Create ${label} ${vName} (manual migration required)`,
           sql: [],
           requiresManualRebuild: true,
-          manualNote: 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges.',
+          manualNote: isReadOnlyBody
+            ? 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges.'
+            : 'View DDL comes from a different database/schema namespace; review and qualify for the target schema manually.',
         });
       } else {
         migrationStatements.push(createStmt);
         items.push({ id: `${kind}:add:${vName}`, kind, action: 'add', table: vName, name: vName, summary: `Create ${label} ${vName}`, sql: [createStmt] });
       }
     } else if (normDef(lv.definition) !== normDef(rv.definition)) {
-      if (isReadOnlyBody) {
+      if (isReadOnlyBody || isCrossNamespaceCreateDdl) {
         items.push({
           id: `${kind}:modify:${vName}`,
           kind,
@@ -480,11 +637,13 @@ export function diffSchemas(
           summary: `Update ${label} ${vName} (manual migration required)`,
           sql: [],
           requiresManualRebuild: true,
-          manualNote: 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges (e.g. COPY GRANTS).',
+          manualNote: isReadOnlyBody
+            ? 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges (e.g. COPY GRANTS).'
+            : 'View DDL comes from a different database/schema namespace; review and qualify for the target schema manually.',
         });
       } else {
         const stmts = rv.isMaterialized
-          ? [buildDropObjectSql(dialect, rightSchema.database, rightSchema.schema, vName, 'materialized_view', false), createStmt]
+          ? [buildDropObjectSql(dialect, targetDb || lv.database, targetSchema || lv.schema, vName, 'materialized_view', false), createStmt]
           : [createStmt];
         migrationStatements.push(...stmts);
         items.push({ id: `${kind}:modify:${vName}`, kind, action: 'modify', table: vName, name: vName, summary: `Update ${label} ${vName}`, sql: stmts });
@@ -494,7 +653,7 @@ export function diffSchemas(
   for (const [vName, lv] of leftViews) {
     if (!rightViews.has(vName)) {
       const kind = lv.isMaterialized ? 'materialized_view' : 'view';
-      const stmt = buildDropObjectSql(dialect, leftSchema.database, leftSchema.schema, vName, kind, false);
+      const stmt = buildDropObjectSql(dialect, targetDb || lv.database, targetSchema || lv.schema, vName, kind, false);
       migrationStatements.push(stmt);
       items.push({ id: `${kind}:drop:${vName}`, kind, action: 'drop', table: vName, name: vName, summary: `Drop ${lv.isMaterialized ? 'materialized view' : 'view'} ${vName}`, sql: [stmt] });
     }
@@ -503,7 +662,8 @@ export function diffSchemas(
   // Diff Routines (Functions & Procedures)
   const leftEngine = resolveSnapshotEngine(leftSchema);
   const rightEngine = resolveSnapshotEngine(rightSchema);
-  const routineKeyEngine = rightEngine ?? leftEngine;
+  const targetEngine = leftEngine ?? rightEngine;
+  const routineKeyEngine = targetEngine;
   const leftRoutines = new Map(
     (leftSchema.routines ?? []).map((r) => [routineIdentityKey(r, routineKeyEngine), r]),
   );
@@ -513,12 +673,19 @@ export function diffSchemas(
   for (const [key, rr] of rightRoutines) {
     const lr = leftRoutines.get(key);
     const display = routineDisplayName(rr, routineKeyEngine);
-    const hasDef = Boolean(rr.definition?.trim());
-    const stmt = hasDef
-      ? (rr.definition!.trim().endsWith(';') ? rr.definition!.trim() : `${rr.definition!.trim()};`)
+    const rawDef = rr.definition?.trim() ?? '';
+    const hasCompleteDdl = isCompleteRoutineCreateDdl(rawDef);
+    const canEmitRoutineDdl = hasCompleteDdl && sameNamespace;
+    const stmt = canEmitRoutineDdl
+      ? (rawDef.endsWith(';') ? rawDef : `${rawDef};`)
       : '';
+    const manualNote = !rawDef
+      ? `Definition unavailable for ${rr.kind} ${display}.`
+      : !hasCompleteDdl
+        ? `Body-only or incomplete routine definition for ${rr.kind} ${display}; migrate manually with a complete CREATE ${rr.kind.toUpperCase()} statement.`
+        : `Routine DDL for ${rr.kind} ${display} comes from a different database/schema namespace; review and qualify for the target schema manually.`;
     if (!lr) {
-      if (hasDef) {
+      if (canEmitRoutineDdl) {
         migrationStatements.push(stmt);
         items.push({ id: `routine:add:${key}`, kind: 'routine', action: 'add', table: rr.name, name: display, summary: `Create ${rr.kind} ${display}`, sql: [stmt] });
       } else {
@@ -531,11 +698,11 @@ export function diffSchemas(
           summary: `Create ${rr.kind} ${display} (manual migration required)`,
           sql: [],
           requiresManualRebuild: true,
-          manualNote: `Definition unavailable for ${rr.kind} ${display}.`,
+          manualNote,
         });
       }
     } else if (normDef(lr.definition) !== normDef(rr.definition)) {
-      if (hasDef) {
+      if (canEmitRoutineDdl) {
         migrationStatements.push(stmt);
         items.push({ id: `routine:modify:${key}`, kind: 'routine', action: 'modify', table: rr.name, name: display, summary: `Update ${rr.kind} ${display}`, sql: [stmt] });
       } else {
@@ -548,7 +715,7 @@ export function diffSchemas(
           summary: `Update ${rr.kind} ${display} (manual migration required)`,
           sql: [],
           requiresManualRebuild: true,
-          manualNote: `Definition unavailable for ${rr.kind} ${display}.`,
+          manualNote,
         });
       }
     }
@@ -556,22 +723,17 @@ export function diffSchemas(
   for (const [key, lr] of leftRoutines) {
     if (!rightRoutines.has(key)) {
       const display = routineDisplayName(lr, routineKeyEngine);
-      const dropKind: DropObjectKind =
-        lr.kind === 'procedure'
-          ? 'procedure'
-          : (lr.returnType?.toUpperCase() === 'TABLE' && (leftEngine === 'bigquery' || leftEngine === 'databricks')
-              ? 'table_function'
-              : 'function');
+      const dropKind: DropObjectKind = resolveRoutineDropKind(targetEngine, lr);
       const dropDialect: SqlDialect =
-        leftEngine === 'snowflake' || leftEngine === 'trino' || leftEngine === 'prestosql'
+        targetEngine === 'snowflake' || targetEngine === 'trino' || targetEngine === 'prestosql'
           ? 'trino'
           : dialect;
       try {
         const stmt = buildEngineDropObjectSql({
           dialect: dropDialect,
-          engine: leftEngine,
-          db: lr.database || leftSchema.database,
-          schema: lr.schema || leftSchema.schema,
+          engine: targetEngine,
+          db: targetDb || lr.database,
+          schema: targetSchema || lr.schema,
           name: lr.name,
           kind: dropKind,
           cascade: false,
@@ -600,37 +762,66 @@ export function diffSchemas(
   const rightTriggers = new Map((rightSchema.triggers ?? []).map((t) => [`${t.tableName}.${t.name}`, t]));
   for (const [key, rt] of rightTriggers) {
     const lt = leftTriggers.get(key);
-    const stmt = rt.definition?.trim()
-      ? (rt.definition.trim().endsWith(';') ? rt.definition.trim() : `${rt.definition.trim()};`)
+    const rawDef = rt.definition?.trim() ?? '';
+    const stmt = rawDef
+      ? (rawDef.endsWith(';') ? rawDef : `${rawDef};`)
       : `-- Definition unavailable for trigger ${rt.name}`;
     if (!lt) {
-      migrationStatements.push(stmt);
-      items.push({ id: `trigger:add:${key}`, kind: 'trigger', action: 'add', table: rt.tableName, name: rt.name, summary: `Create trigger ${rt.name} on ${rt.tableName}`, sql: [stmt] });
+      if (!sameNamespace) {
+        items.push({
+          id: `trigger:add:${key}`,
+          kind: 'trigger',
+          action: 'add',
+          table: rt.tableName,
+          name: rt.name,
+          summary: `Create trigger ${rt.name} on ${rt.tableName} (manual migration required)`,
+          sql: [],
+          requiresManualRebuild: true,
+          manualNote: 'Trigger DDL comes from a different database/schema namespace; review and qualify for the target schema manually.',
+        });
+      } else {
+        migrationStatements.push(stmt);
+        items.push({ id: `trigger:add:${key}`, kind: 'trigger', action: 'add', table: rt.tableName, name: rt.name, summary: `Create trigger ${rt.name} on ${rt.tableName}`, sql: [stmt] });
+      }
     } else if (normDef(lt.definition) !== normDef(rt.definition)) {
-      const trigSchema = dialect === 'cql'
-        ? (rt.schema || rightSchema.schema || rt.database || rightSchema.database)
-        : (rt.schema || rightSchema.schema);
-      const dropStmt = buildDropObjectSql(
-        dialect,
-        rt.database || rightSchema.database,
-        trigSchema,
-        rt.name,
-        'trigger',
-        false,
-        rt.tableName,
-      );
-      migrationStatements.push(dropStmt, stmt);
-      items.push({ id: `trigger:modify:${key}`, kind: 'trigger', action: 'modify', table: rt.tableName, name: rt.name, summary: `Update trigger ${rt.name} on ${rt.tableName}`, sql: [dropStmt, stmt] });
+      if (!sameNamespace) {
+        items.push({
+          id: `trigger:modify:${key}`,
+          kind: 'trigger',
+          action: 'modify',
+          table: rt.tableName,
+          name: rt.name,
+          summary: `Update trigger ${rt.name} on ${rt.tableName} (manual migration required)`,
+          sql: [],
+          requiresManualRebuild: true,
+          manualNote: 'Trigger DDL comes from a different database/schema namespace; review and qualify for the target schema manually.',
+        });
+      } else {
+        const trigSchema = dialect === 'cql'
+          ? (targetSchema || lt.schema || targetDb || lt.database)
+          : (targetSchema || lt.schema);
+        const dropStmt = buildDropObjectSql(
+          dialect,
+          targetDb || lt.database,
+          trigSchema,
+          lt.name,
+          'trigger',
+          false,
+          lt.tableName,
+        );
+        migrationStatements.push(dropStmt, stmt);
+        items.push({ id: `trigger:modify:${key}`, kind: 'trigger', action: 'modify', table: rt.tableName, name: rt.name, summary: `Update trigger ${rt.name} on ${rt.tableName}`, sql: [dropStmt, stmt] });
+      }
     }
   }
   for (const [key, lt] of leftTriggers) {
     if (!rightTriggers.has(key)) {
       const trigSchema = dialect === 'cql'
-        ? (lt.schema || leftSchema.schema || lt.database || leftSchema.database)
-        : (lt.schema || leftSchema.schema);
+        ? (targetSchema || lt.schema || targetDb || lt.database)
+        : (targetSchema || lt.schema);
       const stmt = buildDropObjectSql(
         dialect,
-        lt.database || leftSchema.database,
+        targetDb || lt.database,
         trigSchema,
         lt.name,
         'trigger',
@@ -647,8 +838,8 @@ export function diffSchemas(
   const rightSeqs = new Map((rightSchema.sequences ?? []).map((s) => [s.name, s]));
   for (const [sName, rs] of rightSeqs) {
     const ls = leftSeqs.get(sName);
-    const qSeq = qualifiedTableName(rightSchema.database, rightSchema.schema, sName, dialect);
-    const createStmt = rs.definition?.trim()
+    const qSeq = qualifiedTableName(targetDb, targetSchema, sName, dialect);
+    const createStmt = sameNamespace && rs.definition?.trim()
       ? (rs.definition.trim().endsWith(';') ? rs.definition.trim() : `${rs.definition.trim()};`)
       : `CREATE SEQUENCE ${qSeq}${rs.increment ? ` INCREMENT BY ${rs.increment}` : ''}${rs.startValue ? ` START WITH ${rs.startValue}` : ''};`;
     if (!ls) {
@@ -662,7 +853,7 @@ export function diffSchemas(
   }
   for (const [sName] of leftSeqs) {
     if (!rightSeqs.has(sName)) {
-      const stmt = buildDropObjectSql(dialect, leftSchema.database, leftSchema.schema, sName, 'sequence', false);
+      const stmt = buildDropObjectSql(dialect, targetDb, targetSchema, sName, 'sequence', false);
       migrationStatements.push(stmt);
       items.push({ id: `sequence:drop:${sName}`, kind: 'sequence', action: 'drop', table: sName, name: sName, summary: `Drop sequence ${sName}`, sql: [stmt] });
     }

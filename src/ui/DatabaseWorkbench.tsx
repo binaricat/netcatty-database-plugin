@@ -45,6 +45,7 @@ import {
 } from '../drivers/types';
 import { quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
 import { buildEngineDropObjectSql } from '../sql/routineSql';
+import { diffSourceToTarget } from '../sql/schemaDiff';
 import { classifySqlRisk } from '../sql/riskClassifier';
 import { formatSql } from '../sql/formatter';
 import { extractSqlParameters } from '../sql/parameters';
@@ -4274,7 +4275,11 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                           loadSnap(leftSess, activeTab.leftDatabase || leftSess.activeDatabase, activeTab.leftSchema),
                           loadSnap(rightSess, activeTab.rightDatabase || rightSess.activeDatabase, activeTab.rightSchema),
                         ]);
-                        const diffResult = (rightSess.driver as RelationalDriver).diffSchemas(leftSnap, rightSnap);
+                        const diffResult = diffSourceToTarget(
+                          rightSess.driver as RelationalDriver,
+                          leftSnap,
+                          rightSnap,
+                        );
                         updateTab<SchemaDiffTabState>(activeTab.id, {
                           loading: false,
                           diffResult,

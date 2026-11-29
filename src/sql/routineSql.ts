@@ -318,6 +318,21 @@ export function formatTrinoRoutineDropSignature(rawArgs: string | undefined): st
   return `(${validated.join(', ')})`;
 }
 
+/**
+ * Resolve the DROP object kind for a routine. Only BigQuery uses `DROP TABLE FUNCTION`
+ * for table-valued functions; Databricks and other engines use `DROP FUNCTION`.
+ */
+export function resolveRoutineDropKind(
+  engine: string | undefined,
+  routine: { kind: 'function' | 'procedure'; returnType?: string },
+): DropObjectKind {
+  if (routine.kind === 'procedure') return 'procedure';
+  if (engine === 'bigquery' && /^TABLE\b/i.test((routine.returnType ?? '').trim())) {
+    return 'table_function';
+  }
+  return 'function';
+}
+
 /** Determine whether the UI should expose Drop Object for this routine entry. */
 export function canDropRoutineObject(
   engine: string | undefined,
@@ -365,7 +380,9 @@ export function buildEngineDropObjectSql(opts: {
       case 'materialized_view':
         return `DROP MATERIALIZED VIEW IF EXISTS ${qName};`;
       case 'table_function':
-        return `DROP TABLE FUNCTION IF EXISTS ${qName};`;
+        return engine === 'bigquery'
+          ? `DROP TABLE FUNCTION IF EXISTS ${qName};`
+          : `DROP FUNCTION IF EXISTS ${qName};`;
       case 'function':
       case 'routine':
         return `DROP FUNCTION IF EXISTS ${qName};`;
