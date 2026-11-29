@@ -10,7 +10,12 @@ import { MssqlDriver } from '../src/drivers/mssqlDriver';
 import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDialect';
 import type { ColumnStructure, RelationalDriver } from '../src/drivers/types';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
-import { buildRoutineExecutionSql, canGenerateRoutineExecutionSql, parseRoutineParameters } from '../src/sql/routineSql';
+import {
+  buildRoutineExecutionSql,
+  canGenerateRoutineExecutionSql,
+  formatSnowflakeRoutineDropSignature,
+  parseRoutineParameters,
+} from '../src/sql/routineSql';
 import { executeTableImport } from '../src/ui/tableImport';
 import { createModalBridge, makeDefaultConnection } from '../src/ui/sessionManager';
 import { importCsv, importJson, importXlsx, exportXlsx } from '../src/sql/exportImport';
@@ -1005,7 +1010,7 @@ test('HTTP SQL routine call generation uses engine-specific quoting/call syntax 
       params: parseRoutineParameters('bigint', 'trino'),
       values: { arg_1: '9' },
     }),
-    'SELECT "hive"."default"."add_one"(9) AS result;',
+    'SELECT "hive"."default"."add_one"(CAST(9 AS bigint)) AS result;',
   );
   assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN x INT64', params: bqScalarParams }), true);
   assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'procedure', argumentsText: 'OUT x INT64', params: parseRoutineParameters('OUT x INT64', 'postgres') }), false);
@@ -1210,7 +1215,7 @@ test('HTTP SQL routine generation preserves exact numerics, escapes Snowflake ba
     params: parseRoutineParameters('IN big_id INT64, IN amt BIGNUMERIC', 'postgres'),
     values: { big_id: '9007199254740993', amt: '12345678901234567890123456789.123456789' },
   });
-  assert.equal(bqInt64, 'SELECT `proj`.`ds`.`echo_id`(9007199254740993, 12345678901234567890123456789.123456789) AS result;');
+  assert.equal(bqInt64, "SELECT `proj`.`ds`.`echo_id`(9007199254740993, BIGNUMERIC '12345678901234567890123456789.123456789') AS result;");
 
   // Non-numeric input in a numeric slot is still safely quoted as a string literal.
   const bqInject = buildRoutineExecutionSql({
@@ -1411,4 +1416,329 @@ test('Cassandra dropObject forwards owning table for triggers, ObjectDefTab keep
   assert.equal(matchesObjectDefTab(firstOverload, 'c-sf', { ...firstOverload }), true);
   assert.equal(matchesObjectDefTab(firstOverload, 'c-sf', { ...firstOverload, arguments: '(X NUMBER, Y VARCHAR)' }), false);
   assert.equal(matchesObjectDefTab(firstOverload, 'c-sf', { ...firstOverload, database: 'STAGING' }), false);
+});
+
+test('SQLite rebuild blocks cross-table triggers using single-quoted table names without blocking unrelated string literals', async () => {
+  const driver = await sqlite();
+  try {
+    await driver.query(`
+      CREATE TABLE target (id INTEGER PRIMARY KEY, old_col TEXT);
+      CREATE TABLE source (id INTEGER PRIMARY KEY, val TEXT);
+      CREATE TABLE audit (msg TEXT);
+      INSERT INTO target VALUES (1, 'seed');
+      CREATE TRIGGER tr_single_quoted_update AFTER INSERT ON source BEGIN
+        UPDATE 'target' SET old_col = new.val WHERE id = 1;
+      END;
+    `);
+    const targetStruct = await driver.getTableStructure('main', 'main', 'target');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'target', {
+        renameColumns: [{ from: 'old_col', to: 'new_col' }],
+        addCheckConstraints: [{ expression: "new_col <> ''" }],
+      }, targetStruct),
+      /triggers on other tables/i,
+    );
+    // Subsequent insert into source must continue working (no broken trigger / no such column).
+    await driver.query("INSERT INTO source VALUES (1, 'updated')");
+    assert.deepEqual((await driver.query('SELECT old_col FROM target WHERE id = 1')).results[0].rows, [['updated']]);
+
+    // Also detect UPDATE OR IGNORE 'target', INSERT INTO 'target', schema-qualified SELECT FROM main.'target', and comma-join FROM source, 'target'.
+    await driver.query('DROP TRIGGER tr_single_quoted_update;');
+    for (const body of [
+      "UPDATE OR IGNORE 'target' SET old_col = new.val WHERE id = 1;",
+      "INSERT INTO 'target' (old_col) VALUES (new.val);",
+      "INSERT INTO audit (msg) SELECT old_col FROM main.'target';",
+      "INSERT INTO audit (msg) SELECT old_col FROM source, 'target';",
+    ]) {
+      await driver.query(`CREATE TRIGGER tr_variant AFTER INSERT ON source BEGIN ${body} END;`);
+      assert.throws(
+        () => driver.generateAlterTableDdl('main', 'main', 'target', {
+          dropColumns: ['old_col'],
+          addCheckConstraints: [{ expression: 'id > 0' }],
+        }, targetStruct),
+        /triggers on other tables/i,
+        `expected trigger body to block rebuild: ${body}`,
+      );
+      await driver.query('DROP TRIGGER tr_variant;');
+    }
+
+    // A trigger that only uses 'target' as an ordinary string literal does NOT block rebuilding target.
+    await driver.query(`
+      CREATE TRIGGER tr_literal_only AFTER INSERT ON source BEGIN
+        INSERT INTO audit (msg) VALUES ('target');
+      END;
+    `);
+    const safeStmts = driver.generateAlterTableDdl('main', 'main', 'target', {
+      renameColumns: [{ from: 'old_col', to: 'new_col' }],
+      addCheckConstraints: [{ expression: "new_col <> ''" }],
+    }, targetStruct);
+    await driver.applyBatchMutations(safeStmts);
+    await driver.query("INSERT INTO source VALUES (2, 'ok')");
+    assert.deepEqual((await driver.query('SELECT msg FROM audit')).results[0].rows, [['target']]);
+  } finally { await driver.close(); }
+});
+
+test('Round-4 routine SQL & HTTP SQL fixes: Databricks param 0, BigQuery procedures/decimals, Snowflake drop/$$/escapes, Trino casts, PG defaults', async (t) => {
+  // 1. Databricks INFORMATION_SCHEMA.PARAMETERS numbers from 0; do not drop ordinal_position = 0.
+  const dbx = new HttpSqlDriver('databricks');
+  t.mock.method(dbx as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const dbxQueries: string[] = [];
+  t.mock.method(dbx, 'query', async (sql: string) => {
+    dbxQueries.push(sql);
+    if (sql.includes('information_schema.parameters')) {
+      return {
+        results: [{
+          columns: [],
+          rows: [
+            ['fn_one_spec', 'IN', 'x', 'INT'],
+            ['proc_out_spec', 'OUT', 'res', 'STRING'],
+          ],
+          rowCount: 2,
+          affectedRows: 0,
+          executionMs: 0,
+          sql,
+        }],
+        totalExecutionMs: 0,
+      };
+    }
+    return {
+      results: [{
+        columns: [],
+        rows: [
+          ['fn_one', 'FUNCTION', 'INT', 'SELECT x + 1', 'fn_one_spec'],
+          ['proc_out', 'PROCEDURE', null, 'BEGIN END', 'proc_out_spec'],
+        ],
+        rowCount: 2,
+        affectedRows: 0,
+        executionMs: 0,
+        sql,
+      }],
+      totalExecutionMs: 0,
+    };
+  });
+  const dbxRoutines = await dbx.listRoutines('main', 'analytics');
+  assert.doesNotMatch(dbxQueries[1], /ordinal_position\s*>\s*0/i);
+  assert.equal(dbxRoutines[0].arguments, 'IN x INT');
+  assert.equal(dbxRoutines[1].arguments, 'OUT res STRING');
+  assert.equal(
+    canGenerateRoutineExecutionSql({
+      family: 'http_sql',
+      engine: 'databricks',
+      kind: 'procedure',
+      argumentsText: dbxRoutines[1].arguments,
+      params: parseRoutineParameters(dbxRoutines[1].arguments, 'postgres', 'databricks'),
+    }),
+    false,
+  );
+
+  // BigQuery still filters ordinal_position > 0 so the return value at 0 is excluded.
+  const bqList = new HttpSqlDriver('bigquery');
+  t.mock.method(bqList as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: { accountId: 'proj' } }));
+  const bqListQueries: string[] = [];
+  t.mock.method(bqList, 'query', async (sql: string) => {
+    bqListQueries.push(sql);
+    if (sql.includes('INFORMATION_SCHEMA.PARAMETERS')) {
+      return { results: [{ columns: [], rows: [['f_spec', 'IN', 'x', 'INT64']], rowCount: 1, affectedRows: 0, executionMs: 0, sql }], totalExecutionMs: 0 };
+    }
+    return { results: [{ columns: [], rows: [['f', 'FUNCTION', 'INT64', 'CREATE FUNCTION proj.ds.f(x INT64) AS (x)', 'f_spec']], rowCount: 1, affectedRows: 0, executionMs: 0, sql }], totalExecutionMs: 0 };
+  });
+  await bqList.listRoutines('proj', 'ds');
+  assert.match(bqListQueries[1], /WHERE ordinal_position > 0/);
+
+  // 2. BigQuery CREATE OR REPLACE PROCEDURE with BEGIN ... END body submits as one statement.
+  const bqExec = new HttpSqlDriver('bigquery');
+  t.mock.method(bqExec as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: { accountId: 'proj' } }));
+  const bqSent: string[] = [];
+  t.mock.method(bqExec as unknown as { executeSingle(s: string): Promise<object> }, 'executeSingle', async (stmt: string) => {
+    bqSent.push(stmt);
+    return { sql: stmt, columns: [], rows: [], executionMs: 0, truncated: false };
+  });
+  const bqProcDdl = `CREATE OR REPLACE PROCEDURE \`proj\`.\`ds\`.\`refresh_all\`(x INT64)
+BEGIN
+  DECLARE y INT64 DEFAULT 1;
+  IF x > 0 THEN
+    SET y = CASE WHEN x > 10 THEN 10 ELSE x END;
+  END IF;
+  SELECT y;
+END;`;
+  await bqExec.query(bqProcDdl);
+  assert.equal(bqSent.length, 1);
+  assert.equal(bqSent[0], bqProcDdl.replace(/;$/, ''));
+  // BEGIN TRANSACTION still splits normally.
+  bqSent.length = 0;
+  await bqExec.query('BEGIN TRANSACTION; INSERT INTO ds.t VALUES (1); COMMIT TRANSACTION;');
+  assert.equal(bqSent.length, 3);
+
+  // 3. BigQuery NUMERIC / BIGNUMERIC emit typed exact-decimal literals instead of bare FLOAT64 literals.
+  const bqDecimalCall = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'bigquery',
+    db: 'proj',
+    schema: 'ds',
+    name: 'calc_total',
+    kind: 'function',
+    returnType: 'BIGNUMERIC',
+    params: parseRoutineParameters('IN a NUMERIC, IN b NUMERIC(10, 2), IN c BIGNUMERIC, IN d BIGDECIMAL, IN e NUMERIC', 'postgres', 'bigquery'),
+    values: { a: '12.345', b: '-0.50', c: '1e-20', d: '99999999999999999999.123456789', e: '' },
+  });
+  assert.equal(
+    bqDecimalCall,
+    "SELECT `proj`.`ds`.`calc_total`(NUMERIC '12.345', NUMERIC '-0.50', BIGNUMERIC '1e-20', BIGNUMERIC '99999999999999999999.123456789', NULL) AS result;",
+  );
+
+  // 4. Snowflake routine Drop includes parenthesized argument types and refuses missing/unsafe signatures.
+  assert.equal(formatSnowflakeRoutineDropSignature('()'), '()');
+  assert.equal(formatSnowflakeRoutineDropSignature("(AMOUNT NUMBER(38, 0), LABEL VARCHAR(100) DEFAULT 'a, b')"), '(NUMBER(38, 0), VARCHAR(100))');
+  assert.equal(formatSnowflakeRoutineDropSignature('("MY ARG" VARCHAR, X DOUBLE PRECISION)'), '(VARCHAR, DOUBLE PRECISION)');
+  assert.equal(formatSnowflakeRoutineDropSignature(undefined), null);
+  assert.equal(formatSnowflakeRoutineDropSignature('(T TABLE(A NUMBER))'), null);
+
+  const sfDrop = new HttpSqlDriver('snowflake');
+  t.mock.method(sfDrop as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const sfDropSql: string[] = [];
+  t.mock.method(sfDrop, 'query', async (sql: string) => {
+    sfDropSql.push(sql);
+    return { results: [], totalExecutionMs: 0 };
+  });
+  await sfDrop.dropObject('PROD', 'PUBLIC', 'calc', 'function', false, undefined, '(AMOUNT NUMBER, LABEL VARCHAR)');
+  await sfDrop.dropObject('PROD', 'PUBLIC', 'refresh_stage', 'procedure', false, undefined, '()');
+  assert.deepEqual(sfDropSql, [
+    'DROP FUNCTION IF EXISTS "PROD"."PUBLIC"."calc"(NUMBER, VARCHAR);',
+    'DROP PROCEDURE IF EXISTS "PROD"."PUBLIC"."refresh_stage"();',
+  ]);
+  await assert.rejects(() => sfDrop.dropObject('PROD', 'PUBLIC', 'calc', 'function'), /argument-type signature/i);
+  await assert.rejects(() => sfDrop.dropObject('PROD', 'PUBLIC', 'calc', 'function', false, undefined, '(T TABLE(A NUMBER))'), /argument-type signature/i);
+
+  // 5. Trino generated calls cast arguments (including NULL) to the selected overload's types.
+  const trinoIntCall = buildRoutineExecutionSql({
+    dialect: 'trino',
+    engine: 'trino',
+    db: 'hive',
+    schema: 'default',
+    name: 'f',
+    kind: 'function',
+    returnType: 'integer',
+    params: parseRoutineParameters('integer, varchar', 'trino'),
+    values: { arg_1: '9', arg_2: '' },
+  });
+  const trinoBigintCall = buildRoutineExecutionSql({
+    dialect: 'trino',
+    engine: 'trino',
+    db: 'hive',
+    schema: 'default',
+    name: 'f',
+    kind: 'function',
+    returnType: 'bigint',
+    params: parseRoutineParameters('bigint, decimal(10, 2)', 'trino'),
+    values: { arg_1: '', arg_2: '12.34' },
+  });
+  assert.equal(trinoIntCall, 'SELECT "hive"."default"."f"(CAST(9 AS integer), CAST(NULL AS varchar)) AS result;');
+  assert.equal(trinoBigintCall, 'SELECT "hive"."default"."f"(CAST(NULL AS bigint), CAST(12.34 AS decimal(10, 2))) AS result;');
+
+  // 6. Comparison `<` in PostgreSQL defaults is not treated as a generic type delimiter.
+  const pgCompParams = parseRoutineParameters('flag boolean DEFAULT (1 < 2), n integer DEFAULT 7', 'postgres');
+  assert.deepEqual(pgCompParams, [
+    { name: 'flag', mode: 'IN', dataType: 'boolean', defaultValue: '(1 < 2)' },
+    { name: 'n', mode: 'IN', dataType: 'integer', defaultValue: '7' },
+  ]);
+  const pgUnparenComp = parseRoutineParameters('flag boolean DEFAULT 1 < 2, n integer DEFAULT 7', 'postgres', 'postgres');
+  assert.deepEqual(pgUnparenComp, [
+    { name: 'flag', mode: 'IN', dataType: 'boolean', defaultValue: '1 < 2' },
+    { name: 'n', mode: 'IN', dataType: 'integer', defaultValue: '7' },
+  ]);
+  const bqGenericParams = parseRoutineParameters('IN s STRUCT<a INT64, b ARRAY<STRING>>, IN n INT64', 'postgres', 'bigquery');
+  assert.deepEqual(bqGenericParams, [
+    { name: 's', mode: 'IN', dataType: 'STRUCT<a INT64, b ARRAY<STRING>>', defaultValue: undefined },
+    { name: 'n', mode: 'IN', dataType: 'INT64', defaultValue: undefined },
+  ]);
+
+  // 7. Snowflake dollar-quote scanner leaves `$` inside identifiers alone and recognizes `$$` only at token boundaries.
+  const sfSplit = new HttpSqlDriver('snowflake');
+  t.mock.method(sfSplit as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const sfSent: string[] = [];
+  t.mock.method(sfSplit as unknown as { executeSingle(s: string): Promise<object> }, 'executeSingle', async (stmt: string) => {
+    sfSent.push(stmt);
+    return { sql: stmt, columns: [], rows: [], executionMs: 0, truncated: false };
+  });
+  await sfSplit.query('SELECT price$usd$ FROM orders; SELECT 2;');
+  assert.deepEqual(sfSent, ['SELECT price$usd$ FROM orders', 'SELECT 2']);
+  sfSent.length = 0;
+  await sfSplit.query('SELECT a$$b FROM orders; SELECT 2;');
+  assert.deepEqual(sfSent, ['SELECT a$$b FROM orders', 'SELECT 2']);
+  sfSent.length = 0;
+  await sfSplit.query("CREATE PROCEDURE p() RETURNS VARCHAR AS $$ BEGIN RETURN 'a;b'; END; $$; SELECT 2;");
+  assert.deepEqual(sfSent, ["CREATE PROCEDURE p() RETURNS VARCHAR AS $$ BEGIN RETURN 'a;b'; END; $$", 'SELECT 2']);
+  assert.equal(splitSqlStatements('SELECT price$usd$ FROM orders; SELECT 2;', 'postgres').length, 2);
+
+  // 8. Snowflake & Databricks metadata schema filters escape backslashes and apostrophes.
+  const sfMeta = new HttpSqlDriver('snowflake');
+  t.mock.method(sfMeta as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const sfMetaSql: string[] = [];
+  t.mock.method(sfMeta, 'query', async (sql: string) => {
+    sfMetaSql.push(sql);
+    return { results: [{ columns: [], rows: [], rowCount: 0, affectedRows: 0, executionMs: 0, sql }], totalExecutionMs: 0 };
+  });
+  await sfMeta.listViews('PROD', "a\\tb'c");
+  await sfMeta.listRoutines('PROD', "a\\tb'c");
+  assert.ok(sfMetaSql[0].includes("WHERE table_schema = 'a\\\\tb\\'c'"));
+  assert.ok(sfMetaSql[1].includes("WHERE function_schema = 'a\\\\tb\\'c'"));
+  assert.ok(sfMetaSql[1].includes("WHERE procedure_schema = 'a\\\\tb\\'c'"));
+
+  const dbxMeta = new HttpSqlDriver('databricks');
+  t.mock.method(dbxMeta as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const dbxMetaSql: string[] = [];
+  t.mock.method(dbxMeta, 'query', async (sql: string) => {
+    dbxMetaSql.push(sql);
+    if (sql.includes('information_schema.routines')) {
+      return { results: [{ columns: [], rows: [['fn', 'FUNCTION', 'INT', 'SELECT 1', 'fn']], rowCount: 1, affectedRows: 0, executionMs: 0, sql }], totalExecutionMs: 0 };
+    }
+    return { results: [{ columns: [], rows: [], rowCount: 0, affectedRows: 0, executionMs: 0, sql }], totalExecutionMs: 0 };
+  });
+  await dbxMeta.listViews('cat', 'a\\tb');
+  await dbxMeta.listRoutines('cat', 'a\\tb');
+  assert.ok(dbxMetaSql[0].includes("WHERE table_schema = 'a\\\\tb'"));
+  assert.ok(dbxMetaSql[1].includes("WHERE routine_schema = 'a\\\\tb'"));
+  assert.ok(dbxMetaSql[2].includes("WHERE specific_schema = 'a\\\\tb'"));
+
+  // 9. CreateTableDrawer initializes Auto Increment off for ClickHouse (valid preview, enabled Create button) and on for PostgreSQL.
+  ensureDomShims();
+  const { CreateTableDrawer } = await import('../src/ui/components/AuxDrawers');
+  const chHtml = renderToStaticMarkup(
+    React.createElement(CreateTableDrawer, {
+      target: { connectionId: 'c-ch', database: 'default', schema: 'default' },
+      session: {
+        connectionId: 'c-ch',
+        connection: { id: 'c-ch', name: 'ClickHouse', engine: 'clickhouse', readOnly: false } as ActiveSession['connection'],
+        family: 'clickhouse',
+        driver: new ClickHouseDriver(),
+      } as unknown as ActiveSession,
+      t: (k) => k,
+      onCreated: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.doesNotMatch(chHtml, /Auto-increment columns are unsupported/i);
+  assert.match(chHtml, /CREATE TABLE IF NOT EXISTS/);
+  assert.doesNotMatch(chHtml, /<button[^>]*disabled=""[^>]*>[^<]*Create Table<\/button>/);
+
+  const pgMockDriver = {
+    dialect: 'postgres',
+    generateCreateTableDdl: (db: string, schema: string, spec: Parameters<typeof buildCreateTableDdl>[3]) =>
+      buildCreateTableDdl('postgres', db, schema, spec),
+  } as unknown as RelationalDriver;
+  const pgHtml = renderToStaticMarkup(
+    React.createElement(CreateTableDrawer, {
+      target: { connectionId: 'c-pg', database: 'app', schema: 'public' },
+      session: {
+        connectionId: 'c-pg',
+        connection: { id: 'c-pg', name: 'Postgres', engine: 'postgres', readOnly: false } as ActiveSession['connection'],
+        family: 'postgres',
+        driver: pgMockDriver,
+      } as unknown as ActiveSession,
+      t: (k) => k,
+      onCreated: () => {},
+      onClose: () => {},
+    }),
+  );
+  assert.match(pgHtml, /BIGSERIAL/);
 });
