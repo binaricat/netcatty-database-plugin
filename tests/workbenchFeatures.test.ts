@@ -922,7 +922,7 @@ test('SQL Server DDL uses nvarchar variable for default-drop EXEC, explicit NULL
   assert.equal(stmts[0], "EXEC sp_rename N'[app].[dbo].[订单]', N'新订单';");
   assert.equal(stmts[1], 'ALTER TABLE [app].[dbo].[新订单] ADD [notes] NVARCHAR(100) NULL;');
   assert.equal(stmts[2], 'ALTER TABLE [app].[dbo].[新订单] ADD [count] INT NOT NULL;');
-  assert.equal(stmts[3], "EXEC sp_rename N'[app].[dbo].[新订单].[旧列]', N'新列', N'COLUMN';");
+  assert.equal(stmts[3], "EXEC [app].sys.sp_rename N'[dbo].[新订单].[旧列]', N'新列', N'COLUMN';");
   const dropDefaultBatch = stmts[4];
   assert.match(dropDefaultBatch, /DECLARE @ndb_default sysname, @ndb_drop_sql nvarchar\(max\)/);
   assert.match(dropDefaultBatch, /SET @ndb_drop_sql = N'ALTER TABLE \[app\]\.\[dbo\]\.\[新订单\] DROP CONSTRAINT ' \+ QUOTENAME\(@ndb_default\)/);
@@ -2517,4 +2517,414 @@ ORDER BY id`;
   const customRoutines = await prestoCustom.listRoutines('mysql', 'default');
   assert.equal(customQueries[0], 'SHOW FUNCTIONS');
   assert.deepEqual(customRoutines.map((r) => r.name), ['custom_udf']);
+});
+
+test('Round-7 SQLite rebuild fixes: savepoint preservation on BEGIN failure, index/trigger fingerprint validation, and parenthesized expression defaults', async () => {
+  const driver = new SqliteDriver();
+  await driver.connect({ engine: 'sqlite' });
+  try {
+    // 1. P1 #1: Rebuild failing at BEGIN must not ROLLBACK a user's active SAVEPOINT transaction.
+    await driver.query(`
+      CREATE TABLE sp_items (id INTEGER PRIMARY KEY, val INTEGER NOT NULL);
+      INSERT INTO sp_items VALUES (1, 10);
+    `);
+    const spStruct = await driver.getTableStructure('main', 'main', 'sp_items');
+    const spRebuild = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'sp_items',
+      { addCheckConstraints: [{ name: 'chk_val_pos', expression: 'val > 0' }] },
+      spStruct,
+    );
+    await driver.query('SAVEPOINT user_sp;');
+    await driver.query('INSERT INTO sp_items VALUES (2, 20);');
+    await assert.rejects(
+      () => driver.applyBatchMutations(spRebuild),
+      /cannot start a transaction within a transaction/i,
+    );
+    // The user's SAVEPOINT and inserted row must still be alive and releasable.
+    assert.deepEqual(
+      (await driver.query('SELECT id, val FROM sp_items ORDER BY id')).results[0].rows,
+      [[1, 10], [2, 20]],
+    );
+    await driver.query('RELEASE SAVEPOINT user_sp;');
+    assert.deepEqual(
+      (await driver.query('SELECT id, val FROM sp_items ORDER BY id')).results[0].rows,
+      [[1, 10], [2, 20]],
+    );
+
+    // Normal rebuild failure AFTER BEGIN still rolls back cleanly.
+    const badCheckRebuild = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'sp_items',
+      { addCheckConstraints: [{ name: 'chk_impossible', expression: 'val > 100' }] },
+      await driver.getTableStructure('main', 'main', 'sp_items'),
+    );
+    await assert.rejects(() => driver.applyBatchMutations(badCheckRebuild), /CHECK constraint failed/i);
+    assert.equal(driver.inTransaction, false);
+    assert.deepEqual(
+      (await driver.query('SELECT id, val FROM sp_items ORDER BY id')).results[0].rows,
+      [[1, 10], [2, 20]],
+    );
+
+    // 2. P1 #2: Stale-preview validation fingerprints index and trigger definitions (not just index names).
+    await driver.query(`
+      CREATE TABLE tracked (id INTEGER PRIMARY KEY, a TEXT, b TEXT);
+      CREATE TABLE audit_log (msg TEXT);
+      CREATE INDEX idx_same ON tracked(a);
+    `);
+    const loadedStruct = await driver.getTableStructure('main', 'main', 'tracked');
+    // Same-name index replacement after designer load must be rejected at preview time.
+    await driver.query('DROP INDEX idx_same; CREATE UNIQUE INDEX idx_same ON tracked(b);');
+    assert.throws(
+      () => driver.generateAlterTableDdl(
+        'main',
+        'main',
+        'tracked',
+        { addCheckConstraints: [{ name: 'chk_id', expression: 'id > 0' }] },
+        loadedStruct,
+      ),
+      /changed since this structure snapshot was loaded/i,
+    );
+
+    // Trigger added after preview must be rejected at apply time so it is not silently dropped.
+    const freshStruct = await driver.getTableStructure('main', 'main', 'tracked');
+    const previewBeforeTrig = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'tracked',
+      { addCheckConstraints: [{ name: 'chk_id', expression: 'id > 0' }] },
+      freshStruct,
+    );
+    await driver.query(`
+      CREATE TRIGGER trg_after_preview AFTER INSERT ON tracked BEGIN
+        INSERT INTO audit_log VALUES (NEW.a);
+      END;
+    `);
+    await assert.rejects(
+      () => driver.applyBatchMutations(previewBeforeTrig),
+      /changed since this rebuild preview was generated/i,
+    );
+
+    // Same-name index replacement after preview must also be rejected at apply time.
+    const previewBeforeIdxReplace = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'tracked',
+      { addCheckConstraints: [{ name: 'chk_id', expression: 'id > 0' }] },
+      await driver.getTableStructure('main', 'main', 'tracked'),
+    );
+    await driver.query('DROP INDEX idx_same; CREATE UNIQUE INDEX idx_same ON tracked(a, b);');
+    await assert.rejects(
+      () => driver.applyBatchMutations(previewBeforeIdxReplace),
+      /changed since this rebuild preview was generated/i,
+    );
+
+    // Fresh preview replays BOTH the updated index definition and the trigger.
+    const freshRebuild = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'tracked',
+      { addCheckConstraints: [{ name: 'chk_id', expression: 'id > 0' }] },
+      await driver.getTableStructure('main', 'main', 'tracked'),
+    );
+    await driver.applyBatchMutations(freshRebuild);
+    const liveIdxSql = String(
+      (await driver.query("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_same'")).results[0].rows[0]?.[0] ?? '',
+    );
+    assert.match(liveIdxSql, /CREATE UNIQUE INDEX/i);
+    assert.match(liveIdxSql, /\(a,\s*b\)/i);
+    await driver.query("INSERT INTO tracked (id, a, b) VALUES (1, 'hello', 'world');");
+    assert.deepEqual((await driver.query('SELECT msg FROM audit_log')).results[0].rows, [['hello']]);
+
+    // 3. P2 #4: Rebuild preserves required outer parentheses on SQLite expression defaults.
+    await driver.query(`
+      CREATE TABLE expr_defaults (
+        id INTEGER PRIMARY KEY,
+        lower_col TEXT DEFAULT (lower('X')),
+        sum_col INTEGER DEFAULT (1 + 2),
+        split_paren_col INTEGER DEFAULT ((1) + (2)),
+        concat_col TEXT DEFAULT ('a' || 'b'),
+        lit_col TEXT DEFAULT 'ok',
+        neg_col INTEGER DEFAULT -5,
+        ts_col TEXT DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    const exprStruct = await driver.getTableStructure('main', 'main', 'expr_defaults');
+    const exprRebuild = driver.generateAlterTableDdl(
+      'main',
+      'main',
+      'expr_defaults',
+      { addCheckConstraints: [{ name: 'chk_expr_id', expression: 'id > 0' }] },
+      exprStruct,
+    );
+    await driver.applyBatchMutations(exprRebuild);
+    await driver.query('INSERT INTO expr_defaults (id) VALUES (1);');
+    const exprRow = (
+      await driver.query('SELECT lower_col, sum_col, split_paren_col, concat_col, lit_col, neg_col FROM expr_defaults WHERE id = 1')
+    ).results[0].rows[0];
+    assert.deepEqual(exprRow, ['x', 3, 3, 'ab', 'ok', -5]);
+  } finally {
+    await driver.close();
+  }
+});
+
+test('Round-7 Schema Diff, SQL Server sp_rename, ClickHouse Nullable, HTTP views/routines, and Cassandra trigger fixes', async (t) => {
+  ensureDomShims();
+  const { buildColumnAlterSpec } = await import('../src/ui/components/StructureDesignerTab');
+
+  // 1. P1 #3: Body-only HTTP/Snowflake views stay out of executable migrations (no privilege-dropping CREATE OR REPLACE VIEW).
+  const sfDriver = new HttpSqlDriver('snowflake');
+  t.mock.method(sfDriver as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  t.mock.method(sfDriver, 'query', async () => ({
+    results: [{
+      columns: [],
+      rows: [['active_orders', 'SELECT id FROM orders WHERE active = TRUE']],
+      rowCount: 1,
+      affectedRows: 0,
+      executionMs: 0,
+      sql: '',
+    }],
+    totalExecutionMs: 0,
+  }));
+  const sfViews = await sfDriver.listViews('PROD', 'PUBLIC');
+  assert.equal(sfViews[0].readOnlyDefinition, true);
+  const sfViewDiff = sfDriver.diffSchemas(
+    {
+      dialect: 'trino',
+      database: 'PROD',
+      schema: 'PUBLIC',
+      tables: [],
+      views: [{ name: 'active_orders', database: 'PROD', schema: 'PUBLIC', definition: 'SELECT id FROM orders', readOnlyDefinition: true }],
+    },
+    {
+      dialect: 'trino',
+      database: 'PROD',
+      schema: 'PUBLIC',
+      tables: [],
+      views: [
+        ...sfViews,
+        { name: 'new_body_view', database: 'PROD', schema: 'PUBLIC', definition: 'SELECT 1' },
+      ],
+    },
+  );
+  assert.doesNotMatch(sfViewDiff.migrationSql, /CREATE OR REPLACE VIEW/i);
+  assert.equal(sfViewDiff.migrationStatements.length, 0);
+  const modViewItem = sfViewDiff.items.find((i) => i.id === 'view:modify:active_orders');
+  const addViewItem = sfViewDiff.items.find((i) => i.id === 'view:add:new_body_view');
+  assert.ok(modViewItem);
+  assert.ok(addViewItem);
+  assert.deepEqual(modViewItem.sql, []);
+  assert.deepEqual(addViewItem.sql, []);
+  assert.equal(modViewItem.requiresManualRebuild, true);
+  assert.equal(addViewItem.requiresManualRebuild, true);
+  assert.match(modViewItem.manualNote ?? '', /read-only|privileges|COPY GRANTS/i);
+
+  // 2. P2 #5: SQL Server sp_rename uses three-part schema.table.column in the intended database.
+  const mssqlRenameWithDb = buildAlterTableDdl('mssql', 'shopdb', 'sales', 'orders', {
+    renameColumns: [{ from: 'old_col', to: 'new_col' }],
+  });
+  assert.deepEqual(mssqlRenameWithDb, [
+    "EXEC [shopdb].sys.sp_rename N'[sales].[orders].[old_col]', N'new_col', N'COLUMN';",
+  ]);
+  assert.doesNotMatch(mssqlRenameWithDb[0], /\[shopdb\]\.\[sales\]\.\[orders\]\.\[old_col\]/);
+  const mssqlRenameNoDb = buildAlterTableDdl('mssql', '', 'sales', 'orders', {
+    renameColumns: [{ from: 'old_col', to: 'new_col' }],
+  });
+  assert.deepEqual(mssqlRenameNoDb, [
+    "EXEC sp_rename N'[sales].[orders].[old_col]', N'new_col', N'COLUMN';",
+  ]);
+
+  // 3. P2 #6: ClickHouse type edits preserve Nullable(...) when the Nullable checkbox remains checked.
+  const chOrigCol: ColumnStructure = {
+    name: 'metric',
+    dataType: 'Nullable(String)',
+    nullable: true,
+    defaultValue: null,
+    isPrimaryKey: false,
+    isAutoIncrement: false,
+    unique: false,
+    comment: null,
+  };
+  const chAlt = buildColumnAlterSpec('clickhouse', chOrigCol, {
+    name: 'metric',
+    dataType: 'Int32',
+    nullable: true,
+    unique: false,
+    defaultValue: null,
+    comment: '',
+  });
+  assert.ok(chAlt);
+  assert.equal(chAlt.dataType, 'Int32');
+  assert.equal(chAlt.nullable, true);
+  const chDdl = buildAlterTableDdl('clickhouse', 'analytics', 'analytics', 'events', { alterColumns: [chAlt] });
+  assert.deepEqual(chDdl, ['ALTER TABLE `analytics`.`events` MODIFY COLUMN `metric` Nullable(Int32);']);
+
+  // 4. P2 #7: Schema Diff does not abort when fallback CREATE encounters unsupported introspected column comments (BigQuery/Kylin).
+  const bqDiff = diffSchemas(
+    {
+      dialect: 'trino',
+      engine: 'bigquery',
+      database: 'proj',
+      schema: 'ds',
+      tables: [
+        {
+          database: 'proj',
+          schema: 'ds',
+          table: 'legacy_tbl',
+          columns: [{ name: 'id', dataType: 'INT64', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+      ],
+    },
+    {
+      dialect: 'trino',
+      engine: 'bigquery',
+      database: 'proj',
+      schema: 'ds',
+      tables: [
+        {
+          database: 'proj',
+          schema: 'ds',
+          table: 'documented_tbl',
+          columns: [
+            { name: 'id', dataType: 'INT64', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false, comment: 'Primary identifier' },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+        {
+          database: 'proj',
+          schema: 'ds',
+          table: 'plain_tbl',
+          columns: [
+            { name: 'id', dataType: 'INT64', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+        },
+      ],
+    },
+  );
+  assert.deepEqual(bqDiff.addedTables, ['documented_tbl', 'plain_tbl']);
+  assert.deepEqual(bqDiff.droppedTables, ['legacy_tbl']);
+  const docItem = bqDiff.items.find((i) => i.id === 'table:add:documented_tbl');
+  const plainItem = bqDiff.items.find((i) => i.id === 'table:add:plain_tbl');
+  assert.ok(docItem);
+  assert.equal(docItem.requiresManualRebuild, true);
+  assert.deepEqual(docItem.sql, []);
+  assert.match(docItem.manualNote ?? '', /Column comments are unsupported/i);
+  assert.ok(plainItem && plainItem.sql.length === 1);
+  assert.match(plainItem.sql[0], /CREATE TABLE "proj"\."ds"\."plain_tbl"/);
+
+  // 5. P2 #8: HTTP routines are keyed by signature and dropped via the engine-aware DROP builder.
+  const trinoDriver = new HttpSqlDriver('trino');
+  const trinoDiff = trinoDriver.diffSchemas(
+    {
+      dialect: 'trino',
+      database: 'hive',
+      schema: 'analytics',
+      tables: [],
+      routines: [{ name: 'f', database: 'hive', schema: 'analytics', kind: 'function', arguments: 'integer' }],
+    },
+    {
+      dialect: 'trino',
+      database: 'hive',
+      schema: 'analytics',
+      tables: [],
+      routines: [{ name: 'f', database: 'hive', schema: 'analytics', kind: 'function', arguments: 'varchar' }],
+    },
+  );
+  assert.equal(trinoDiff.items.length, 2);
+  const trinoDrop = trinoDiff.items.find((i) => i.action === 'drop');
+  const trinoAdd = trinoDiff.items.find((i) => i.action === 'add');
+  assert.ok(trinoDrop);
+  assert.ok(trinoAdd);
+  assert.deepEqual(trinoDrop.sql, ['DROP FUNCTION IF EXISTS "hive"."analytics"."f"(integer);']);
+  assert.equal(trinoAdd.name, 'f(varchar)');
+  assert.equal(trinoAdd.requiresManualRebuild, true);
+
+  const sfRoutineDiff = sfDriver.diffSchemas(
+    {
+      dialect: 'trino',
+      database: 'PROD',
+      schema: 'PUBLIC',
+      tables: [],
+      routines: [
+        { name: 'calc', database: 'PROD', schema: 'PUBLIC', kind: 'function', arguments: '(X NUMBER)', definition: 'SELECT 1' },
+        { name: 'calc', database: 'PROD', schema: 'PUBLIC', kind: 'function', arguments: '(X VARCHAR)', definition: 'SELECT 2' },
+      ],
+    },
+    {
+      dialect: 'trino',
+      database: 'PROD',
+      schema: 'PUBLIC',
+      tables: [],
+      routines: [
+        { name: 'calc', database: 'PROD', schema: 'PUBLIC', kind: 'function', arguments: '(X VARCHAR)', definition: 'SELECT 2' },
+      ],
+    },
+  );
+  assert.equal(sfRoutineDiff.items.length, 1);
+  assert.equal(sfRoutineDiff.items[0].action, 'drop');
+  assert.deepEqual(sfRoutineDiff.items[0].sql, ['DROP FUNCTION IF EXISTS "PROD"."PUBLIC"."calc"(NUMBER);']);
+
+  // 6. P2 #9: Cassandra trigger removal and replacement forward owning tableName (`ON keyspace.table`).
+  const cqlDriver = new CassandraDriver();
+  const cqlDiff = cqlDriver.diffSchemas(
+    {
+      dialect: 'cql',
+      database: 'app',
+      schema: 'app',
+      tables: [],
+      triggers: [
+        {
+          name: 'trg_drop',
+          database: 'app',
+          schema: 'app',
+          tableName: 'items',
+          definition: `CREATE TRIGGER "trg_drop" ON "app"."items" USING 'org.example.OldTrigger';`,
+        },
+        {
+          name: 'trg_replace',
+          database: 'app',
+          schema: 'app',
+          tableName: 'orders',
+          definition: `CREATE TRIGGER "trg_replace" ON "app"."orders" USING 'org.example.V1';`,
+        },
+      ],
+    },
+    {
+      dialect: 'cql',
+      database: 'app',
+      schema: 'app',
+      tables: [],
+      triggers: [
+        {
+          name: 'trg_replace',
+          database: 'app',
+          schema: 'app',
+          tableName: 'orders',
+          definition: `CREATE TRIGGER "trg_replace" ON "app"."orders" USING 'org.example.V2';`,
+        },
+      ],
+    },
+  );
+  const cqlDropItem = cqlDiff.items.find((i) => i.id === 'trigger:drop:items.trg_drop');
+  const cqlReplaceItem = cqlDiff.items.find((i) => i.id === 'trigger:modify:orders.trg_replace');
+  assert.ok(cqlDropItem);
+  assert.ok(cqlReplaceItem);
+  assert.deepEqual(cqlDropItem.sql, ['DROP TRIGGER IF EXISTS "trg_drop" ON "app"."items";']);
+  assert.deepEqual(cqlReplaceItem.sql, [
+    'DROP TRIGGER IF EXISTS "trg_replace" ON "app"."orders";',
+    `CREATE TRIGGER "trg_replace" ON "app"."orders" USING 'org.example.V2';`,
+  ]);
 });
