@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SqliteDriver, buildSqliteTableRebuildDdl, parseSqliteCheckConstraints } from '../src/drivers/sqliteDriver';
-import { ClickHouseDriver } from '../src/drivers/clickhouseDriver';
+import { ClickHouseDriver, parseClickHouseCheckConstraints } from '../src/drivers/clickhouseDriver';
 import { CassandraDriver } from '../src/drivers/cassandraDriver';
 import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
@@ -11,9 +11,12 @@ import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDiale
 import type { ColumnStructure, RelationalDriver } from '../src/drivers/types';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
 import {
+  buildEngineDropObjectSql,
   buildRoutineExecutionSql,
+  canDropRoutineObject,
   canGenerateRoutineExecutionSql,
   formatSnowflakeRoutineDropSignature,
+  formatTrinoRoutineDropSignature,
   parseRoutineParameters,
 } from '../src/sql/routineSql';
 import { executeTableImport } from '../src/ui/tableImport';
@@ -1741,4 +1744,391 @@ END;`;
     }),
   );
   assert.match(pgHtml, /BIGSERIAL/);
+});
+
+test('Round-5 SQLite rebuild preserves double-quoted dependent views via native rename and refuses unsafe view drops/chains', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. Exact repro: double-quoted column "value" in a dependent view must still return stored data after rename + ADD CHECK.
+    await driver.query(`
+      CREATE TABLE t (id INTEGER, "value" TEXT);
+      INSERT INTO t VALUES (1, 'stored');
+      CREATE VIEW v AS SELECT "value" FROM t;
+      CREATE TEMP VIEW tv AS SELECT "value" FROM t;
+    `);
+    assert.deepEqual((await driver.query('SELECT * FROM v')).results[0].rows, [['stored']]);
+    const tStruct = await driver.getTableStructure('main', 'main', 't');
+    const renameCheckStmts = driver.generateAlterTableDdl('main', 'main', 't', {
+      renameColumns: [{ from: 'value', to: 'renamed_value' }],
+      addCheckConstraints: [{ expression: "renamed_value <> ''" }],
+    }, tStruct);
+    assert.ok(renameCheckStmts.some((s) => /ALTER TABLE "main"\."t" RENAME COLUMN "value" TO "renamed_value";/i.test(s)));
+    await driver.applyBatchMutations(renameCheckStmts);
+    assert.deepEqual((await driver.query('SELECT * FROM v')).results[0].rows, [['stored']]);
+    assert.deepEqual((await driver.query('SELECT * FROM temp.tv')).results[0].rows, [['stored']]);
+    const rewrittenViewSql = String((await driver.query("SELECT sql FROM sqlite_master WHERE name = 'v'")).results[0].rows[0][0]);
+    assert.match(rewrittenViewSql, /renamed_value/);
+    // New CHECK constraint is enforced.
+    await assert.rejects(driver.query("INSERT INTO t VALUES (2, '')"), /CHECK constraint failed/i);
+
+    // Combined column rename + table rename + CHECK also preserves dependent view values.
+    await driver.query(`
+      CREATE TABLE t_both (id INTEGER, "value" TEXT);
+      INSERT INTO t_both VALUES (1, 'stored');
+      CREATE VIEW v_both AS SELECT "value" FROM t_both;
+      CREATE TEMP VIEW tv_both AS SELECT "value" FROM t_both;
+    `);
+    const tBothStruct = await driver.getTableStructure('main', 'main', 't_both');
+    const renameBothStmts = driver.generateAlterTableDdl('main', 'main', 't_both', {
+      renameTableTo: 't_both_v2',
+      renameColumns: [{ from: 'value', to: 'final_value' }],
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, tBothStruct);
+    await driver.applyBatchMutations(renameBothStmts);
+    assert.deepEqual((await driver.query('SELECT * FROM v_both')).results[0].rows, [['stored']]);
+    assert.deepEqual((await driver.query('SELECT * FROM temp.tv_both')).results[0].rows, [['stored']]);
+
+    // 2. Dropping a double-quoted column used by a view refuses instead of silently turning "value" into string literal 'value'.
+    await driver.query(`
+      CREATE TABLE t_drop_dq (id INTEGER, "value" TEXT);
+      INSERT INTO t_drop_dq VALUES (1, 'stored');
+      CREATE VIEW v_drop_dq AS SELECT "value" FROM t_drop_dq;
+    `);
+    const dropDqStruct = await driver.getTableStructure('main', 'main', 't_drop_dq');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 't_drop_dq', {
+        dropColumns: ['value'],
+        addCheckConstraints: [{ expression: 'id > 0' }],
+      }, dropDqStruct),
+      /dependent view "v_drop_dq"/i,
+    );
+    assert.deepEqual((await driver.query('SELECT * FROM v_drop_dq')).results[0].rows, [['stored']]);
+
+    // 3. Indirect chained views and CTE views that SQLite cannot rewrite automatically are rejected instead of silently changing results.
+    await driver.query(`
+      CREATE TABLE t_chain (id INTEGER, "value" TEXT);
+      INSERT INTO t_chain VALUES (1, 'stored');
+      CREATE VIEW v_base AS SELECT * FROM t_chain;
+      CREATE VIEW v_indirect AS SELECT "value" FROM v_base;
+    `);
+    const chainStruct = await driver.getTableStructure('main', 'main', 't_chain');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 't_chain', {
+        renameColumns: [{ from: 'value', to: 'new_value' }],
+        addCheckConstraints: [{ expression: 'id > 0' }],
+      }, chainStruct),
+      /dependent view "v_indirect"/i,
+    );
+    await driver.query('DROP VIEW v_indirect; DROP VIEW v_base; CREATE VIEW v_cte AS WITH c AS (SELECT * FROM t_chain) SELECT "value" FROM c;');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 't_chain', {
+        renameColumns: [{ from: 'value', to: 'new_value' }],
+        addCheckConstraints: [{ expression: 'id > 0' }],
+      }, chainStruct),
+      /dependent view "v_cte"/i,
+    );
+  } finally { await driver.close(); }
+});
+
+test('Round-5 routine SQL, splitter, DROP SQL, and ClickHouse CHECK constraints fixes', async (t) => {
+  // 1. Snowflake Execute casts arguments (including NULL) to the selected overload's types and disables unsupported types.
+  const sfFloatCall = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'snowflake',
+    db: 'PROD',
+    schema: 'PUBLIC',
+    name: 'P',
+    kind: 'procedure',
+    params: parseRoutineParameters('(X FLOAT)', 'postgres', 'snowflake'),
+    values: { X: '1' },
+  });
+  const sfNumberCall = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'snowflake',
+    db: 'PROD',
+    schema: 'PUBLIC',
+    name: 'P',
+    kind: 'procedure',
+    params: parseRoutineParameters('(X NUMBER)', 'postgres', 'snowflake'),
+    values: { X: '1' },
+  });
+  assert.equal(sfFloatCall, 'CALL "PROD"."PUBLIC"."P"(CAST(1 AS FLOAT));');
+  assert.equal(sfNumberCall, 'CALL "PROD"."PUBLIC"."P"(CAST(1 AS NUMBER));');
+  assert.notEqual(sfFloatCall, sfNumberCall);
+
+  const sfNullFloat = buildRoutineExecutionSql({
+    dialect: 'postgres',
+    engine: 'snowflake',
+    db: 'PROD',
+    schema: 'PUBLIC',
+    name: 'P',
+    kind: 'procedure',
+    params: parseRoutineParameters('(X FLOAT, Y NUMBER(10, 2))', 'postgres', 'snowflake'),
+    values: { X: '', Y: 'NULL' },
+  });
+  assert.equal(sfNullFloat, 'CALL "PROD"."PUBLIC"."P"(CAST(NULL AS FLOAT), CAST(NULL AS NUMBER(10, 2)));');
+
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'snowflake', kind: 'procedure', argumentsText: '(X FLOAT)' }), true);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'snowflake', kind: 'procedure', argumentsText: '()' }), true);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'snowflake', kind: 'procedure', argumentsText: '("MY ARG" VARCHAR, X DOUBLE PRECISION)' }), true);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'snowflake', kind: 'procedure', argumentsText: '(V VARIANT)' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'snowflake', kind: 'procedure', argumentsText: '(A ARRAY)' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'snowflake', kind: 'procedure', argumentsText: '(T TABLE(A NUMBER))' }), false);
+
+  // 2. BigQuery splitter treats BEGIN as a procedural opener only in block context, not as an alias/identifier.
+  const bqSplit = new HttpSqlDriver('bigquery');
+  t.mock.method(bqSplit as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: { accountId: 'proj' } }));
+  const bqSent: string[] = [];
+  t.mock.method(bqSplit as unknown as { executeSingle(s: string): Promise<object> }, 'executeSingle', async (stmt: string) => {
+    bqSent.push(stmt);
+    return { sql: stmt, columns: [], rows: [], executionMs: 0, truncated: false };
+  });
+  await bqSplit.query('SELECT 1 AS begin; SELECT 2;');
+  assert.deepEqual(bqSent, ['SELECT 1 AS begin', 'SELECT 2']);
+
+  for (const twoStmtSql of [
+    'SELECT begin FROM ds.t; SELECT 2;',
+    'WITH begin AS (SELECT 1) SELECT * FROM begin; SELECT 2;',
+    'CREATE TABLE ds.t (begin INT64); SELECT 2;',
+  ]) {
+    bqSent.length = 0;
+    await bqSplit.query(twoStmtSql);
+    assert.equal(bqSent.length, 2, `expected two statements for: ${twoStmtSql}`);
+  }
+
+  // Real BigQuery procedural blocks (including params/aliases named begin/end and labels) still stay intact.
+  bqSent.length = 0;
+  await bqSplit.query(`CREATE OR REPLACE PROCEDURE \`proj\`.\`ds\`.\`p\`(begin INT64)
+BEGIN
+  SELECT begin AS end;
+  IF begin > 0 THEN
+    BEGIN
+      SELECT 1 AS begin;
+    END;
+  END IF;
+END;
+SELECT 2;`);
+  assert.equal(bqSent.length, 2);
+  assert.match(bqSent[0], /^CREATE OR REPLACE PROCEDURE/);
+  assert.equal(bqSent[1], 'SELECT 2');
+
+  bqSent.length = 0;
+  await bqSplit.query('lbl: BEGIN DECLARE x INT64 DEFAULT 1; SELECT x AS begin; END; SELECT 2;');
+  assert.equal(bqSent.length, 2);
+  assert.equal(bqSent[1], 'SELECT 2');
+
+  // 3. Trino & PrestoSQL DROP FUNCTION include parenthesized signatures (including 0-arg ()) in preview & execution.
+  assert.equal(formatTrinoRoutineDropSignature(''), '()');
+  assert.equal(formatTrinoRoutineDropSignature('bigint, decimal(10, 2)'), '(bigint, decimal(10, 2))');
+  assert.equal(formatTrinoRoutineDropSignature('array(varchar), timestamp(3) with time zone'), '(array(varchar), timestamp(3) with time zone)');
+  assert.equal(formatTrinoRoutineDropSignature(undefined), null);
+  assert.equal(formatTrinoRoutineDropSignature('bigint; DROP TABLE x'), null);
+  assert.equal(canDropRoutineObject('trino', { kind: 'function', arguments: '' }), true);
+  assert.equal(canDropRoutineObject('trino', { kind: 'function', arguments: undefined }), false);
+  assert.equal(canDropRoutineObject('prestosql', { kind: 'function', arguments: 'bigint; DROP TABLE x' }), false);
+
+  for (const engine of ['trino', 'prestosql'] as const) {
+    const drv = new HttpSqlDriver(engine);
+    t.mock.method(drv as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+    const dropSqls: string[] = [];
+    t.mock.method(drv, 'query', async (sql: string) => {
+      dropSqls.push(sql);
+      return { results: [], totalExecutionMs: 0 };
+    });
+    const zeroPreview = buildEngineDropObjectSql({
+      dialect: 'trino',
+      engine,
+      db: 'hive',
+      schema: 'default',
+      name: 'zero_arg',
+      kind: 'function',
+      routineSignature: '',
+    });
+    const argsPreview = buildEngineDropObjectSql({
+      dialect: 'trino',
+      engine,
+      db: 'hive',
+      schema: 'default',
+      name: 'calc',
+      kind: 'function',
+      routineSignature: 'bigint, decimal(10, 2)',
+    });
+    await drv.dropObject('hive', 'default', 'zero_arg', 'function', false, undefined, '');
+    await drv.dropObject('hive', 'default', 'calc', 'function', false, undefined, 'bigint, decimal(10, 2)');
+    assert.equal(zeroPreview, 'DROP FUNCTION IF EXISTS "hive"."default"."zero_arg"();');
+    assert.equal(argsPreview, 'DROP FUNCTION IF EXISTS "hive"."default"."calc"(bigint, decimal(10, 2));');
+    assert.deepEqual(dropSqls, [zeroPreview, argsPreview]);
+    await assert.rejects(() => drv.dropObject('hive', 'default', 'bad', 'function'), /argument-type signature/i);
+    await assert.rejects(() => drv.dropObject('hive', 'default', 'bad', 'function', false, undefined, 'bigint; DROP TABLE x'), /argument-type signature/i);
+  }
+
+  // 4. BigQuery & Databricks DROP use native backticks, and BigQuery TVFs use DROP TABLE FUNCTION.
+  const bqDrop = new HttpSqlDriver('bigquery');
+  t.mock.method(bqDrop as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: { accountId: 'proj' } }));
+  const bqDropSqls: string[] = [];
+  t.mock.method(bqDrop, 'query', async (sql: string) => {
+    bqDropSqls.push(sql);
+    return { results: [], totalExecutionMs: 0 };
+  });
+  const bqFnPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'bigquery', db: 'my-proj', schema: 'ds', name: 'my_fn', kind: 'function' });
+  const bqTvfPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'bigquery', db: 'my-proj', schema: 'ds', name: 'my_tvf', kind: 'table_function' });
+  const bqProcPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'bigquery', db: 'my-proj', schema: 'ds', name: 'my_proc', kind: 'procedure' });
+  const bqMvPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'bigquery', db: 'my-proj', schema: 'ds', name: 'my_mv', kind: 'materialized_view' });
+  await bqDrop.dropObject('my-proj', 'ds', 'my_fn', 'function');
+  await bqDrop.dropObject('my-proj', 'ds', 'my_tvf', 'table_function');
+  await bqDrop.dropObject('my-proj', 'ds', 'my_proc', 'procedure');
+  await bqDrop.dropObject('my-proj', 'ds', 'my_mv', 'materialized_view');
+  assert.deepEqual(bqDropSqls, [
+    'DROP FUNCTION IF EXISTS `my-proj`.`ds`.`my_fn`;',
+    'DROP TABLE FUNCTION IF EXISTS `my-proj`.`ds`.`my_tvf`;',
+    'DROP PROCEDURE IF EXISTS `my-proj`.`ds`.`my_proc`;',
+    'DROP MATERIALIZED VIEW IF EXISTS `my-proj`.`ds`.`my_mv`;',
+  ]);
+  assert.deepEqual(bqDropSqls, [bqFnPreview, bqTvfPreview, bqProcPreview, bqMvPreview]);
+
+  const dbxDrop = new HttpSqlDriver('databricks');
+  t.mock.method(dbxDrop as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const dbxDropSqls: string[] = [];
+  t.mock.method(dbxDrop, 'query', async (sql: string) => {
+    dbxDropSqls.push(sql);
+    return { results: [], totalExecutionMs: 0 };
+  });
+  const dbxFnPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'databricks', db: 'main', schema: 'analytics', name: 'fmt', kind: 'function' });
+  const dbxProcPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'databricks', db: 'main', schema: 'analytics', name: 'refresh', kind: 'procedure' });
+  const dbxTblPreview = buildEngineDropObjectSql({ dialect: 'trino', engine: 'databricks', db: 'main', schema: 'analytics', name: 'events', kind: 'table' });
+  await dbxDrop.dropObject('main', 'analytics', 'fmt', 'function');
+  await dbxDrop.dropObject('main', 'analytics', 'refresh', 'procedure');
+  await dbxDrop.dropObject('main', 'analytics', 'events', 'table');
+  assert.deepEqual(dbxDropSqls, [
+    'DROP FUNCTION IF EXISTS `main`.`analytics`.`fmt`;',
+    'DROP PROCEDURE IF EXISTS `main`.`analytics`.`refresh`;',
+    'DROP TABLE IF EXISTS `main`.`analytics`.`events`;',
+  ]);
+  assert.deepEqual(dbxDropSqls, [dbxFnPreview, dbxProcPreview, dbxTblPreview]);
+
+  // 5. BigQuery Execute disables unsupported complex argument types (ARRAY/STRUCT/JSON/BYTES/DATE) in both helper and ObjectDefTab.
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN arr ARRAY<INT64>' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN s STRUCT<a INT64, b STRING>' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN payload JSON' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN raw BYTES' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN d DATE' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: 'IN x INT64, IN n NUMERIC(10, 2), IN tag STRING, IN ok BOOL' }), true);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'bigquery', kind: 'function', argumentsText: '' }), true);
+
+  ensureDomShims();
+  const { ObjectDefTab } = await import('../src/ui/components/ObjectDefTab');
+  const bqArrayHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: {
+        id: 'def-bq-arr',
+        connectionId: 'c-bq',
+        kind: 'objectDef',
+        objectKind: 'function',
+        title: 'sum_arr',
+        database: 'proj',
+        schema: 'ds',
+        name: 'sum_arr',
+        arguments: 'IN arr ARRAY<INT64>',
+        returnType: 'INT64',
+        definition: 'CREATE FUNCTION `proj`.`ds`.`sum_arr`(arr ARRAY<INT64>) RETURNS INT64 AS (0)',
+      },
+      session: {
+        connectionId: 'c-bq',
+        connection: { id: 'c-bq', name: 'BQ', engine: 'bigquery', readOnly: false } as ActiveSession['connection'],
+        family: 'http_sql',
+      } as ActiveSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(bqArrayHtml, />Execute</);
+
+  const sfVariantHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: {
+        id: 'def-sf-var',
+        connectionId: 'c-sf',
+        kind: 'objectDef',
+        objectKind: 'procedure',
+        title: 'ingest',
+        database: 'PROD',
+        schema: 'PUBLIC',
+        name: 'ingest',
+        arguments: '(PAYLOAD VARIANT)',
+        definition: 'CREATE OR REPLACE PROCEDURE ingest(PAYLOAD VARIANT) RETURNS VARCHAR AS $$ BEGIN RETURN NULL; END; $$',
+      },
+      session: {
+        connectionId: 'c-sf',
+        connection: { id: 'c-sf', name: 'Snowflake', engine: 'snowflake', readOnly: false } as ActiveSession['connection'],
+        family: 'http_sql',
+      } as ActiveSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(sfVariantHtml, />Execute</);
+
+  // 6. ClickHouse getTableStructure parses CHECK constraints from SHOW CREATE TABLE and allows dropping them.
+  const chDdl = `CREATE TABLE analytics.orders
+(
+    \`id\` UInt64,
+    \`amount\` Decimal(10, 2),
+    \`status\` String,
+    \`notes\` String COMMENT 'CONSTRAINT fake CHECK (1 = 1)',
+    CONSTRAINT chk_positive CHECK amount > 0,
+    CONSTRAINT \`chk_status\` CHECK (status IN ('open', 'closed')),
+    CONSTRAINT chk_assume ASSUME id > 0
+)
+ENGINE = MergeTree
+ORDER BY id`;
+  assert.deepEqual(parseClickHouseCheckConstraints(chDdl), [
+    { name: 'chk_positive', expression: 'amount > 0' },
+    { name: 'chk_status', expression: "(status IN ('open', 'closed'))" },
+  ]);
+
+  const chDriver = new ClickHouseDriver();
+  t.mock.method(chDriver, 'query', async (sql: string) => {
+    if (sql.includes('system.columns')) {
+      return {
+        results: [{
+          columns: [],
+          rows: [
+            ['id', 'UInt64', '', 1, ''],
+            ['amount', 'Decimal(10, 2)', '', 0, ''],
+            ['status', 'String', '', 0, ''],
+            ['notes', 'String', '', 0, 'CONSTRAINT fake CHECK (1 = 1)'],
+          ],
+          rowCount: 4,
+          affectedRows: 0,
+          executionMs: 0,
+          sql,
+        }],
+        totalExecutionMs: 0,
+      };
+    }
+    return {
+      results: [{
+        columns: [],
+        rows: [[chDdl]],
+        rowCount: 1,
+        affectedRows: 0,
+        executionMs: 0,
+        sql,
+      }],
+      totalExecutionMs: 0,
+    };
+  });
+  const chStruct = await chDriver.getTableStructure('analytics', 'analytics', 'orders');
+  assert.deepEqual(chStruct.checkConstraints, [
+    { name: 'chk_positive', expression: 'amount > 0' },
+    { name: 'chk_status', expression: "(status IN ('open', 'closed'))" },
+  ]);
+  const chDropCheckDdl = chDriver.generateAlterTableDdl('analytics', 'analytics', 'orders', {
+    dropCheckConstraints: ['chk_status'],
+  });
+  assert.deepEqual(chDropCheckDdl, [
+    'ALTER TABLE `analytics`.`orders` DROP CONSTRAINT IF EXISTS `chk_status`;',
+  ]);
 });
