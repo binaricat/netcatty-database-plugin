@@ -9,6 +9,7 @@
 
 import React, { useMemo } from 'react';
 import { PluginCodeEditor, type PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/host-react';
+import { joinSqlScriptStatements } from '../../drivers/sqlDialect';
 import { Icon } from '../../Icon';
 import { engineToMonacoLanguage, isRelationalDriver, schemaCacheKey } from '../sessionManager';
 import type { ActiveSession, SchemaDiffTabState } from '../types';
@@ -84,7 +85,8 @@ export function SchemaDiffTab({
     const manualNotes = (tab.diffResult.items ?? [])
       .filter((item) => selectedSet.has(item.id) && item.requiresManualRebuild)
       .map((item) => `-- Manual rebuild required for ${item.table}: ${item.summary}${item.manualNote ? ` — ${item.manualNote}` : ''}`);
-    const blocks = [...selectedDiffStatements, ...manualNotes];
+    const sqlScript = joinSqlScriptStatements(selectedDiffStatements, tab.diffResult.dialect, '\n\n');
+    const blocks = [...(sqlScript ? [sqlScript] : []), ...manualNotes];
     if (blocks.length === 0) return '-- No migration statements selected';
     return blocks.join('\n\n');
   }, [tab.diffResult, tab.selectedItemIds, selectedDiffStatements]);

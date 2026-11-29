@@ -42,7 +42,7 @@ import {
   type TableStructure,
   type TableStructureDiff,
 } from '../drivers/types';
-import { quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
+import { joinSqlScriptStatements, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
 import { buildEngineDropObjectSql } from '../sql/routineSql';
 import { diffSourceToTarget, loadSchemaSnapshotForDiff } from '../sql/schemaDiff';
 import { classifySqlRisk } from '../sql/riskClassifier';
@@ -3895,13 +3895,14 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                                 diff,
                               );
                         if (!stmts.length) throw new Error('No supported DDL changes were generated.');
+                        const previewDialect = engineToSqlDialect(activeSession.connection.engine);
                         setDrawer({
                           kind: 'sqlPreview',
                           target: {
                             title: `ALTER TABLE ${activeTab.table}`,
                             subtitle: `${stmts.length} DDL statement(s)`,
-                            sql: stmts.join('\n\n') || '-- No DDL changes',
-                            dialect: engineToSqlDialect(activeSession.connection.engine),
+                            sql: joinSqlScriptStatements(stmts, previewDialect, '\n\n') || '-- No DDL changes',
+                            dialect: previewDialect,
                             confirmLabel: t('Apply Changes'),
                             onConfirm: async () => {
                               if (activeSession.connection.readOnly) throw new Error(t('Read-only connection: write operation blocked'));
@@ -4292,13 +4293,14 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                         notify('warning', t('Read-only connection: write operation blocked'));
                         return;
                       }
+                      const targetDialect = engineToSqlDialect(targetSess.connection.engine);
                       setDrawer({
                         kind: 'sqlPreview',
                         target: {
                           title: `Apply Migration → ${targetSess.connection.name}`,
                           subtitle: `${statements.length} statement(s)`,
-                          sql: statements.join('\n\n'),
-                          dialect: engineToSqlDialect(targetSess.connection.engine),
+                          sql: joinSqlScriptStatements(statements, targetDialect, '\n\n'),
+                          dialect: targetDialect,
                           confirmLabel: t('Apply Selected'),
                           danger: true,
                           onConfirm: async () => {

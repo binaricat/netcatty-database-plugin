@@ -372,6 +372,25 @@ export function formatClickHouseColumnType(
   return nullableInner !== null ? nullableInner : trimmed;
 }
 
+/**
+ * Join multiple executable DDL/migration statements into a single script.
+ * For SQL Server (`mssql`), inserts `GO` batch separators so repeated `DECLARE`
+ * blocks and batch-scoped DDL statements execute cleanly in SSMS, `sqlcmd`, and `MssqlDriver`.
+ */
+export function joinSqlScriptStatements(
+  statements: readonly string[],
+  dialect: SqlDialect,
+  separator = '\n',
+): string {
+  const nonEmpty = statements.map((s) => s.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return '';
+  if (dialect === 'mssql' && nonEmpty.length > 1) {
+    const batchSep = separator.includes('\n\n') ? '\nGO\n\n' : '\nGO\n';
+    return nonEmpty.join(batchSep);
+  }
+  return nonEmpty.join(separator);
+}
+
 export function buildAlterTableDdl(
   dialect: SqlDialect,
   db: string,
@@ -432,6 +451,7 @@ export function buildAlterTableDdl(
     );
   }
 
+  let mssqlDefaultBlockIdx = 0;
   for (const alt of diff.alterColumns ?? []) {
     const qCol = quoteIdent(alt.name, dialect);
     if (alt.unique === false && dialect !== 'sqlite') {
@@ -499,12 +519,16 @@ export function buildAlterTableDdl(
         const colName = quoteMssqlUnicodeString(alt.name);
         const dropPrefix = quoteMssqlUnicodeString(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT `);
         const sysPrefix = db ? `${quoteIdent(db, dialect)}.` : '';
+        mssqlDefaultBlockIdx += 1;
+        const varSuffix = mssqlDefaultBlockIdx === 1 ? '' : `_${mssqlDefaultBlockIdx}`;
+        const defaultVar = `@ndb_default${varSuffix}`;
+        const dropSqlVar = `@ndb_drop_sql${varSuffix}`;
         // Keep DECLARE/SELECT/SET/IF in one T-SQL batch (no internal semicolons) so statement splitters keep variables in scope.
-        stmts.push(`DECLARE @ndb_default sysname, @ndb_drop_sql nvarchar(max)
-SELECT @ndb_default = dc.name FROM ${sysPrefix}sys.default_constraints dc JOIN ${sysPrefix}sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
+        stmts.push(`DECLARE ${defaultVar} sysname, ${dropSqlVar} nvarchar(max)
+SELECT ${defaultVar} = dc.name FROM ${sysPrefix}sys.default_constraints dc JOIN ${sysPrefix}sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
 WHERE dc.parent_object_id = OBJECT_ID(${objectName}) AND c.name = ${colName}
-SET @ndb_drop_sql = ${dropPrefix} + QUOTENAME(@ndb_default)
-IF @ndb_default IS NOT NULL EXEC(@ndb_drop_sql);`);
+SET ${dropSqlVar} = ${dropPrefix} + QUOTENAME(${defaultVar})
+IF ${defaultVar} IS NOT NULL EXEC(${dropSqlVar});`);
         if (alt.defaultValue !== null && alt.defaultValue !== '') stmts.push(`ALTER TABLE ${qCurrent()} ADD DEFAULT ${alt.defaultValue} FOR ${qCol};`);
       }
       if (alt.unique) stmts.push(`ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${quoteIdent(`uq_${currentTable}_${alt.name}`, dialect)} UNIQUE (${qCol});`);

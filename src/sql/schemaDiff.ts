@@ -27,6 +27,7 @@ import {
   buildAlterTableDdl,
   buildCreateTableDdl,
   buildDropObjectSql,
+  joinSqlScriptStatements,
   qualifiedTableName,
   quoteIdent,
   quoteSqlLiteral,
@@ -1045,7 +1046,7 @@ export function diffSchemas(
     modifiedTables,
     items,
     migrationStatements,
-    migrationSql: migrationStatements.join('\n'),
+    migrationSql: joinSqlScriptStatements(migrationStatements, dialect, '\n'),
     ...(skippedMetadata.length > 0 ? { skippedMetadata } : {}),
   };
 }
