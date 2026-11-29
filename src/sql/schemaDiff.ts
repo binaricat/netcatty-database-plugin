@@ -3,22 +3,25 @@
  * across PostgreSQL, MySQL, SQLite, and ClickHouse.
  */
 
-import type {
-  CellValue,
-  CheckConstraintStructure,
-  CreateTableSpec,
-  DatabaseEngineId,
-  DropObjectKind,
-  ForeignKeyStructure,
-  RoutineSummary,
-  SchemaDiffItem,
-  SchemaDiffResult,
-  SchemaSnapshot,
-  SchemaTableDiff,
-  SqlDialect,
-  TableStructure,
-  TableStructureDiff,
-  ViewSummary,
+import {
+  resolveEngineFamily,
+  type CellValue,
+  type CheckConstraintStructure,
+  type CreateTableSpec,
+  type DatabaseEngineId,
+  type DropObjectKind,
+  type ForeignKeyStructure,
+  type RelationalDriver,
+  type RoutineSummary,
+  type SchemaDiffItem,
+  type SchemaDiffResult,
+  type SchemaMetadataKind,
+  type SchemaSnapshot,
+  type SchemaTableDiff,
+  type SqlDialect,
+  type TableStructure,
+  type TableStructureDiff,
+  type ViewSummary,
 } from '../drivers/types';
 import {
   buildAlterTableDdl,
@@ -97,6 +100,53 @@ function normalizeCheckExpression(expression: string): string {
 }
 
 /**
+ * Load a SchemaSnapshot for Schema Diff without turning failed optional metadata
+ * lookups (views/routines/triggers/sequences) into silent empty lists that would
+ * cause destructive drops on the target.
+ */
+export async function loadSchemaSnapshotForDiff(
+  driver: Pick<
+    RelationalDriver,
+    'engine' | 'listTables' | 'getTableStructure' | 'listViews' | 'listRoutines' | 'listTriggers' | 'listSequences'
+  >,
+  dialect: SqlDialect,
+  db: string,
+  schema: string,
+): Promise<SchemaSnapshot> {
+  const unavailableMetadata: SchemaMetadataKind[] = [];
+  const loadOptional = async <T>(kind: SchemaMetadataKind, loader: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      return await loader();
+    } catch {
+      unavailableMetadata.push(kind);
+      return [];
+    }
+  };
+  const [tbls, views, routines, triggers, sequences] = await Promise.all([
+    driver.listTables(db, schema),
+    loadOptional('views', () => driver.listViews(db, schema)),
+    loadOptional('routines', () => driver.listRoutines(db, schema)),
+    loadOptional('triggers', () => driver.listTriggers(db, schema)),
+    driver.listSequences
+      ? loadOptional('sequences', () => driver.listSequences!(db, schema))
+      : Promise.resolve([]),
+  ]);
+  const structs = await Promise.all(tbls.map((tb) => driver.getTableStructure(db, schema, tb.name)));
+  return {
+    dialect,
+    engine: driver.engine,
+    database: db,
+    schema,
+    tables: structs,
+    views,
+    routines,
+    triggers,
+    sequences,
+    ...(unavailableMetadata.length > 0 ? { unavailableMetadata } : {}),
+  };
+}
+
+/**
  * Generate a migration plan to update `targetSchema` (current state) to match
  * `sourceSchema` (desired state).
  */
@@ -136,7 +186,30 @@ function normalizeRoutineSignature(routine: RoutineSummary, engine?: DatabaseEng
   return trimmed.startsWith('(') && trimmed.endsWith(')') ? trimmed : `(${trimmed})`;
 }
 
-function routineIdentityKey(routine: RoutineSummary, engine?: DatabaseEngineId): string {
+function supportsRoutineOverloading(dialect: SqlDialect, engine?: DatabaseEngineId): boolean {
+  if (engine) {
+    if (
+      engine === 'snowflake' ||
+      engine === 'trino' ||
+      engine === 'prestosql' ||
+      engine === 'cassandra' ||
+      engine === 'scylladb'
+    ) {
+      return true;
+    }
+    return resolveEngineFamily(engine) === 'postgres';
+  }
+  return dialect === 'postgres' || dialect === 'trino' || dialect === 'cql';
+}
+
+function routineIdentityKey(
+  routine: RoutineSummary,
+  dialect: SqlDialect,
+  engine?: DatabaseEngineId,
+): string {
+  if (!supportsRoutineOverloading(dialect, engine)) {
+    return `${routine.kind}:${routine.name}`;
+  }
   const sig = normalizeRoutineSignature(routine, engine);
   return sig ? `${routine.kind}:${routine.name}${sig}` : `${routine.kind}:${routine.name}`;
 }
@@ -589,6 +662,14 @@ export function diffSchemas(
 
   // Diff Views & Materialized Views
   const normDef = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const unavailableSet = new Set<SchemaMetadataKind>([
+    ...(leftSchema.unavailableMetadata ?? []),
+    ...(rightSchema.unavailableMetadata ?? []),
+  ]);
+  const skippedMetadata: SchemaMetadataKind[] = [];
+  if (unavailableSet.has('views')) {
+    skippedMetadata.push('views');
+  } else {
   const leftViews = new Map((leftSchema.views ?? []).map((v) => [v.name, v]));
   const rightViews = new Map((rightSchema.views ?? []).map((v) => [v.name, v]));
   for (const [vName, rv] of rightViews) {
@@ -658,17 +739,21 @@ export function diffSchemas(
       items.push({ id: `${kind}:drop:${vName}`, kind, action: 'drop', table: vName, name: vName, summary: `Drop ${lv.isMaterialized ? 'materialized view' : 'view'} ${vName}`, sql: [stmt] });
     }
   }
+  }
 
   // Diff Routines (Functions & Procedures)
   const leftEngine = resolveSnapshotEngine(leftSchema);
   const rightEngine = resolveSnapshotEngine(rightSchema);
   const targetEngine = leftEngine ?? rightEngine;
   const routineKeyEngine = targetEngine;
+  if (unavailableSet.has('routines')) {
+    skippedMetadata.push('routines');
+  } else {
   const leftRoutines = new Map(
-    (leftSchema.routines ?? []).map((r) => [routineIdentityKey(r, routineKeyEngine), r]),
+    (leftSchema.routines ?? []).map((r) => [routineIdentityKey(r, dialect, routineKeyEngine), r]),
   );
   const rightRoutines = new Map(
-    (rightSchema.routines ?? []).map((r) => [routineIdentityKey(r, routineKeyEngine), r]),
+    (rightSchema.routines ?? []).map((r) => [routineIdentityKey(r, dialect, routineKeyEngine), r]),
   );
   for (const [key, rr] of rightRoutines) {
     const lr = leftRoutines.get(key);
@@ -684,6 +769,15 @@ export function diffSchemas(
       : !hasCompleteDdl
         ? `Body-only or incomplete routine definition for ${rr.kind} ${display}; migrate manually with a complete CREATE ${rr.kind.toUpperCase()} statement.`
         : `Routine DDL for ${rr.kind} ${display} comes from a different database/schema namespace; review and qualify for the target schema manually.`;
+    const routineModified =
+      lr !== undefined &&
+      (normDef(lr.definition) !== normDef(rr.definition) ||
+        (lr.arguments !== undefined &&
+          rr.arguments !== undefined &&
+          normalizeRoutineSignature(lr, routineKeyEngine) !== normalizeRoutineSignature(rr, routineKeyEngine)) ||
+        (lr.returnType !== undefined &&
+          rr.returnType !== undefined &&
+          lr.returnType.trim().toLowerCase() !== rr.returnType.trim().toLowerCase()));
     if (!lr) {
       if (canEmitRoutineDdl) {
         migrationStatements.push(stmt);
@@ -701,7 +795,7 @@ export function diffSchemas(
           manualNote,
         });
       }
-    } else if (normDef(lr.definition) !== normDef(rr.definition)) {
+    } else if (routineModified) {
       if (canEmitRoutineDdl) {
         migrationStatements.push(stmt);
         items.push({ id: `routine:modify:${key}`, kind: 'routine', action: 'modify', table: rr.name, name: display, summary: `Update ${rr.kind} ${display}`, sql: [stmt] });
@@ -756,8 +850,12 @@ export function diffSchemas(
       }
     }
   }
+  }
 
   // Diff Triggers
+  if (unavailableSet.has('triggers')) {
+    skippedMetadata.push('triggers');
+  } else {
   const leftTriggers = new Map((leftSchema.triggers ?? []).map((t) => [`${t.tableName}.${t.name}`, t]));
   const rightTriggers = new Map((rightSchema.triggers ?? []).map((t) => [`${t.tableName}.${t.name}`, t]));
   for (const [key, rt] of rightTriggers) {
@@ -832,8 +930,12 @@ export function diffSchemas(
       items.push({ id: `trigger:drop:${key}`, kind: 'trigger', action: 'drop', table: lt.tableName, name: lt.name, summary: `Drop trigger ${lt.name}`, sql: [stmt] });
     }
   }
+  }
 
   // Diff Sequences
+  if (unavailableSet.has('sequences')) {
+    skippedMetadata.push('sequences');
+  } else {
   const leftSeqs = new Map((leftSchema.sequences ?? []).map((s) => [s.name, s]));
   const rightSeqs = new Map((rightSchema.sequences ?? []).map((s) => [s.name, s]));
   for (const [sName, rs] of rightSeqs) {
@@ -858,6 +960,7 @@ export function diffSchemas(
       items.push({ id: `sequence:drop:${sName}`, kind: 'sequence', action: 'drop', table: sName, name: sName, summary: `Drop sequence ${sName}`, sql: [stmt] });
     }
   }
+  }
 
   return {
     dialect,
@@ -867,6 +970,7 @@ export function diffSchemas(
     items,
     migrationStatements,
     migrationSql: migrationStatements.join('\n'),
+    ...(skippedMetadata.length > 0 ? { skippedMetadata } : {}),
   };
 }
 

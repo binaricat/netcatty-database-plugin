@@ -37,7 +37,6 @@ import {
   type QueryResultSet,
   type RedisDriver,
   type RelationalDriver,
-  type SchemaSnapshot,
   type SearchDriver,
   type SqlDialect,
   type TableStructure,
@@ -45,7 +44,7 @@ import {
 } from '../drivers/types';
 import { quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
 import { buildEngineDropObjectSql } from '../sql/routineSql';
-import { diffSourceToTarget } from '../sql/schemaDiff';
+import { diffSourceToTarget, loadSchemaSnapshotForDiff } from '../sql/schemaDiff';
 import { classifySqlRisk } from '../sql/riskClassifier';
 import { formatSql } from '../sql/formatter';
 import { extractSqlParameters } from '../sql/parameters';
@@ -4249,37 +4248,31 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                       if (!isRelationalDriver(leftSess.driver) || !isRelationalDriver(rightSess.driver)) return;
                       updateTab<SchemaDiffTabState>(activeTab.id, { loading: true, error: undefined });
                       try {
-                        const loadSnap = async (sess: ActiveSession, db: string, sch: string): Promise<SchemaSnapshot> => {
-                          const drv = sess.driver as RelationalDriver;
-                          const [tbls, views, routines, triggers, sequences] = await Promise.all([
-                            drv.listTables(db, sch),
-                            drv.listViews(db, sch).catch(() => []),
-                            drv.listRoutines(db, sch).catch(() => []),
-                            drv.listTriggers(db, sch).catch(() => []),
-                            drv.listSequences ? drv.listSequences(db, sch).catch(() => []) : Promise.resolve([]),
-                          ]);
-                          const structs = await Promise.all(tbls.map((tb) => drv.getTableStructure(db, sch, tb.name)));
-                          return {
-                            dialect: engineToSqlDialect(sess.connection.engine),
-                            engine: drv.engine,
-                            database: db,
-                            schema: sch,
-                            tables: structs,
-                            views,
-                            routines,
-                            triggers,
-                            sequences,
-                          };
-                        };
                         const [leftSnap, rightSnap] = await Promise.all([
-                          loadSnap(leftSess, activeTab.leftDatabase || leftSess.activeDatabase, activeTab.leftSchema),
-                          loadSnap(rightSess, activeTab.rightDatabase || rightSess.activeDatabase, activeTab.rightSchema),
+                          loadSchemaSnapshotForDiff(
+                            leftSess.driver as RelationalDriver,
+                            engineToSqlDialect(leftSess.connection.engine),
+                            activeTab.leftDatabase || leftSess.activeDatabase,
+                            activeTab.leftSchema,
+                          ),
+                          loadSchemaSnapshotForDiff(
+                            rightSess.driver as RelationalDriver,
+                            engineToSqlDialect(rightSess.connection.engine),
+                            activeTab.rightDatabase || rightSess.activeDatabase,
+                            activeTab.rightSchema,
+                          ),
                         ]);
                         const diffResult = diffSourceToTarget(
                           rightSess.driver as RelationalDriver,
                           leftSnap,
                           rightSnap,
                         );
+                        if (diffResult.skippedMetadata && diffResult.skippedMetadata.length > 0) {
+                          notify(
+                            'warning',
+                            `Skipped comparing ${diffResult.skippedMetadata.join(', ')} because metadata could not be loaded.`,
+                          );
+                        }
                         updateTab<SchemaDiffTabState>(activeTab.id, {
                           loading: false,
                           diffResult,

@@ -911,6 +911,8 @@ export type DropObjectKind =
   | 'database'
   | 'schema';
 
+export type SchemaMetadataKind = 'views' | 'routines' | 'triggers' | 'sequences';
+
 export interface SchemaSnapshot {
   dialect: SqlDialect;
   engine?: DatabaseEngineId;
@@ -921,6 +923,8 @@ export interface SchemaSnapshot {
   routines?: RoutineSummary[];
   triggers?: TriggerSummary[];
   sequences?: SequenceSummary[];
+  /** Metadata categories whose introspection query failed and therefore cannot be safely diffed or dropped. */
+  unavailableMetadata?: SchemaMetadataKind[];
 }
 
 export interface SchemaTableDiff {
@@ -961,6 +965,8 @@ export interface SchemaDiffResult {
   items: SchemaDiffItem[];
   migrationStatements: string[];
   migrationSql: string;
+  /** Metadata categories omitted from comparison because source or target lookup failed. */
+  skippedMetadata?: SchemaMetadataKind[];
 }
 
 export interface RelationalDriver {
