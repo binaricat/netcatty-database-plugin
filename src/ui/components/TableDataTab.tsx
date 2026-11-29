@@ -95,14 +95,15 @@ export function TableDataTab({
   const exportAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
   const colsAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
   const distinctAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
+  const hasPending = hasPendingGridEdits(tab);
 
   useEffect(() => {
-    if (autoRefreshSec <= 0) return;
+    if (autoRefreshSec <= 0 || hasPending) return;
     const timer = setInterval(() => {
       onReload();
     }, autoRefreshSec * 1000);
     return () => clearInterval(timer);
-  }, [autoRefreshSec, onReload]);
+  }, [autoRefreshSec, hasPending, onReload]);
 
   const readOnly = Boolean(session.connection.readOnly);
   const isEditable = !readOnly && session.family !== 'clickhouse';
@@ -205,7 +206,6 @@ export function TableDataTab({
   const dirtyCount = Object.keys(tab.dirtyCells).length;
   const insertCount = tab.insertedRows.length;
   const deleteCount = tab.deletedRowIndices.length;
-  const hasPending = hasPendingGridEdits(tab);
   const canUndo = (tab.undoStack?.length ?? 0) > 0;
   const canRedo = (tab.redoStack?.length ?? 0) > 0;
   const hiddenSet = useMemo(() => new Set(tab.hiddenColumns ?? []), [tab.hiddenColumns]);
@@ -737,7 +737,7 @@ export function TableDataTab({
             className="ndb-mono ndb-select-sm"
             value={autoRefreshSec}
             onChange={(e) => setAutoRefreshSec(Number(e.currentTarget.value) || 0)}
-            title={t('Auto Refresh')}
+            title={hasPending && autoRefreshSec > 0 ? `${t('Auto Refresh')} (${t('Pending changes')})` : t('Auto Refresh')}
           >
             <option value={0}>{t('Auto: Off')}</option>
             <option value={2}>2s</option>
