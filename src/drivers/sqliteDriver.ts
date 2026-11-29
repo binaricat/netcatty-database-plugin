@@ -761,6 +761,50 @@ export class SqliteDriver implements RelationalDriver {
         }
         triggers.push(...tempTriggers.map((sql) => qualifySqliteCreateObjectSql(sql, 'temp', 'trigger')));
       }
+      const changedColsLower = new Set(
+        [...(diff.dropColumns ?? []), ...(diff.renameColumns ?? []).map((r) => r.from)].map((c) => c.toLowerCase()),
+      );
+      if (changedColsLower.size > 0) {
+        const pkChanged = currentStructure.columns.some(
+          (c) => c.isPrimaryKey && changedColsLower.has(c.name.toLowerCase()),
+        );
+        const schemaTables = this.assertOpen().exec(
+          `SELECT name FROM ${qSchema}.sqlite_master WHERE type = 'table'`,
+        )[0]?.values ?? [];
+        for (const row of schemaTables) {
+          const otherTable = String(row[0] ?? '');
+          if (!otherTable || otherTable.toLowerCase() === table.toLowerCase()) continue;
+          const fks = this.assertOpen().exec(
+            `PRAGMA ${qSchema}.foreign_key_list(${quoteIdent(otherTable, 'sqlite')})`,
+          )[0]?.values ?? [];
+          for (const fkRow of fks) {
+            if (String(fkRow[2] ?? '').toLowerCase() !== table.toLowerCase()) continue;
+            const refCol = fkRow[4] === null || fkRow[4] === undefined ? null : String(fkRow[4]);
+            if (refCol === null ? pkChanged : changedColsLower.has(refCol.toLowerCase())) {
+              throw new Error('Cannot rename or drop columns referenced by foreign keys during a table rebuild.');
+            }
+          }
+        }
+      }
+      if (diff.renameColumns?.length || diff.dropColumns?.length || diff.renameTableTo) {
+        const triggerSchemas = targetSchema === 'temp' ? ['temp'] : [targetSchema, 'temp'];
+        for (const tSch of triggerSchemas) {
+          const qTSch = quoteIdent(tSch, 'sqlite');
+          const allTriggers = this.assertOpen().exec(
+            `SELECT tbl_name, sql FROM ${qTSch}.sqlite_master WHERE type = 'trigger'`,
+          )[0]?.values ?? [];
+          for (const row of allTriggers) {
+            const trigTbl = String(row[0] ?? '');
+            const trigSql = String(row[1] ?? '');
+            if (trigTbl.toLowerCase() === table.toLowerCase()) continue;
+            if (sqliteSqlReferencesTable(trigSql, table)) {
+              throw new Error(
+                'Rebuilding a table referenced by triggers on other tables while renaming or dropping columns or renaming the table is unsupported. Edit its DDL explicitly.',
+              );
+            }
+          }
+        }
+      }
       const viewChecks: string[] = [];
       if (diff.renameColumns?.length || diff.dropColumns?.length || diff.renameTableTo) {
         const viewSchemas = targetSchema === 'temp' ? ['temp'] : [targetSchema, 'temp'];
@@ -861,6 +905,17 @@ function unquoteSqliteIdent(token: string): string {
   if (token.startsWith('`') && token.endsWith('`')) return token.slice(1, -1).replaceAll('``', '`');
   if (token.startsWith('[') && token.endsWith(']')) return token.slice(1, -1);
   return token;
+}
+
+function sqliteSqlReferencesTable(sql: string, tableName: string): boolean {
+  const targetLower = tableName.toLowerCase();
+  const tokenRe = /--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*/g;
+  for (const match of sql.matchAll(tokenRe)) {
+    const text = match[0];
+    if (text.startsWith('--') || text.startsWith('/*') || text.startsWith("'")) continue;
+    if (unquoteSqliteIdent(text).toLowerCase() === targetLower) return true;
+  }
+  return false;
 }
 
 function isSimpleSingleColumnUniqueIndex(index: IndexStructure, columnName: string): boolean {
@@ -1003,6 +1058,12 @@ export function buildSqliteTableRebuildDdl(
   if (schemaTokenSequence(tokens, 'PRIMARY', 'KEY', 'DESC')) {
     throw new Error('This SQLite table requires an explicit DDL migration to preserve PRIMARY KEY DESC semantics.');
   }
+  if (diff.tableComment !== undefined) {
+    throw new Error('Table comments are unsupported by the sqlite structure designer.');
+  }
+  if ((diff.alterColumns ?? []).some((a) => a.comment !== undefined)) {
+    throw new Error('Column comments are unsupported for sqlite.');
+  }
   const checks = current.checkConstraints.filter((check) => !diff.dropCheckConstraints?.includes(check.name));
   if (checks.length && (diff.renameColumns?.length || diff.dropColumns?.length)) {
     throw new Error('Rename or drop columns separately before rebuilding a table with CHECK constraints.');
@@ -1010,6 +1071,27 @@ export function buildSqliteTableRebuildDdl(
   const dropSet = new Set(diff.dropColumns ?? []);
   const renameMap = new Map((diff.renameColumns ?? []).map((r) => [r.from, r.to]));
   const alterMap = new Map((diff.alterColumns ?? []).map((a) => [a.name, a]));
+  const changedColsLower = new Set(
+    [...(diff.dropColumns ?? []), ...(diff.renameColumns ?? []).map((r) => r.from)].map((c) => c.toLowerCase()),
+  );
+  if (changedColsLower.size > 0) {
+    const pkChanged = current.columns.some(
+      (c) => c.isPrimaryKey && changedColsLower.has(c.name.toLowerCase()),
+    );
+    const survivingSelfFks = [
+      ...current.foreignKeys.filter((fk) => !diff.dropForeignKeys?.includes(fk.name)),
+      ...(diff.addForeignKeys ?? []),
+    ];
+    for (const fk of survivingSelfFks) {
+      if (fk.referencedTable.toLowerCase() !== table.toLowerCase()) continue;
+      const refsChangedCol = fk.referencedColumns.length === 0
+        ? pkChanged
+        : fk.referencedColumns.some((c) => changedColsLower.has(c.toLowerCase()));
+      if (refsChangedCol) {
+        throw new Error('Cannot rename or drop columns referenced by foreign keys during a table rebuild.');
+      }
+    }
+  }
 
   const nextCols = current.columns
     .filter((c) => !dropSet.has(c.name))
@@ -1020,6 +1102,12 @@ export function buildSqliteTableRebuildDdl(
       const dataType = typeChanged
         ? alt!.dataType!
         : (c.declaredDataType !== undefined ? c.declaredDataType : c.dataType);
+      const isAutoIncrement = alt?.isAutoIncrement ?? c.isAutoIncrement;
+      if (isAutoIncrement && (!c.isPrimaryKey || !/^INTEGER$/i.test(dataType.trim()))) {
+        throw new Error(
+          `Cannot change SQLite AUTOINCREMENT column "${c.name}" to incompatible type "${dataType}". Remove AUTOINCREMENT explicitly or edit DDL manually.`,
+        );
+      }
       return {
         oldName: c.name,
         spec: {
@@ -1028,7 +1116,7 @@ export function buildSqliteTableRebuildDdl(
           nullable: alt?.nullable ?? c.nullable,
           defaultValue: alt?.defaultValue !== undefined ? alt.defaultValue : c.defaultValue,
           isPrimaryKey: c.isPrimaryKey,
-          isAutoIncrement: alt?.isAutoIncrement ?? c.isAutoIncrement,
+          isAutoIncrement,
           unique: alt?.unique,
         },
       };
@@ -1113,12 +1201,24 @@ export function buildSqliteTableRebuildDdl(
     );
   }
 
-  stmts.push(
-    `DROP TABLE ${qOrig};`,
-    'PRAGMA legacy_alter_table = ON;',
-    `ALTER TABLE ${qTemp} RENAME TO ${quoteIdent(finalName, 'sqlite')};`,
-    'PRAGMA legacy_alter_table = OFF;',
-  );
+  if (finalName.toLowerCase() !== table.toLowerCase()) {
+    // Swap the rebuilt table back to the original name under legacy mode, then perform a
+    // real rename with legacy_alter_table=OFF so SQLite propagates references in all child tables.
+    stmts.push(
+      `DROP TABLE ${qOrig};`,
+      'PRAGMA legacy_alter_table = ON;',
+      `ALTER TABLE ${qTemp} RENAME TO ${quoteIdent(table, 'sqlite')};`,
+      'PRAGMA legacy_alter_table = OFF;',
+      `ALTER TABLE ${qOrig} RENAME TO ${quoteIdent(finalName, 'sqlite')};`,
+    );
+  } else {
+    stmts.push(
+      `DROP TABLE ${qOrig};`,
+      'PRAGMA legacy_alter_table = ON;',
+      `ALTER TABLE ${qTemp} RENAME TO ${quoteIdent(finalName, 'sqlite')};`,
+      'PRAGMA legacy_alter_table = OFF;',
+    );
+  }
 
   // Preserve automatic UNIQUE indexes as explicit indexes as well as user indexes.
   const droppedIdx = new Set(diff.dropIndexes ?? []);

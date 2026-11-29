@@ -31,15 +31,16 @@ export function buildColumnAlterSpec(
     comment: string;
   },
 ): NonNullable<TableStructureDiff['alterColumns']>[number] | null {
+  const supportsComment = family !== 'sqlite';
   const nextType = draft.dataType.trim();
-  const nextComment = draft.comment.trim();
+  const nextComment = supportsComment ? draft.comment.trim() : '';
   const origDef = orig.defaultValue ?? null;
-  const origComment = orig.comment ?? '';
+  const origComment = supportsComment ? (orig.comment ?? '') : '';
   const typeChanged = nextType !== orig.dataType;
   const nullableChanged = draft.nullable !== orig.nullable;
   const uniqueChanged = draft.unique !== Boolean(orig.unique);
   const defaultChanged = draft.defaultValue !== origDef;
-  const commentChanged = nextComment !== origComment;
+  const commentChanged = supportsComment && nextComment !== origComment;
   if (!typeChanged && !nullableChanged && !uniqueChanged && !defaultChanged && !commentChanged) {
     return null;
   }
@@ -194,7 +195,7 @@ export function StructureDesignerTab({
       unique: newColUnique || undefined,
       isAutoIncrement: newColAutoInc || undefined,
       defaultValue: newColDefault.trim() ? newColDefault.trim() : null,
-      comment: newColComment.trim() || undefined,
+      comment: session.family === 'sqlite' ? undefined : (newColComment.trim() || undefined),
     };
     updateDiff({
       ...diff,
@@ -568,8 +569,9 @@ export function StructureDesignerTab({
                           <input
                             type="text"
                             className="ndb-input-xs"
-                            value={editComment}
-                            placeholder={t('Comment')}
+                            value={session.family === 'sqlite' ? '' : editComment}
+                            disabled={session.family === 'sqlite'}
+                            placeholder={session.family === 'sqlite' ? t('Unsupported in SQLite') : t('Comment')}
                             onChange={(e) => setEditComment(e.currentTarget.value)}
                           />
                         ) : (
@@ -710,8 +712,9 @@ export function StructureDesignerTab({
                   />
                   <input
                     type="text"
-                    placeholder={t('Comment')}
-                    value={newColComment}
+                    placeholder={session.family === 'sqlite' ? t('Unsupported in SQLite') : t('Comment')}
+                    disabled={session.family === 'sqlite'}
+                    value={session.family === 'sqlite' ? '' : newColComment}
                     onChange={(e) => setNewColComment(e.currentTarget.value)}
                   />
                   <label className="ndb-checkbox-row">
