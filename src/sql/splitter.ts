@@ -15,6 +15,13 @@ export interface SplitSqlStatement {
   endLine: number;
 }
 
+export interface SplitSqlOptions {
+  backslashEscapeSingleQuotes?: boolean;
+  backslashEscapeDoubleQuotes?: boolean;
+  hashComments?: boolean;
+  dollarQuotes?: boolean;
+}
+
 function matchDollarTag(sql: string, index: number): string | null {
   if (sql[index] !== '$') return null;
   let i = index + 1;
@@ -39,7 +46,13 @@ function lineNumberAt(sql: string, offset: number): number {
 export function splitSqlStatements(
   sql: string,
   dialect: SqlDialect = 'postgres',
+  options?: SplitSqlOptions,
 ): SplitSqlStatement[] {
+  const hashComments = options?.hashComments ?? dialect === 'mysql';
+  const backslashEscapeSingleQuotes =
+    options?.backslashEscapeSingleQuotes ?? (dialect === 'mysql' || dialect === 'clickhouse');
+  const backslashEscapeDoubleQuotes = options?.backslashEscapeDoubleQuotes ?? dialect === 'mysql';
+  const dollarQuotes = options?.dollarQuotes ?? dialect === 'postgres';
   const results: SplitSqlStatement[] = [];
   const len = sql.length;
   let stmtStart = 0;
@@ -93,8 +106,8 @@ export function splitSqlStatements(
       continue;
     }
 
-    // MySQL # line comment
-    if (ch === '#' && dialect === 'mysql') {
+    // MySQL / BigQuery # line comment
+    if (ch === '#' && hashComments) {
       i++;
       while (i < len && sql[i] !== '\n') i++;
       continue;
@@ -125,7 +138,7 @@ export function splitSqlStatements(
       sqlitePrevDot = false;
       i++;
       while (i < len) {
-        if ((dialect === 'mysql' || dialect === 'clickhouse') && sql[i] === '\\') {
+        if (backslashEscapeSingleQuotes && sql[i] === '\\') {
           i += 2;
           continue;
         }
@@ -149,7 +162,7 @@ export function splitSqlStatements(
       sqlitePrevDot = false;
       i++;
       while (i < len) {
-        if (dialect === 'mysql' && sql[i] === '\\') {
+        if (backslashEscapeDoubleQuotes && sql[i] === '\\') {
           i += 2;
           continue;
         }
@@ -197,8 +210,8 @@ export function splitSqlStatements(
       continue;
     }
 
-    // PostgreSQL dollar-quoted string ($tag$...$tag$)
-    if (ch === '$' && dialect === 'postgres') {
+    // PostgreSQL / Snowflake dollar-quoted string ($tag$...$tag$)
+    if (ch === '$' && dollarQuotes) {
       const tag = matchDollarTag(sql, i);
       if (tag) {
         hasCodeToken = true;

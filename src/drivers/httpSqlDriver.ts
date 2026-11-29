@@ -80,7 +80,7 @@ import {
 } from './types';
 import { parseSqliteExplainQueryPlan } from '../sql/explainParser';
 import { diffSchemas as runSchemaDiff, generateSqlDump } from '../sql/schemaDiff';
-import { splitSqlStatements } from '../sql/splitter';
+import { splitSqlStatements, type SplitSqlOptions } from '../sql/splitter';
 
 export type HttpSqlEngineId =
   | 'trino'
@@ -616,6 +616,19 @@ export class HttpSqlDriver implements RelationalDriver {
 
   get dialect(): SqlDialect {
     return dialectForEngine(this._engine);
+  }
+
+  private get splitOptions(): SplitSqlOptions | undefined {
+    switch (this._engine) {
+      case 'bigquery':
+        return { backslashEscapeSingleQuotes: true, backslashEscapeDoubleQuotes: true, hashComments: true };
+      case 'databricks':
+        return { backslashEscapeSingleQuotes: true };
+      case 'snowflake':
+        return { backslashEscapeSingleQuotes: true, dollarQuotes: true };
+      default:
+        return undefined;
+    }
   }
 
   get connected(): boolean {
@@ -1203,7 +1216,7 @@ export class HttpSqlDriver implements RelationalDriver {
 
     const statements = shouldSplit
       ? (() => {
-          const parts = splitSqlStatements(sql, this.dialect);
+          const parts = splitSqlStatements(sql, this.dialect, this.splitOptions);
           return parts.length > 0 ? parts.map((p) => p.sql) : [sql];
         })()
       : [sql.trim()];
@@ -3332,27 +3345,13 @@ export class HttpSqlDriver implements RelationalDriver {
       return (result.results[0]?.rows ?? []).map((row) => {
         const viewName = String(row[0]);
         const rawDef = row[1] ? String(row[1]).trim() : '';
-        let definition: string | undefined;
-        if (rawDef) {
-          const head = stripLeadingComments(rawDef);
-          if (/^(?:CREATE|ALTER)\b/i.test(head)) {
-            definition = rawDef;
-          } else if (this._engine === 'databricks') {
-            const qView = [targetDb, targetSchema, viewName]
-              .filter(Boolean)
-              .map((part) => quoteIdent(part, identDialect))
-              .join('.');
-            definition = `ALTER VIEW ${qView} AS\n${stripTrailingSemicolon(rawDef)};`;
-          } else {
-            // Keep body-only view definitions read-only on engines where CREATE OR REPLACE would drop grants/properties.
-            definition = rawDef;
-          }
-        }
+        // Keep body-only view definitions read-only on Snowflake and Databricks:
+        // information_schema.views does not preserve grants/properties or original name-resolution context.
         return {
           name: viewName,
           database: targetDb,
           schema: targetSchema,
-          definition,
+          definition: rawDef || undefined,
         };
       });
     }

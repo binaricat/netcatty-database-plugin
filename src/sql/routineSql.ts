@@ -6,7 +6,7 @@
  */
 
 import { qualifiedTableName, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
-import type { CellValue, SqlDialect } from '../drivers/types';
+import type { SqlDialect } from '../drivers/types';
 
 export interface ParsedRoutineParam {
   name: string;
@@ -87,6 +87,12 @@ export function parseRoutineParameters(
       continue;
     }
 
+    if (dialect === 'trino') {
+      // Trino / PrestoSQL SHOW FUNCTIONS supplies a comma-separated list of complete types (no param names).
+      results.push({ name: `arg_${idx + 1}`, mode: 'IN', dataType: seg, defaultValue });
+      continue;
+    }
+
     const modeMatch = seg.match(/^(INOUT|IN|OUT|VARIADIC)\s+(.+)$/i);
     if (modeMatch) {
       const kw = modeMatch[1].toUpperCase();
@@ -106,18 +112,44 @@ export function parseRoutineParameters(
   return results;
 }
 
-function coerceRoutineValue(raw: string | undefined, dataType: string): CellValue {
-  if (raw === undefined || raw.trim() === '' || /^null$/i.test(raw.trim())) return null;
+const EXACT_NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const NUMERIC_TYPE_RE =
+  /^(?:INT\d*|BIGINT|SMALLINT|TINYINT|MEDIUMINT|INTEGER|HUGEINT|BYTEINT|NUMERIC|BIGNUMERIC|NUMBER|DECIMAL|DEC|FIXED|REAL|FLOAT\d*|DOUBLE|MONEY|SMALLMONEY)\b/;
+const TRINO_SIMPLE_SCALAR_TYPE_RE =
+  /^(?:BOOLEAN|INT|INTEGER|BIGINT|DOUBLE(?:\s+PRECISION)?|DECIMAL(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|VARCHAR(?:\s*\(\s*\d+\s*\))?)$/i;
+
+function quoteSnowflakeString(text: string): string {
+  return (
+    "'" +
+    text
+      .replaceAll('\\', '\\\\')
+      .replaceAll("'", "\\'")
+      .replaceAll('\n', '\\n')
+      .replaceAll('\r', '\\r')
+      .replaceAll('\t', '\\t') +
+    "'"
+  );
+}
+
+function formatRoutineArgLiteral(
+  raw: string | undefined,
+  dataType: string,
+  dialect: SqlDialect,
+  engine?: string,
+): string {
+  if (raw === undefined || raw.trim() === '' || /^null$/i.test(raw.trim())) return 'NULL';
   const trimmed = raw.trim();
-  const upper = dataType.toUpperCase();
+  const upper = dataType.trim().toUpperCase();
   if (/^(BOOL|BOOLEAN|BIT)\b/.test(upper)) {
-    return trimmed === '1' || /^true$/i.test(trimmed);
+    return quoteSqlLiteral(trimmed === '1' || /^true$/i.test(trimmed), dialect);
   }
-  if (/^(INT|BIGINT|SMALLINT|TINYINT|INTEGER|NUMERIC|BIGNUMERIC|NUMBER|DECIMAL|REAL|FLOAT|DOUBLE|MONEY)/.test(upper)) {
-    const n = Number(trimmed);
-    if (Number.isFinite(n)) return n;
+  if (NUMERIC_TYPE_RE.test(upper) && EXACT_NUMERIC_LITERAL_RE.test(trimmed)) {
+    return trimmed;
   }
-  return trimmed;
+  if (engine === 'snowflake') {
+    return quoteSnowflakeString(trimmed);
+  }
+  return quoteSqlLiteral(trimmed, dialect);
 }
 
 const HTTP_SQL_EXECUTABLE_ROUTINE_ENGINES = new Set([
@@ -141,8 +173,14 @@ export function canGenerateRoutineExecutionSql(opts: {
   if (opts.argumentsText === undefined) return false;
   if (!opts.engine || !HTTP_SQL_EXECUTABLE_ROUTINE_ENGINES.has(opts.engine)) return false;
   if (opts.params?.some((p) => p.mode !== 'IN')) return false;
-  if ((opts.engine === 'trino' || opts.engine === 'prestosql') && /^TABLE\b/i.test((opts.returnType ?? '').trim())) {
-    return false;
+  if (opts.engine === 'trino' || opts.engine === 'prestosql') {
+    if (/^TABLE\b/i.test((opts.returnType ?? '').trim())) {
+      return false;
+    }
+    const effectiveParams = opts.params ?? parseRoutineParameters(opts.argumentsText, 'trino');
+    if (effectiveParams.some((p) => !TRINO_SIMPLE_SCALAR_TYPE_RE.test(p.dataType.trim()))) {
+      return false;
+    }
   }
   return true;
 }
@@ -171,7 +209,7 @@ export function buildRoutineExecutionSql(opts: {
       .join('.');
     const argExprs = params
       .filter((p) => p.mode === 'IN')
-      .map((p) => quoteSqlLiteral(coerceRoutineValue(values[p.name], p.dataType), 'mysql'));
+      .map((p) => formatRoutineArgLiteral(values[p.name], p.dataType, 'mysql', engine));
     if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
     if (/^TABLE\b/i.test((returnType ?? '').trim())) {
       return `SELECT * FROM ${qName}(${argExprs.join(', ')});`;
@@ -186,7 +224,7 @@ export function buildRoutineExecutionSql(opts: {
       .join('.');
     const argExprs = params
       .filter((p) => p.mode === 'IN')
-      .map((p) => quoteSqlLiteral(coerceRoutineValue(values[p.name], p.dataType), 'postgres'));
+      .map((p) => formatRoutineArgLiteral(values[p.name], p.dataType, 'postgres', engine));
     if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
     if (/^TABLE\b/i.test((returnType ?? '').trim())) {
       return `SELECT * FROM TABLE(${qName}(${argExprs.join(', ')}));`;
@@ -201,7 +239,7 @@ export function buildRoutineExecutionSql(opts: {
       .join('.');
     const argExprs = params
       .filter((p) => p.mode === 'IN')
-      .map((p) => quoteSqlLiteral(coerceRoutineValue(values[p.name], p.dataType), 'trino'));
+      .map((p) => formatRoutineArgLiteral(values[p.name], p.dataType, 'trino', engine));
     if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
     return `SELECT ${qName}(${argExprs.join(', ')}) AS result;`;
   }
@@ -219,16 +257,14 @@ export function buildRoutineExecutionSql(opts: {
         outIdx++;
         const varName = `@ndb_output_${outIdx}`;
         if (p.mode === 'INOUT') {
-          const val = coerceRoutineValue(values[p.name], p.dataType);
-          preStmts.push(`SET ${varName} = ${quoteSqlLiteral(val, 'mysql')};`);
+          preStmts.push(`SET ${varName} = ${formatRoutineArgLiteral(values[p.name], p.dataType, 'mysql', engine)};`);
         } else {
           preStmts.push(`SET ${varName} = NULL;`);
         }
         argExprs.push(varName);
         outVars.push({ varName, alias: p.name });
       } else {
-        const val = coerceRoutineValue(values[p.name], p.dataType);
-        argExprs.push(quoteSqlLiteral(val, 'mysql'));
+        argExprs.push(formatRoutineArgLiteral(values[p.name], p.dataType, 'mysql', engine));
       }
     }
 
@@ -256,14 +292,13 @@ export function buildRoutineExecutionSql(opts: {
         const varName = `@ndb_output_${outIdx}`;
         preStmts.push(`DECLARE ${varName} ${p.dataType || 'NVARCHAR(MAX)'};`);
         if (p.mode === 'INOUT') {
-          const val = coerceRoutineValue(values[p.name], p.dataType);
-          preStmts.push(`SET ${varName} = ${quoteSqlLiteral(val, 'mssql')};`);
+          preStmts.push(`SET ${varName} = ${formatRoutineArgLiteral(values[p.name], p.dataType, 'mssql', engine)};`);
         }
         argExprs.push(`${pName} = ${varName} OUTPUT`);
         outVars.push({ varName, alias: p.name.replace(/^@/, '') });
       } else {
-        const val = coerceRoutineValue(values[p.name], p.dataType);
-        argExprs.push(kind === 'procedure' ? `${pName} = ${quoteSqlLiteral(val, 'mssql')}` : quoteSqlLiteral(val, 'mssql'));
+        const lit = formatRoutineArgLiteral(values[p.name], p.dataType, 'mssql', engine);
+        argExprs.push(kind === 'procedure' ? `${pName} = ${lit}` : lit);
       }
     }
 
@@ -283,8 +318,7 @@ export function buildRoutineExecutionSql(opts: {
     .filter((p) => p.mode !== 'OUT' || kind === 'procedure')
     .map((p) => {
       if (p.mode === 'OUT') return 'NULL';
-      const val = coerceRoutineValue(values[p.name], p.dataType);
-      return quoteSqlLiteral(val, dialect);
+      return formatRoutineArgLiteral(values[p.name], p.dataType, dialect, engine);
     });
   if (kind === 'procedure') {
     return `CALL ${qName}(${argExprs.join(', ')});`;
