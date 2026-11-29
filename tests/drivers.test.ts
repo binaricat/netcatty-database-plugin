@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createUiTranslator } from '../src/ui/i18n';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { drivers, filterDrivers, driverById } from '../src/driverRegistry';
@@ -13,7 +14,7 @@ test('domestic variants are typed, explicit and preserve distinct transports and
   assert.equal(driverById('kingbase').variants?.find(v => v.id === 'kingbase-pg')?.metadata, 'sys');
   assert.equal(driverById('gbase8c').variants?.find(v => v.id === 'gbase-8c-pg')?.wireFamily, 'postgres');
   assert.equal(driverById('gbase8c').variants?.find(v => v.id === 'gbase-8c')?.wireFamily, 'unpackaged');
-  const source = readFileSync('src/index.tsx', 'utf8');
+  const source = readFileSync('src/ui/components/ConnectionDrawer.tsx', 'utf8');
   assert.match(source, /Vendor compatibility is unverified/);
 });
 
@@ -50,9 +51,10 @@ test('typed registry matches the shipped contract and separates aliases from pac
 });
 
 test('connection copy is digitless in both languages, including legacy advanced diagnostics', () => {
-  const source = readFileSync('src/index.tsx', 'utf8').split('function ConnectionDialog')[1].split('function SchemaTree')[0];
-  const keys = [...source.matchAll(/t\("([^"]+)"/g)].map(match => match[1] as Message);
-  for (const key of keys) for (const locale of ['en', 'zh-CN']) assert.doesNotMatch(translator(locale)(key), /\p{N}/u, key);
+  const source = readFileSync('src/ui/components/ConnectionDrawer.tsx', 'utf8');
+  const keys = [...source.matchAll(/\bt\('([^']+)'/g)].map(match => match[1]);
+  assert.ok(keys.length > 20, 'inspect the active connection form, not an empty compatibility export');
+  for (const key of keys) for (const locale of ['en', 'zh-CN']) assert.doesNotMatch(createUiTranslator(locale)(key), /\p{N}/u, key);
   for (const key of ['Choose database', 'Configure connection', 'Available', 'Protocol alias', 'Driver not packaged'] as Message[]) for (const locale of ['en', 'zh-CN']) assert.doesNotMatch(translator(locale)(key), /\p{N}/u);
   assert.doesNotMatch(source, /Step \d|step-number|\['all', 'All databases', '\d'/);
 });
