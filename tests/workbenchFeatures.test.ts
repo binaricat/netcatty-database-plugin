@@ -996,7 +996,7 @@ test('HTTP SQL routine call generation uses engine-specific quoting/call syntax 
       params: parseRoutineParameters('(N NUMBER)', 'postgres'),
       values: { N: '5' },
     }),
-    'SELECT * FROM TABLE("PROD"."PUBLIC"."tvf_orders"(5));',
+    'SELECT * FROM TABLE("PROD"."PUBLIC"."tvf_orders"(CAST(5 AS NUMBER)));',
   );
   assert.equal(
     buildRoutineExecutionSql({
@@ -1243,7 +1243,7 @@ test('HTTP SQL routine generation preserves exact numerics, escapes Snowflake ba
     params: parseRoutineParameters('(P VARCHAR, LABEL VARCHAR)', 'postgres'),
     values: { P: 'C:\\temp', LABEL: "O'Brien; Jr" },
   });
-  assert.equal(sfCall, `SELECT "PROD"."PUBLIC"."normalize_path"('C:\\\\temp', 'O\\'Brien; Jr') AS result;`);
+  assert.equal(sfCall, `SELECT "PROD"."PUBLIC"."normalize_path"(CAST('C:\\\\temp' AS VARCHAR), CAST('O\\'Brien; Jr' AS VARCHAR)) AS result;`);
 
   // 3. Generated BigQuery, Databricks, and Snowflake calls with backslash-escaped quotes + semicolons
   //    must execute as ONE statement through HttpSqlDriver.query (not split at ';').

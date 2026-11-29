@@ -121,6 +121,21 @@ export function parseRoutineParameters(
       seg = modeMatch[2].trim();
     }
 
+    if (engine === 'snowflake' && SNOWFLAKE_SIMPLE_SCALAR_TYPE_RE.test(seg)) {
+      results.push({ name: `arg_${idx + 1}`, mode, dataType: seg, defaultValue });
+      continue;
+    }
+
+    const quotedNameMatch = seg.match(/^("(?:[^"]|"")*"|`(?:[^`]|``)*`)\s+(.+)$/);
+    if (quotedNameMatch) {
+      const rawQuoted = quotedNameMatch[1];
+      const name = rawQuoted.startsWith('"')
+        ? rawQuoted.slice(1, -1).replaceAll('""', '"')
+        : rawQuoted.slice(1, -1).replaceAll('``', '`');
+      results.push({ name, mode, dataType: quotedNameMatch[2].trim(), defaultValue });
+      continue;
+    }
+
     const tokens = seg.split(/\s+/);
     if (tokens.length === 1) {
       results.push({ name: `arg_${idx + 1}`, mode, dataType: tokens[0], defaultValue });
@@ -138,6 +153,10 @@ const NUMERIC_TYPE_RE =
   /^(?:INT\d*|BIGINT|SMALLINT|TINYINT|MEDIUMINT|INTEGER|HUGEINT|BYTEINT|NUMERIC|BIGNUMERIC|BIGDECIMAL|NUMBER|DECIMAL|DEC|FIXED|REAL|FLOAT\d*|DOUBLE|MONEY|SMALLMONEY)\b/;
 const TRINO_SIMPLE_SCALAR_TYPE_RE =
   /^(?:BOOLEAN|INT|INTEGER|BIGINT|DOUBLE(?:\s+PRECISION)?|DECIMAL(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|VARCHAR(?:\s*\(\s*\d+\s*\))?)$/i;
+const SNOWFLAKE_SIMPLE_SCALAR_TYPE_RE =
+  /^(?:(?:NUMBER|DECIMAL|NUMERIC)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|INT|INTEGER|BIGINT|SMALLINT|TINYINT|BYTEINT|FLOAT|FLOAT4|FLOAT8|DOUBLE(?:\s+PRECISION)?|REAL|(?:VARCHAR|CHAR|CHARACTER|STRING|TEXT)(?:\s*\(\s*\d+\s*\))?|BOOLEAN)$/i;
+const BIGQUERY_SIMPLE_SCALAR_TYPE_RE =
+  /^(?:BOOL|BOOLEAN|INT64|INT|SMALLINT|INTEGER|BIGINT|TINYINT|BYTEINT|FLOAT64|(?:NUMERIC|DECIMAL|BIGNUMERIC|BIGDECIMAL)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|STRING(?:\s*\(\s*\d+\s*\))?)$/i;
 
 /**
  * Extract the parenthesized argument-type signature required by Snowflake
@@ -314,6 +333,21 @@ export function canGenerateRoutineExecutionSql(opts: {
       return false;
     }
   }
+  if (opts.engine === 'snowflake') {
+    if (formatSnowflakeRoutineDropSignature(opts.argumentsText) === null) {
+      return false;
+    }
+    const effectiveParams = opts.params ?? parseRoutineParameters(opts.argumentsText, 'postgres', 'snowflake');
+    if (effectiveParams.some((p) => p.mode !== 'IN' || !SNOWFLAKE_SIMPLE_SCALAR_TYPE_RE.test(p.dataType.trim()))) {
+      return false;
+    }
+  }
+  if (opts.engine === 'bigquery') {
+    const effectiveParams = opts.params ?? parseRoutineParameters(opts.argumentsText, 'postgres', 'bigquery');
+    if (effectiveParams.some((p) => p.mode !== 'IN' || !BIGQUERY_SIMPLE_SCALAR_TYPE_RE.test(p.dataType.trim()))) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -356,7 +390,11 @@ export function buildRoutineExecutionSql(opts: {
       .join('.');
     const argExprs = params
       .filter((p) => p.mode === 'IN')
-      .map((p) => formatRoutineArgLiteral(values[p.name], p.dataType, 'postgres', engine));
+      .map((p) => {
+        const lit = formatRoutineArgLiteral(values[p.name], p.dataType, 'postgres', engine);
+        const typeName = p.dataType.trim();
+        return SNOWFLAKE_SIMPLE_SCALAR_TYPE_RE.test(typeName) ? `CAST(${lit} AS ${typeName})` : lit;
+      });
     if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
     if (/^TABLE\b/i.test((returnType ?? '').trim())) {
       return `SELECT * FROM TABLE(${qName}(${argExprs.join(', ')}));`;

@@ -119,6 +119,10 @@ export function splitSqlStatements(
   let prevDot = false;
   let beginBlockDepth = 0;
   let caseExprDepth = 0;
+  let bqHeader: string[] = [];
+  let bqCreateProc = false;
+  let procStmtStart = true;
+  let procParenDepth = 0;
 
   const pushSegment = (endIdx: number) => {
     const raw = sql.slice(stmtStart, endIdx);
@@ -145,6 +149,10 @@ export function splitSqlStatements(
     prevDot = false;
     beginBlockDepth = 0;
     caseExprDepth = 0;
+    bqHeader = [];
+    bqCreateProc = false;
+    procStmtStart = true;
+    procParenDepth = 0;
   };
 
   while (i < len) {
@@ -193,6 +201,7 @@ export function splitSqlStatements(
     if (ch === "'") {
       hasCodeToken = true;
       sqliteTriggerStmtStart = false;
+      procStmtStart = false;
       prevDot = false;
       i++;
       while (i < len) {
@@ -217,6 +226,7 @@ export function splitSqlStatements(
     if (ch === '"') {
       hasCodeToken = true;
       sqliteTriggerStmtStart = false;
+      procStmtStart = false;
       prevDot = false;
       i++;
       while (i < len) {
@@ -241,6 +251,7 @@ export function splitSqlStatements(
     if (ch === '`' && dialect !== 'postgres') {
       hasCodeToken = true;
       sqliteTriggerStmtStart = false;
+      procStmtStart = false;
       prevDot = false;
       i++;
       while (i < len) {
@@ -261,6 +272,7 @@ export function splitSqlStatements(
     if (ch === '[' && dialect === 'sqlite') {
       hasCodeToken = true;
       sqliteTriggerStmtStart = false;
+      procStmtStart = false;
       prevDot = false;
       i++;
       while (i < len && sql[i] !== ']') i++;
@@ -273,6 +285,7 @@ export function splitSqlStatements(
       const tag = matchDollarTag(sql, i, dollarQuotes);
       if (tag) {
         hasCodeToken = true;
+        procStmtStart = false;
         prevDot = false;
         i += tag.length;
         const closeIdx = sql.indexOf(tag, i);
@@ -316,11 +329,23 @@ export function splitSqlStatements(
       const start = i++;
       while (i < len && /[A-Za-z0-9_$]/.test(sql[i])) i++;
       const word = sql.slice(start, i).toUpperCase();
+      if (bqHeader.length < 5) {
+        bqHeader.push(word);
+        if (bqHeader[0] === 'CREATE' && word === 'PROCEDURE') {
+          bqCreateProc = true;
+        }
+      }
+      let nextProcStmtStart = false;
       if (!prevDot) {
-        if (word === 'BEGIN') {
+        if (
+          word === 'BEGIN' &&
+          caseExprDepth === 0 &&
+          (procStmtStart || (bqCreateProc && beginBlockDepth === 0 && procParenDepth === 0))
+        ) {
           const nextWord = peekNextWord(sql, i, hashComments, dialect);
           if (nextWord?.word !== 'TRANSACTION') {
             beginBlockDepth++;
+            nextProcStmtStart = true;
           }
         } else if (beginBlockDepth > 0 && word === 'CASE') {
           caseExprDepth++;
@@ -333,11 +358,18 @@ export function splitSqlStatements(
             i = nextWord.endIdx;
           } else if (caseExprDepth > 0) {
             caseExprDepth--;
-          } else {
+          } else if (procStmtStart) {
             beginBlockDepth--;
           }
+        } else if (
+          beginBlockDepth > 0 &&
+          caseExprDepth === 0 &&
+          (word === 'THEN' || word === 'ELSE' || word === 'DO' || word === 'LOOP' || word === 'REPEAT')
+        ) {
+          nextProcStmtStart = true;
         }
       }
+      procStmtStart = nextProcStmtStart;
       prevDot = false;
       hasCodeToken = true;
       continue;
@@ -346,7 +378,10 @@ export function splitSqlStatements(
     // Statement terminator
     if (ch === ';') {
       if (!sqliteTriggerBody && beginBlockDepth === 0) pushSegment(i);
-      else if (sqliteTriggerBody) sqliteTriggerStmtStart = true;
+      else {
+        if (sqliteTriggerBody) sqliteTriggerStmtStart = true;
+        if (beginBlockDepth > 0) procStmtStart = true;
+      }
       prevDot = false;
       i++;
       continue;
@@ -354,6 +389,11 @@ export function splitSqlStatements(
 
     hasCodeToken = true;
     if (sqliteTriggerBody) sqliteTriggerStmtStart = false;
+    if (proceduralBeginEnd) {
+      if (ch === '(') procParenDepth++;
+      else if (ch === ')') procParenDepth = Math.max(0, procParenDepth - 1);
+      procStmtStart = ch === ':' && procParenDepth === 0;
+    }
     prevDot = ch === '.';
     i++;
   }
