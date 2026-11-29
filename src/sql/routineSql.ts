@@ -6,7 +6,7 @@
  */
 
 import { buildDropObjectSql, qualifiedTableName, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
-import type { DropObjectKind, SqlDialect } from '../drivers/types';
+import { resolveEngineFamily, type DatabaseEngineId, type DropObjectKind, type SqlDialect } from '../drivers/types';
 
 export interface ParsedRoutineParam {
   name: string;
@@ -318,6 +318,406 @@ export function formatTrinoRoutineDropSignature(rawArgs: string | undefined): st
   return `(${validated.join(', ')})`;
 }
 
+const PG_MODIFIER_CONTENT_RE = /^[A-Za-z0-9_.,\s+-]*$/;
+const PG_DISALLOWED_STANDALONE_TYPE_KEYWORDS = new Set([
+  'in',
+  'out',
+  'inout',
+  'variadic',
+  'default',
+  'table',
+  'setof',
+  'array',
+]);
+const PG_INTERVAL_SINGLE_FIELDS = new Set(['year', 'month', 'day', 'hour', 'minute', 'second']);
+const PG_INTERVAL_RANGE_START_FIELDS = new Set(['year', 'day', 'hour', 'minute']);
+const PG_INTERVAL_RANGE_END_FIELDS = new Set(['month', 'hour', 'minute', 'second']);
+const PG_BASE_TYPE_ALIASES: Record<string, string> = {
+  int: 'integer',
+  int4: 'integer',
+  int2: 'smallint',
+  int8: 'bigint',
+  float4: 'real',
+  float8: 'double precision',
+  bool: 'boolean',
+  varchar: 'character varying',
+  char: 'character',
+  decimal: 'numeric',
+  timestamptz: 'timestamp with time zone',
+  timetz: 'time with time zone',
+};
+
+interface PgParamAtom {
+  identParts: Array<{ raw: string; quoted: boolean }>;
+  modifier?: string;
+  arraySuffix?: string;
+}
+
+export function isPostgresRoutineEngine(dialect: SqlDialect, engine?: string): boolean {
+  if (engine) {
+    return resolveEngineFamily(engine as DatabaseEngineId) === 'postgres';
+  }
+  return dialect === 'postgres';
+}
+
+function parsePgParamAtoms(segment: string): PgParamAtom[] | null {
+  const atoms: PgParamAtom[] = [];
+  let i = 0;
+  const len = segment.length;
+
+  const readIdentPart = (): { raw: string; quoted: boolean } | null => {
+    if (i >= len) return null;
+    if (segment[i] === '"') {
+      const start = i++;
+      let closed = false;
+      while (i < len) {
+        if (segment[i] === '"') {
+          if (segment[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed || i - start <= 2) return null;
+      return { raw: segment.slice(start, i), quoted: true };
+    }
+    if (/[A-Za-z_]/.test(segment[i])) {
+      const start = i++;
+      while (i < len && /[A-Za-z0-9_$]/.test(segment[i])) i++;
+      return { raw: segment.slice(start, i), quoted: false };
+    }
+    return null;
+  };
+
+  while (i < len) {
+    while (i < len && /\s/.test(segment[i])) i++;
+    if (i >= len) break;
+
+    const first = readIdentPart();
+    if (!first) return null;
+    const identParts = [first];
+
+    while (i < len) {
+      let look = i;
+      while (look < len && /\s/.test(segment[look])) look++;
+      if (segment[look] !== '.') break;
+      look++;
+      while (look < len && /\s/.test(segment[look])) look++;
+      i = look;
+      const nextPart = readIdentPart();
+      if (!nextPart || identParts.length >= 2) return null;
+      identParts.push(nextPart);
+    }
+
+    let modifier: string | undefined;
+    let look = i;
+    while (look < len && /\s/.test(segment[look])) look++;
+    if (look < len && segment[look] === '(') {
+      const modStart = look + 1;
+      let modEnd = modStart;
+      let depth = 1;
+      while (modEnd < len && depth > 0) {
+        if (segment[modEnd] === '(') depth++;
+        else if (segment[modEnd] === ')') depth--;
+        modEnd++;
+      }
+      if (depth !== 0) return null;
+      const inner = segment.slice(modStart, modEnd - 1);
+      if (!PG_MODIFIER_CONTENT_RE.test(inner)) return null;
+      const normInner = inner.replace(/\s*,\s*/g, ', ').replace(/\s+/g, ' ').trim();
+      modifier = `(${normInner})`;
+      i = modEnd;
+    }
+
+    let arrayCount = 0;
+    while (i < len) {
+      let arrLook = i;
+      while (arrLook < len && /\s/.test(segment[arrLook])) arrLook++;
+      if (segment[arrLook] !== '[') break;
+      const closeBracket = segment.indexOf(']', arrLook + 1);
+      if (closeBracket < 0) return null;
+      const inside = segment.slice(arrLook + 1, closeBracket);
+      if (!/^\s*\d*\s*$/.test(inside)) return null;
+      arrayCount++;
+      i = closeBracket + 1;
+    }
+
+    atoms.push({
+      identParts,
+      ...(modifier ? { modifier } : {}),
+      ...(arrayCount > 0 ? { arraySuffix: '[]'.repeat(arrayCount) } : {}),
+    });
+  }
+
+  return atoms;
+}
+
+function unquotedPgWord(atom: PgParamAtom): string | null {
+  if (atom.identParts.length !== 1 || atom.identParts[0].quoted) return null;
+  return atom.identParts[0].raw.toLowerCase();
+}
+
+function plainPgWord(atom: PgParamAtom): string | null {
+  if (atom.modifier || atom.arraySuffix) return null;
+  return unquotedPgWord(atom);
+}
+
+function formatSinglePgAtom(atom: PgParamAtom): string | null {
+  if (atom.identParts.length === 1 && !atom.identParts[0].quoted) {
+    const lower = atom.identParts[0].raw.toLowerCase();
+    if (PG_DISALLOWED_STANDALONE_TYPE_KEYWORDS.has(lower)) return null;
+    if (lower === 'timestamptz') {
+      return `timestamp${atom.modifier ?? ''} with time zone${atom.arraySuffix ?? ''}`;
+    }
+    if (lower === 'timetz') {
+      return `time${atom.modifier ?? ''} with time zone${atom.arraySuffix ?? ''}`;
+    }
+    const base = PG_BASE_TYPE_ALIASES[lower] ?? lower;
+    return `${base}${atom.modifier ?? ''}${atom.arraySuffix ?? ''}`;
+  }
+  const qualified = atom.identParts.map((p) => (p.quoted ? p.raw : p.raw.toLowerCase())).join('.');
+  return `${qualified}${atom.modifier ?? ''}${atom.arraySuffix ?? ''}`;
+}
+
+function formatMultiWordPgType(atoms: PgParamAtom[]): string | null {
+  if (atoms.length < 2) return null;
+
+  // Handle `<type> ARRAY` / `<type> ARRAY[n]` suffix on any single- or multi-word type.
+  const last = atoms[atoms.length - 1];
+  if (!last.modifier && unquotedPgWord(last) === 'array') {
+    const prefix = atoms.slice(0, -1);
+    const baseType = prefix.length === 1 ? formatSinglePgAtom(prefix[0]) : formatMultiWordPgType(prefix);
+    if (!baseType || baseType.endsWith('[]')) return null;
+    return `${baseType}[]`;
+  }
+
+  if (atoms.length === 2) {
+    const w0 = plainPgWord(atoms[0]);
+    const w1 = unquotedPgWord(atoms[1]);
+    if (!w0 || !w1) return null;
+    if (w0 === 'double' && w1 === 'precision' && !atoms[1].modifier) {
+      return `double precision${atoms[1].arraySuffix ?? ''}`;
+    }
+    if ((w0 === 'character' || w0 === 'char') && w1 === 'varying') {
+      return `character varying${atoms[1].modifier ?? ''}${atoms[1].arraySuffix ?? ''}`;
+    }
+    if (w0 === 'bit' && w1 === 'varying') {
+      return `bit varying${atoms[1].modifier ?? ''}${atoms[1].arraySuffix ?? ''}`;
+    }
+    if (w0 === 'national' && (w1 === 'character' || w1 === 'char')) {
+      return `character${atoms[1].modifier ?? ''}${atoms[1].arraySuffix ?? ''}`;
+    }
+    if (w0 === 'interval' && PG_INTERVAL_SINGLE_FIELDS.has(w1)) {
+      return `interval ${w1}${atoms[1].modifier ?? ''}${atoms[1].arraySuffix ?? ''}`;
+    }
+    return null;
+  }
+
+  if (atoms.length === 3) {
+    const w0 = plainPgWord(atoms[0]);
+    const w1 = plainPgWord(atoms[1]);
+    const w2 = unquotedPgWord(atoms[2]);
+    if (w0 === 'national' && (w1 === 'character' || w1 === 'char') && w2 === 'varying') {
+      return `character varying${atoms[2].modifier ?? ''}${atoms[2].arraySuffix ?? ''}`;
+    }
+    return null;
+  }
+
+  if (atoms.length === 4) {
+    const w0 = unquotedPgWord(atoms[0]);
+    const w1 = plainPgWord(atoms[1]);
+    const w2 = plainPgWord(atoms[2]);
+    const w3 = unquotedPgWord(atoms[3]);
+    if (
+      (w0 === 'timestamp' || w0 === 'time') &&
+      !atoms[0].arraySuffix &&
+      (w1 === 'with' || w1 === 'without') &&
+      w2 === 'time' &&
+      w3 === 'zone' &&
+      !atoms[3].modifier
+    ) {
+      return `${w0}${atoms[0].modifier ?? ''} ${w1} time zone${atoms[3].arraySuffix ?? ''}`;
+    }
+    if (
+      plainPgWord(atoms[0]) === 'interval' &&
+      w1 !== null &&
+      PG_INTERVAL_RANGE_START_FIELDS.has(w1) &&
+      w2 === 'to' &&
+      w3 !== null &&
+      PG_INTERVAL_RANGE_END_FIELDS.has(w3)
+    ) {
+      return `interval ${w1} to ${w3}${atoms[3].modifier ?? ''}${atoms[3].arraySuffix ?? ''}`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extract the canonical parenthesized input-type signature for a PostgreSQL routine
+ * (stripping parameter names, DEFAULT clauses, and function OUT parameters).
+ * Used both for overload identity matching and for exact-signature `DROP FUNCTION`/`DROP PROCEDURE`.
+ * Returns `null` when the signature is missing or cannot be parsed safely.
+ */
+export function formatPostgresRoutineDropSignature(
+  rawArgs: string | undefined,
+  kind: 'function' | 'procedure' = 'function',
+): string | null {
+  if (rawArgs === undefined) return null;
+  let inner = rawArgs.trim();
+  if (inner.startsWith('(') && inner.endsWith(')')) {
+    let depth = 0;
+    let inQuote: "'" | '"' | null = null;
+    let wrapsWhole = true;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (inQuote) {
+        if (ch === inQuote) {
+          if (inner[i + 1] === inQuote) {
+            i++;
+            continue;
+          }
+          inQuote = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        inQuote = ch;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < inner.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (inQuote || depth !== 0) return null;
+    if (wrapsWhole) inner = inner.slice(1, -1).trim();
+  }
+  if (!inner) return '()';
+
+  const segments: string[] = [];
+  let depth = 0;
+  let inQuote: "'" | '"' | null = null;
+  let current = '';
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inQuote) {
+      current += ch;
+      if (ch === inQuote) {
+        if (inner[i + 1] === inQuote) {
+          current += inner[++i];
+          continue;
+        }
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      inQuote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ';' || (ch === '-' && inner[i + 1] === '-') || (ch === '/' && inner[i + 1] === '*')) {
+      return null;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      if (depth === 0) return null;
+      depth--;
+    } else if (ch === ',' && depth === 0) {
+      segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (inQuote || depth !== 0) return null;
+  segments.push(current.trim());
+
+  const argTypes: string[] = [];
+  for (const rawSeg of segments) {
+    if (!rawSeg) return null;
+
+    // Strip optional top-level DEFAULT / = clause.
+    let seg = rawSeg;
+    let d = 0;
+    let q: "'" | '"' | null = null;
+    for (let i = 0; i < rawSeg.length; i++) {
+      const ch = rawSeg[i];
+      if (q) {
+        if (ch === q) {
+          if (rawSeg[i + 1] === q) {
+            i++;
+            continue;
+          }
+          q = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        q = ch;
+        continue;
+      }
+      if (ch === '(') d++;
+      else if (ch === ')') d = Math.max(0, d - 1);
+      else if (d === 0) {
+        if (ch === '=') {
+          seg = rawSeg.slice(0, i).trim();
+          break;
+        }
+        if (i > 0 && /\s/.test(ch) && /^\s+DEFAULT\b/i.test(rawSeg.slice(i))) {
+          seg = rawSeg.slice(0, i).trim();
+          break;
+        }
+      }
+    }
+    if (!seg) return null;
+
+    let mode: 'IN' | 'OUT' | 'INOUT' | 'VARIADIC' = 'IN';
+    const modeMatch = seg.match(/^(INOUT|IN|OUT|VARIADIC)\s+([\s\S]+)$/i);
+    if (modeMatch) {
+      mode = modeMatch[1].toUpperCase() as 'IN' | 'OUT' | 'INOUT' | 'VARIADIC';
+      seg = modeMatch[2].trim();
+    }
+
+    const atoms = parsePgParamAtoms(seg);
+    if (!atoms || atoms.length === 0) return null;
+
+    let typeSql: string | null = null;
+    if (atoms.length === 1) {
+      typeSql = formatSinglePgAtom(atoms[0]);
+    } else {
+      typeSql = formatMultiWordPgType(atoms);
+      if (!typeSql && atoms[0].identParts.length === 1 && !atoms[0].modifier && !atoms[0].arraySuffix) {
+        const rest = atoms.slice(1);
+        typeSql = rest.length === 1 ? formatSinglePgAtom(rest[0]) : formatMultiWordPgType(rest);
+      }
+    }
+    if (!typeSql) return null;
+
+    if (mode === 'OUT') {
+      // OUT parameters are excluded from PostgreSQL function identity,
+      // while PostgreSQL 14+ procedures include OUT parameters in their signature.
+      if (kind === 'procedure') {
+        argTypes.push(`OUT ${typeSql}`);
+      }
+      continue;
+    }
+
+    argTypes.push(typeSql);
+  }
+
+  return `(${argTypes.join(', ')})`;
+}
+
 /**
  * Resolve the DROP object kind for a routine. Only BigQuery uses `DROP TABLE FUNCTION`
  * for table-valued functions; Databricks and other engines use `DROP FUNCTION`.
@@ -343,6 +743,9 @@ export function canDropRoutineObject(
   }
   if (engine === 'trino' || engine === 'prestosql') {
     return formatTrinoRoutineDropSignature(routine?.arguments) !== null;
+  }
+  if (engine && resolveEngineFamily(engine as DatabaseEngineId) === 'postgres') {
+    return formatPostgresRoutineDropSignature(routine?.arguments, routine?.kind) !== null;
   }
   return true;
 }
@@ -422,6 +825,15 @@ export function buildEngineDropObjectSql(opts: {
     const sig = formatTrinoRoutineDropSignature(routineSignature);
     if (!sig) {
       throw new Error('Dropping a Trino/PrestoSQL routine requires a valid argument-type signature.');
+    }
+    formattedSig = sig;
+  } else if (isRoutineKind && isPostgresRoutineEngine(dialect, engine)) {
+    const sig = formatPostgresRoutineDropSignature(
+      routineSignature,
+      kind === 'procedure' ? 'procedure' : 'function',
+    );
+    if (!sig) {
+      throw new Error('Dropping a PostgreSQL routine requires a valid argument-type signature.');
     }
     formattedSig = sig;
   }
