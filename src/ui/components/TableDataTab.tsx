@@ -10,7 +10,7 @@
  * - Floating Pending Changes Bar with Undo/Redo, Preview SQL (Monaco diff), Commit (atomic tx), and Discard
  */
 
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   PluginDataGrid,
   PluginPopover,
@@ -46,7 +46,13 @@ export interface TableDataTabProps {
   session: ActiveSession;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onUpdateTab: (patch: Partial<TableDataTabState>) => void;
-  onReload: (opts?: { page?: number; pageSize?: number; whereClause?: string; sort?: TableDataTabState['sort'] }) => void;
+  onReload: (opts?: {
+    page?: number;
+    pageSize?: number;
+    whereClause?: string;
+    sort?: TableDataTabState['sort'];
+    preservePending?: boolean;
+  }) => void;
   onOpenStructure: () => void;
   onAnalyzeInBi?: () => void;
   onOpenImport: () => void;
@@ -88,7 +94,6 @@ export function TableDataTab({
   const [colsOpen, setColsOpen] = useState(false);
   const [distinctOpen, setDistinctOpen] = useState(false);
   const [distinctCol, setDistinctCol] = useState('');
-  const [autoRefreshSec, setAutoRefreshSec] = useState(0);
   const [bulkCol, setBulkCol] = useState('');
   const [bulkValue, setBulkValue] = useState('');
   const [bulkNull, setBulkNull] = useState(false);
@@ -96,13 +101,21 @@ export function TableDataTab({
   const colsAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
   const distinctAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
 
+  const autoRefreshSec = tab.autoRefreshSec ?? 0;
+  const hasPending = hasPendingGridEdits(tab);
+  const onReloadRef = useRef(onReload);
+  onReloadRef.current = onReload;
+  const loadingRef = useRef(tab.loading);
+  loadingRef.current = tab.loading;
+
   useEffect(() => {
-    if (autoRefreshSec <= 0) return;
+    if (autoRefreshSec <= 0 || hasPending) return;
     const timer = setInterval(() => {
-      onReload();
+      if (loadingRef.current) return;
+      onReloadRef.current({ preservePending: true });
     }, autoRefreshSec * 1000);
     return () => clearInterval(timer);
-  }, [autoRefreshSec, onReload]);
+  }, [autoRefreshSec, hasPending, tab.id]);
 
   const readOnly = Boolean(session.connection.readOnly);
   const isEditable = !readOnly && session.family !== 'clickhouse';
@@ -205,7 +218,6 @@ export function TableDataTab({
   const dirtyCount = Object.keys(tab.dirtyCells).length;
   const insertCount = tab.insertedRows.length;
   const deleteCount = tab.deletedRowIndices.length;
-  const hasPending = hasPendingGridEdits(tab);
   const canUndo = (tab.undoStack?.length ?? 0) > 0;
   const canRedo = (tab.redoStack?.length ?? 0) > 0;
   const hiddenSet = useMemo(() => new Set(tab.hiddenColumns ?? []), [tab.hiddenColumns]);
@@ -736,14 +748,21 @@ export function TableDataTab({
             aria-label={t('Auto Refresh')}
             className="ndb-mono ndb-select-sm"
             value={autoRefreshSec}
-            onChange={(e) => setAutoRefreshSec(Number(e.currentTarget.value) || 0)}
-            title={t('Auto Refresh')}
+            onChange={(e) => onUpdateTab({ autoRefreshSec: Number(e.currentTarget.value) || 0 })}
+            title={
+              hasPending && autoRefreshSec > 0
+                ? t('Auto Refresh paused while pending changes exist')
+                : t('Auto Refresh')
+            }
           >
             <option value={0}>{t('Auto: Off')}</option>
-            <option value={2}>2s</option>
-            <option value={5}>5s</option>
-            <option value={10}>10s</option>
-            <option value={30}>30s</option>
+            {[2, 5, 10, 30].map((sec) => (
+              <option key={sec} value={sec}>
+                {hasPending && autoRefreshSec === sec
+                  ? t('Auto: {sec}s (Paused)', { sec })
+                  : t('Auto: {sec}s', { sec })}
+              </option>
+            ))}
           </select>
 
           <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={onOpenStructure}>

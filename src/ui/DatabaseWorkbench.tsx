@@ -246,6 +246,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
   tabsRef.current = tabs;
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
+  const tableReloadSeqRef = useRef<Record<string, number>>({});
 
   const notify = useCallback((level: ToastNotice['level'], message: string) => {
     const id = uid('toast');
@@ -517,12 +518,22 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
   const reloadTableTab = useCallback(
     async (
       tabId: string,
-      opts?: { page?: number; pageSize?: number; whereClause?: string; sort?: TableDataTabState['sort'] },
+      opts?: {
+        page?: number;
+        pageSize?: number;
+        whereClause?: string;
+        sort?: TableDataTabState['sort'];
+        preservePending?: boolean;
+      },
     ) => {
       const tab = tabsRef.current.find((item): item is TableDataTabState => item.id === tabId && item.kind === 'table');
       if (!tab) return;
+      if (opts?.preservePending && (hasPendingGridEdits(tab) || tab.loading)) return;
       const sess = sessionsRef.current[tab.connectionId];
       if (!sess || !isRelationalDriver(sess.driver)) return;
+
+      const seq = (tableReloadSeqRef.current[tabId] ?? 0) + 1;
+      tableReloadSeqRef.current[tabId] = seq;
 
       const page = opts?.page ?? tab.page;
       const pageSize = opts?.pageSize ?? tab.pageSize;
@@ -543,6 +554,15 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             ? Promise.resolve(tab.structure)
             : loadTableStructureForCache(tab.connectionId, tab.database, tab.schema, tab.table),
         ]);
+        if (tableReloadSeqRef.current[tabId] !== seq) return;
+        const latestTab = tabsRef.current.find(
+          (item): item is TableDataTabState => item.id === tabId && item.kind === 'table',
+        );
+        if (!latestTab) return;
+        if (opts?.preservePending && hasPendingGridEdits(latestTab)) {
+          updateTab<TableDataTabState>(tabId, { loading: false });
+          return;
+        }
         updateTab<TableDataTabState>(tabId, {
           loading: false,
           structure: structure ?? tab.structure,
@@ -566,6 +586,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
           dirty: false,
         });
       } catch (err) {
+        if (tableReloadSeqRef.current[tabId] !== seq) return;
         checkDisconnect(tab.connectionId, err);
         updateTab<TableDataTabState>(tabId, {
           loading: false,
@@ -627,6 +648,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         selectedRowIndices: [],
         undoStack: [],
         redoStack: [],
+        autoRefreshSec: 0,
       };
       appendTab(tab);
       setTimeout(() => void reloadTableTab(tab.id, initialWhere !== undefined ? { page: 1, whereClause: initialWhere } : undefined), 0);
@@ -2302,6 +2324,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
           undoStack: [],
           redoStack: [],
           dirty: false,
+          autoRefreshSec: 0,
         };
         appendTab(clone);
       }
@@ -3490,6 +3513,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   >
                 {activeTab.kind === 'sql' ? (
                   <SqlQueryTab
+                    key={activeTab.id}
                     tab={activeTab}
                     session={activeSession}
                     completionSchema={activeCompletionSchema}
@@ -3675,6 +3699,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   />
                 ) : activeTab.kind === 'table' ? (
                   <TableDataTab
+                    key={activeTab.id}
                     tab={activeTab}
                     session={activeSession}
                     t={t}
@@ -3802,6 +3827,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   />
                 ) : activeTab.kind === 'structure' ? (
                   <StructureDesignerTab
+                    key={activeTab.id}
                     tab={activeTab}
                     session={activeSession}
                     t={t}
@@ -3898,6 +3924,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   />
                 ) : activeTab.kind === 'objectDef' ? (
                   <ObjectDefTab
+                    key={activeTab.id}
                     tab={activeTab}
                     session={activeSession}
                     t={t}
@@ -3927,6 +3954,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   />
                 ) : activeTab.kind === 'er' ? (
                   <ErDiagramTab
+                    key={activeTab.id}
                     tab={activeTab}
                     t={t}
                     onUpdateTab={(patch) => updateTab<ErDiagramTabState>(activeTab.id, patch)}
