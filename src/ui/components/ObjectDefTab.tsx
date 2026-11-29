@@ -17,6 +17,7 @@ import {
   buildRoutineExecutionSql,
   buildSequenceAlterSql,
   buildTriggerToggleSql,
+  canGenerateRoutineExecutionSql,
   parseRoutineParameters,
 } from '../../sql/routineSql';
 import { engineToMonacoLanguage, engineToSqlDialect } from '../sessionManager';
@@ -63,28 +64,40 @@ export function ObjectDefTab({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const isRoutine = tab.objectKind === 'function' || tab.objectKind === 'procedure';
+  const routineKind = tab.objectKind === 'procedure' ? 'procedure' : 'function';
   const isViewLike = tab.objectKind === 'view' || tab.objectKind === 'materialized_view';
   const strippedDefHead = tab.definition.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '').trim();
-  const isBodyOnlyView = isViewLike && (!strippedDefHead || /^(?:SELECT|WITH|VALUES|TABLE)\b/i.test(strippedDefHead));
+  const isBodyOnlyView = isViewLike && !/^(?:CREATE|ALTER)\b/i.test(strippedDefHead);
   const canEditSource = !readOnly && !isBodyOnlyView;
-  const canExecuteRoutine = isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined);
   const parsedParams = useMemo(
-    () => (canExecuteRoutine ? parseRoutineParameters(tab.arguments, dialect) : []),
-    [canExecuteRoutine, tab.arguments, dialect],
+    () => (isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined)
+      ? parseRoutineParameters(tab.arguments, dialect)
+      : []),
+    [isRoutine, session.family, tab.arguments, dialect],
   );
+  const canExecuteRoutine = isRoutine && canGenerateRoutineExecutionSql({
+    family: session.family,
+    engine: session.connection.engine,
+    kind: routineKind,
+    argumentsText: tab.arguments,
+    returnType: tab.returnType,
+    params: parsedParams,
+  });
 
   const generatedCallSql = useMemo(() => {
     if (!canExecuteRoutine) return '';
     return buildRoutineExecutionSql({
       dialect,
+      engine: session.connection.engine,
       db: tab.database,
       schema: tab.schema,
       name: tab.name,
-      kind: tab.objectKind === 'procedure' ? 'procedure' : 'function',
+      kind: routineKind,
+      returnType: tab.returnType,
       params: parsedParams,
       values: paramValues,
     });
-  }, [canExecuteRoutine, dialect, tab.database, tab.schema, tab.name, tab.objectKind, parsedParams, paramValues]);
+  }, [canExecuteRoutine, dialect, session.connection.engine, tab.database, tab.schema, tab.name, routineKind, tab.returnType, parsedParams, paramValues]);
 
   const runActionSql = async (sql: string, label: string) => {
     if (!onExecuteSql) {

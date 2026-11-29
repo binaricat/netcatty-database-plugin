@@ -30,9 +30,10 @@ export function parseRoutineParameters(
   const inner = text.startsWith('(') && text.endsWith(')') ? text.slice(1, -1).trim() : text;
   if (!inner) return [];
 
-  // Split by top-level commas (respecting nested parens e.g. DECIMAL(10, 2))
+  // Split by top-level commas (respecting nested parens e.g. DECIMAL(10, 2) and angle brackets e.g. STRUCT<a INT64, b STRING>)
   const parts: string[] = [];
   let depth = 0;
+  let angleDepth = 0;
   let inQuote: string | null = null;
   let current = '';
   for (let i = 0; i < inner.length; i++) {
@@ -49,7 +50,9 @@ export function parseRoutineParameters(
     }
     if (ch === '(') depth++;
     else if (ch === ')') depth = Math.max(0, depth - 1);
-    else if (ch === ',' && depth === 0) {
+    else if (ch === '<') angleDepth++;
+    else if (ch === '>') angleDepth = Math.max(0, angleDepth - 1);
+    else if (ch === ',' && depth === 0 && angleDepth === 0) {
       if (current.trim()) parts.push(current.trim());
       current = '';
       continue;
@@ -110,11 +113,38 @@ function coerceRoutineValue(raw: string | undefined, dataType: string): CellValu
   if (/^(BOOL|BOOLEAN|BIT)\b/.test(upper)) {
     return trimmed === '1' || /^true$/i.test(trimmed);
   }
-  if (/^(INT|BIGINT|SMALLINT|TINYINT|INTEGER|NUMERIC|DECIMAL|REAL|FLOAT|DOUBLE|MONEY)/.test(upper)) {
+  if (/^(INT|BIGINT|SMALLINT|TINYINT|INTEGER|NUMERIC|BIGNUMERIC|NUMBER|DECIMAL|REAL|FLOAT|DOUBLE|MONEY)/.test(upper)) {
     const n = Number(trimmed);
     if (Number.isFinite(n)) return n;
   }
   return trimmed;
+}
+
+const HTTP_SQL_EXECUTABLE_ROUTINE_ENGINES = new Set([
+  'bigquery',
+  'databricks',
+  'snowflake',
+  'trino',
+  'prestosql',
+]);
+
+/** Determine whether buildRoutineExecutionSql can generate a valid call for this engine and routine metadata. */
+export function canGenerateRoutineExecutionSql(opts: {
+  family?: string;
+  engine?: string;
+  kind: 'function' | 'procedure';
+  argumentsText?: string;
+  returnType?: string;
+  params?: readonly ParsedRoutineParam[];
+}): boolean {
+  if (opts.family !== 'http_sql') return true;
+  if (opts.argumentsText === undefined) return false;
+  if (!opts.engine || !HTTP_SQL_EXECUTABLE_ROUTINE_ENGINES.has(opts.engine)) return false;
+  if (opts.params?.some((p) => p.mode !== 'IN')) return false;
+  if ((opts.engine === 'trino' || opts.engine === 'prestosql') && /^TABLE\b/i.test((opts.returnType ?? '').trim())) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -123,14 +153,59 @@ function coerceRoutineValue(raw: string | undefined, dataType: string): CellValu
  */
 export function buildRoutineExecutionSql(opts: {
   dialect: SqlDialect;
+  engine?: string;
   db: string;
   schema: string;
   name: string;
   kind: 'function' | 'procedure';
+  returnType?: string;
   params: readonly ParsedRoutineParam[];
   values: Record<string, string>;
 }): string {
-  const { dialect, db, schema, name, kind, params, values } = opts;
+  const { dialect, engine, db, schema, name, kind, returnType, params, values } = opts;
+
+  if (engine === 'bigquery' || engine === 'databricks') {
+    const qName = [db, schema, name]
+      .filter(Boolean)
+      .map((part) => quoteIdent(part, 'mysql'))
+      .join('.');
+    const argExprs = params
+      .filter((p) => p.mode === 'IN')
+      .map((p) => quoteSqlLiteral(coerceRoutineValue(values[p.name], p.dataType), 'mysql'));
+    if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
+    if (/^TABLE\b/i.test((returnType ?? '').trim())) {
+      return `SELECT * FROM ${qName}(${argExprs.join(', ')});`;
+    }
+    return `SELECT ${qName}(${argExprs.join(', ')}) AS result;`;
+  }
+
+  if (engine === 'snowflake') {
+    const qName = [db, schema, name]
+      .filter(Boolean)
+      .map((part) => quoteIdent(part, 'postgres'))
+      .join('.');
+    const argExprs = params
+      .filter((p) => p.mode === 'IN')
+      .map((p) => quoteSqlLiteral(coerceRoutineValue(values[p.name], p.dataType), 'postgres'));
+    if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
+    if (/^TABLE\b/i.test((returnType ?? '').trim())) {
+      return `SELECT * FROM TABLE(${qName}(${argExprs.join(', ')}));`;
+    }
+    return `SELECT ${qName}(${argExprs.join(', ')}) AS result;`;
+  }
+
+  if (engine === 'trino' || engine === 'prestosql') {
+    const qName = [db, schema, name]
+      .filter(Boolean)
+      .map((part) => quoteIdent(part, 'trino'))
+      .join('.');
+    const argExprs = params
+      .filter((p) => p.mode === 'IN')
+      .map((p) => quoteSqlLiteral(coerceRoutineValue(values[p.name], p.dataType), 'trino'));
+    if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
+    return `SELECT ${qName}(${argExprs.join(', ')}) AS result;`;
+  }
+
   const qName = qualifiedTableName(db, schema, name, dialect);
 
   if (dialect === 'mysql') {

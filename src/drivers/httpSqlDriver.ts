@@ -3337,12 +3337,15 @@ export class HttpSqlDriver implements RelationalDriver {
           const head = stripLeadingComments(rawDef);
           if (/^(?:CREATE|ALTER)\b/i.test(head)) {
             definition = rawDef;
-          } else {
+          } else if (this._engine === 'databricks') {
             const qView = [targetDb, targetSchema, viewName]
               .filter(Boolean)
               .map((part) => quoteIdent(part, identDialect))
               .join('.');
-            definition = `CREATE OR REPLACE VIEW ${qView} AS\n${stripTrailingSemicolon(rawDef)};`;
+            definition = `ALTER VIEW ${qView} AS\n${stripTrailingSemicolon(rawDef)};`;
+          } else {
+            // Keep body-only view definitions read-only on engines where CREATE OR REPLACE would drop grants/properties.
+            definition = rawDef;
           }
         }
         return {
@@ -3457,12 +3460,13 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
     return routineRows.map((row) => {
       const name = String(row[0]);
       const specificName = row[4] ? String(row[4]) : name;
+      const rawRoutineType = String(row[1] ?? '').toUpperCase();
       return {
         name,
         database: targetDb,
         schema: targetSchema,
-        kind: String(row[1]).toUpperCase() === 'PROCEDURE' ? 'procedure' : 'function',
-        returnType: row[2] ? String(row[2]) : undefined,
+        kind: rawRoutineType === 'PROCEDURE' ? 'procedure' : 'function',
+        returnType: row[2] ? String(row[2]) : (rawRoutineType.includes('TABLE') ? 'TABLE' : undefined),
         definition: row[3] ? String(row[3]) : undefined,
         arguments: paramsBySpecific !== null ? (paramsBySpecific.get(specificName) ?? []).join(', ') : undefined,
       };
