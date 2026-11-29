@@ -34,8 +34,10 @@ import {
 } from '../drivers/sqlDialect';
 import {
   buildEngineDropObjectSql,
+  formatPostgresRoutineDropSignature,
   formatSnowflakeRoutineDropSignature,
   formatTrinoRoutineDropSignature,
+  isPostgresRoutineEngine,
   resolveRoutineDropKind,
 } from './routineSql';
 
@@ -213,7 +215,11 @@ function resolveSnapshotEngine(snap: SchemaSnapshot): DatabaseEngineId | undefin
   return undefined;
 }
 
-function normalizeRoutineSignature(routine: RoutineSummary, engine?: DatabaseEngineId): string {
+function normalizeRoutineSignature(
+  routine: RoutineSummary,
+  dialect: SqlDialect,
+  engine?: DatabaseEngineId,
+): string {
   if (routine.arguments === undefined) return '';
   if (engine === 'snowflake') {
     const sfSig = formatSnowflakeRoutineDropSignature(routine.arguments);
@@ -221,6 +227,9 @@ function normalizeRoutineSignature(routine: RoutineSummary, engine?: DatabaseEng
   } else if (engine === 'trino' || engine === 'prestosql') {
     const trinoSig = formatTrinoRoutineDropSignature(routine.arguments);
     if (trinoSig) return trinoSig;
+  } else if (isPostgresRoutineEngine(dialect, engine)) {
+    const pgSig = formatPostgresRoutineDropSignature(routine.arguments, routine.kind);
+    if (pgSig) return pgSig;
   }
   const trimmed = routine.arguments.replace(/\s+/g, ' ').trim();
   if (!trimmed) return '()';
@@ -251,13 +260,226 @@ function routineIdentityKey(
   if (!supportsRoutineOverloading(dialect, engine)) {
     return `${routine.kind}:${routine.name}`;
   }
-  const sig = normalizeRoutineSignature(routine, engine);
+  const sig = normalizeRoutineSignature(routine, dialect, engine);
   return sig ? `${routine.kind}:${routine.name}${sig}` : `${routine.kind}:${routine.name}`;
 }
 
-function routineDisplayName(routine: RoutineSummary, engine?: DatabaseEngineId): string {
-  const sig = normalizeRoutineSignature(routine, engine);
+function routineDisplayName(
+  routine: RoutineSummary,
+  dialect: SqlDialect,
+  engine?: DatabaseEngineId,
+): string {
+  const sig = normalizeRoutineSignature(routine, dialect, engine);
   return sig ? `${routine.name}${sig}` : routine.name;
+}
+
+function skipSqliteWsAndComments(sql: string, start: number): number | null {
+  let i = start;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      if (end < 0) return null;
+      i = end + 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function inspectSingleSqliteStatement(sql: string): {
+  valid: boolean;
+  hasSemicolon: boolean;
+  endsInLineComment: boolean;
+} {
+  let i = 0;
+  let seenSemi = false;
+  let endsInLineComment = false;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      if (ch === '\n') endsInLineComment = false;
+      i++;
+      continue;
+    }
+    if (ch === '-' && sql[i + 1] === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      endsInLineComment = i >= sql.length;
+      continue;
+    }
+    if (ch === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      if (end < 0) return { valid: false, hasSemicolon: false, endsInLineComment: false };
+      endsInLineComment = false;
+      i = end + 2;
+      continue;
+    }
+    if (seenSemi) return { valid: false, hasSemicolon: false, endsInLineComment: false };
+    endsInLineComment = false;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      i++;
+      let closed = false;
+      while (i < sql.length) {
+        if (sql[i] === ch) {
+          if (sql[i + 1] === ch) {
+            i += 2;
+            continue;
+          }
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return { valid: false, hasSemicolon: false, endsInLineComment: false };
+      continue;
+    }
+    if (ch === '[') {
+      const end = sql.indexOf(']', i + 1);
+      if (end < 0) return { valid: false, hasSemicolon: false, endsInLineComment: false };
+      i = end + 1;
+      continue;
+    }
+    if (ch === ';') {
+      seenSemi = true;
+      i++;
+      continue;
+    }
+    i++;
+  }
+  return { valid: true, hasSemicolon: seenSemi, endsInLineComment };
+}
+
+function readSqliteKeyword(sql: string, pos: number): { word: string; end: number } | null {
+  const start = skipSqliteWsAndComments(sql, pos);
+  if (start === null || start >= sql.length) return null;
+  if (!/[A-Za-z_]/.test(sql[start])) return null;
+  let end = start + 1;
+  while (end < sql.length && /[A-Za-z0-9_$]/.test(sql[end])) end++;
+  return { word: sql.slice(start, end).toUpperCase(), end };
+}
+
+function readSqliteIdentifier(
+  sql: string,
+  pos: number,
+): { start: number; end: number; name: string } | null {
+  const start = skipSqliteWsAndComments(sql, pos);
+  if (start === null || start >= sql.length) return null;
+  const ch = sql[start];
+  if (ch === '"' || ch === '`') {
+    let i = start + 1;
+    let name = '';
+    while (i < sql.length) {
+      if (sql[i] === ch) {
+        if (sql[i + 1] === ch) {
+          name += ch;
+          i += 2;
+          continue;
+        }
+        return { start, end: i + 1, name };
+      }
+      name += sql[i++];
+    }
+    return null;
+  }
+  if (ch === '[') {
+    const end = sql.indexOf(']', start + 1);
+    if (end < 0) return null;
+    return { start, end: end + 1, name: sql.slice(start + 1, end) };
+  }
+  if (/[A-Za-z_\u0080-\uFFFF]/.test(ch)) {
+    let end = start + 1;
+    while (end < sql.length && /[A-Za-z0-9_$\u0080-\uFFFF]/.test(sql[end])) end++;
+    return { start, end, name: sql.slice(start, end) };
+  }
+  return null;
+}
+
+/**
+ * Preserve an original SQLite `CREATE TABLE (...)` statement (including `STRICT`,
+ * `WITHOUT ROWID`, generated columns, collations, conflict clauses, etc.) while
+ * safely qualifying (or unqualifying for `main`) the table target for `targetSchema`.
+ * Returns `null` when the DDL cannot be safely qualified so callers mark the migration manual.
+ */
+function tryQualifySqliteCreateTableDdl(
+  createDdl: string,
+  targetSchema: string,
+  expectedTableName: string,
+): string | null {
+  const trimmed = createDdl.trim();
+  if (!trimmed) return null;
+  const stmtInfo = inspectSingleSqliteStatement(trimmed);
+  if (!stmtInfo.valid) return null;
+
+  const createKw = readSqliteKeyword(trimmed, 0);
+  if (!createKw || createKw.word !== 'CREATE') return null;
+
+  // Reject TEMP / TEMPORARY / VIRTUAL tables; keep them manual rather than rewriting or weakening.
+  const tableKw = readSqliteKeyword(trimmed, createKw.end);
+  if (!tableKw || tableKw.word !== 'TABLE') return null;
+
+  let cursor = tableKw.end;
+  const maybeIf = readSqliteKeyword(trimmed, cursor);
+  if (maybeIf?.word === 'IF') {
+    const notKw = readSqliteKeyword(trimmed, maybeIf.end);
+    const existsKw = notKw?.word === 'NOT' ? readSqliteKeyword(trimmed, notKw.end) : null;
+    if (!existsKw || existsKw.word !== 'EXISTS') return null;
+    cursor = existsKw.end;
+  }
+
+  const firstIdent = readSqliteIdentifier(trimmed, cursor);
+  if (!firstIdent) return null;
+
+  const afterFirst = skipSqliteWsAndComments(trimmed, firstIdent.end);
+  if (afterFirst === null) return null;
+
+  const nameStart = firstIdent.start;
+  let nameEnd = firstIdent.end;
+  let hasSchemaPrefix = false;
+  let parsedTableName = firstIdent.name;
+
+  if (trimmed[afterFirst] === '.') {
+    hasSchemaPrefix = true;
+    const secondIdent = readSqliteIdentifier(trimmed, afterFirst + 1);
+    if (!secondIdent) return null;
+    nameEnd = secondIdent.end;
+    parsedTableName = secondIdent.name;
+  }
+
+  if (parsedTableName.toLowerCase() !== expectedTableName.toLowerCase()) {
+    return null;
+  }
+
+  const afterName = skipSqliteWsAndComments(trimmed, nameEnd);
+  if (afterName === null || trimmed[afterName] !== '(') {
+    return null;
+  }
+
+  const normalizedTargetSchema = targetSchema.trim();
+  const isMainTarget = !normalizedTargetSchema || normalizedTargetSchema.toLowerCase() === 'main';
+  let result: string;
+  if (isMainTarget) {
+    result = hasSchemaPrefix
+      ? `${trimmed.slice(0, nameStart)}${quoteIdent(expectedTableName, 'sqlite')}${trimmed.slice(nameEnd)}`
+      : trimmed;
+  } else {
+    const qualified = `${quoteIdent(normalizedTargetSchema, 'sqlite')}.${quoteIdent(expectedTableName, 'sqlite')}`;
+    result = `${trimmed.slice(0, nameStart)}${qualified}${trimmed.slice(nameEnd)}`;
+  }
+
+  if (stmtInfo.hasSemicolon) return result;
+  return stmtInfo.endsInLineComment ? `${result}\n;` : `${result};`;
 }
 
 function tryBuildCreateTableDdl(
@@ -338,41 +560,55 @@ export function diffSchemas(
         .filter((c) => c.isPrimaryKey)
         .sort((a, b) => (a.primaryKeyOrdinal ?? 0) - (b.primaryKeyOrdinal ?? 0))
         .map((c) => c.name);
-      const built =
-        sameNamespace && rightTable.createDdl && rightTable.createDdl.trim().length > 0
-          ? {
-              sql: [
-                rightTable.createDdl.trim().endsWith(';')
-                  ? rightTable.createDdl.trim()
-                  : `${rightTable.createDdl.trim()};`,
-              ],
-            }
-          : tryBuildCreateTableDdl(dialect, targetDb, targetSchema, {
-              name: rightTable.table,
-              ...(pkCols.length > 0 ? { primaryKey: pkCols } : {}),
-              columns: rightTable.columns.map((c) => ({
-                name: c.name,
-                dataType: c.dataType,
-                nullable: c.nullable,
-                defaultValue: c.defaultValue,
-                isPrimaryKey: c.isPrimaryKey,
-                isAutoIncrement: c.isAutoIncrement,
-                comment: c.comment ?? undefined,
-              })),
-              foreignKeys: rightTable.foreignKeys.map((fk) => ({
-                name: fk.name,
-                columns: fk.columns,
-                referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema),
-                referencedTable: fk.referencedTable,
-                referencedColumns: fk.referencedColumns,
-                onDelete: fk.onDelete,
-                onUpdate: fk.onUpdate,
-              })),
-              checkConstraints: (rightTable.checkConstraints ?? []).map((chk) => ({
-                name: chk.name,
-                expression: chk.expression,
-              })),
-            });
+      const rawCreateDdl = rightTable.createDdl?.trim() ?? '';
+      let built: { sql: string[]; requiresManualRebuild?: boolean; manualNote?: string };
+      if (dialect === 'sqlite' && rawCreateDdl.length > 0) {
+        const qualifiedDdl = tryQualifySqliteCreateTableDdl(rawCreateDdl, targetSchema, rightTable.table);
+        built = qualifiedDdl
+          ? { sql: [qualifiedDdl] }
+          : {
+              sql: [],
+              requiresManualRebuild: true,
+              manualNote: `Original SQLite CREATE TABLE DDL for ${rightTable.table} could not be safely qualified for target schema "${targetSchema || 'main'}"; migrate manually to preserve table semantics.`,
+            };
+      } else if (sameNamespace && rawCreateDdl.length > 0) {
+        built = {
+          sql: [rawCreateDdl.endsWith(';') ? rawCreateDdl : `${rawCreateDdl};`],
+        };
+      } else if (rightTable.hasGeneratedColumns) {
+        built = {
+          sql: [],
+          requiresManualRebuild: true,
+          manualNote: `Table ${rightTable.table} has generated columns that cannot be reproduced from partial metadata; migrate manually with its original CREATE TABLE DDL.`,
+        };
+      } else {
+        built = tryBuildCreateTableDdl(dialect, targetDb, targetSchema, {
+          name: rightTable.table,
+          ...(pkCols.length > 0 ? { primaryKey: pkCols } : {}),
+          columns: rightTable.columns.map((c) => ({
+            name: c.name,
+            dataType: c.dataType,
+            nullable: c.nullable,
+            defaultValue: c.defaultValue,
+            isPrimaryKey: c.isPrimaryKey,
+            isAutoIncrement: c.isAutoIncrement,
+            comment: c.comment ?? undefined,
+          })),
+          foreignKeys: rightTable.foreignKeys.map((fk) => ({
+            name: fk.name,
+            columns: fk.columns,
+            referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema),
+            referencedTable: fk.referencedTable,
+            referencedColumns: fk.referencedColumns,
+            onDelete: fk.onDelete,
+            onUpdate: fk.onUpdate,
+          })),
+          checkConstraints: (rightTable.checkConstraints ?? []).map((chk) => ({
+            name: chk.name,
+            expression: chk.expression,
+          })),
+        });
+      }
       migrationStatements.push(...built.sql);
       items.push({
         id: `table:add:${name}`,
@@ -834,7 +1070,7 @@ export function diffSchemas(
   );
   for (const [key, rr] of rightRoutines) {
     const lr = leftRoutines.get(key);
-    const display = routineDisplayName(rr, routineKeyEngine);
+    const display = routineDisplayName(rr, dialect, routineKeyEngine);
     const rawDef = rr.definition?.trim() ?? '';
     const hasCompleteDdl = isCompleteRoutineCreateDdl(rawDef);
     const canEmitRoutineDdl = hasCompleteDdl && sameNamespace;
@@ -851,7 +1087,7 @@ export function diffSchemas(
       (normDef(lr.definition) !== normDef(rr.definition) ||
         (lr.arguments !== undefined &&
           rr.arguments !== undefined &&
-          normalizeRoutineSignature(lr, routineKeyEngine) !== normalizeRoutineSignature(rr, routineKeyEngine)) ||
+          normalizeRoutineSignature(lr, dialect, routineKeyEngine) !== normalizeRoutineSignature(rr, dialect, routineKeyEngine)) ||
         (lr.returnType !== undefined &&
           rr.returnType !== undefined &&
           lr.returnType.trim().toLowerCase() !== rr.returnType.trim().toLowerCase()));
@@ -893,7 +1129,7 @@ export function diffSchemas(
   }
   for (const [key, lr] of leftRoutines) {
     if (!rightRoutines.has(key)) {
-      const display = routineDisplayName(lr, routineKeyEngine);
+      const display = routineDisplayName(lr, dialect, routineKeyEngine);
       const dropKind: DropObjectKind = resolveRoutineDropKind(targetEngine, lr);
       const dropDialect: SqlDialect =
         targetEngine === 'snowflake' || targetEngine === 'trino' || targetEngine === 'prestosql'
