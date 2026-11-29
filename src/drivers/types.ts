@@ -438,6 +438,7 @@ export interface ViewSummary {
   schema: string;
   database: string;
   definition?: string;
+  readOnlyDefinition?: boolean;
   isMaterialized?: boolean;
   comment?: string;
 }
@@ -912,6 +913,7 @@ export type DropObjectKind =
 
 export interface SchemaSnapshot {
   dialect: SqlDialect;
+  engine?: DatabaseEngineId;
   database: string;
   schema: string;
   tables: TableStructure[];

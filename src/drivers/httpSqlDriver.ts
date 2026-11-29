@@ -3324,12 +3324,17 @@ export class HttpSqlDriver implements RelationalDriver {
           `SELECT table_name, view_definition FROM ${infoSchema}${where} ORDER BY table_name`,
           { database: targetDb || undefined, schema: targetSchema || undefined },
         );
-        return (res.results[0]?.rows ?? []).map((r) => ({
-          name: String(r[0]),
-          schema: targetSchema || 'default',
-          database: targetDb,
-          definition: r[1] ? String(r[1]) : undefined,
-        }));
+        return (res.results[0]?.rows ?? []).map((r) => {
+          const rawDef = r[1] ? String(r[1]).trim() : '';
+          const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+          return {
+            name: String(r[0]),
+            schema: targetSchema || 'default',
+            database: targetDb,
+            definition: rawDef || undefined,
+            ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+          };
+        });
       } catch {
         return [];
       }
@@ -3342,12 +3347,17 @@ export class HttpSqlDriver implements RelationalDriver {
           `SELECT table_name, view_definition FROM information_schema.views WHERE table_schema = '${escapeSqlString(effectiveDb)}' ORDER BY table_name`,
           { database: effectiveDb },
         );
-        return (res.results[0]?.rows ?? []).map((r) => ({
-          name: String(r[0]),
-          schema: effectiveDb,
-          database: effectiveDb,
-          definition: r[1] ? String(r[1]) : undefined,
-        }));
+        return (res.results[0]?.rows ?? []).map((r) => {
+          const rawDef = r[1] ? String(r[1]).trim() : '';
+          const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+          return {
+            name: String(r[0]),
+            schema: effectiveDb,
+            database: effectiveDb,
+            definition: rawDef || undefined,
+            ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+          };
+        });
       } catch {
         return [];
       }
@@ -3366,11 +3376,13 @@ export class HttpSqlDriver implements RelationalDriver {
         const rawDef = row[1] ? String(row[1]).trim() : '';
         // Keep body-only view definitions read-only on Snowflake and Databricks:
         // information_schema.views does not preserve grants/properties or original name-resolution context.
+        const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
         return {
           name: viewName,
           database: targetDb,
           schema: targetSchema,
           definition: rawDef || undefined,
+          ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
         };
       });
     }
@@ -4393,7 +4405,10 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
   }
 
   diffSchemas(leftSchema: SchemaSnapshot, rightSchema: SchemaSnapshot): SchemaDiffResult {
-    return runSchemaDiff(leftSchema, rightSchema);
+    return runSchemaDiff(
+      { ...leftSchema, engine: leftSchema.engine ?? this._engine },
+      { ...rightSchema, engine: rightSchema.engine ?? this._engine },
+    );
   }
 
   /** Helper exposing resolved base endpoint URL for diagnostics/tests. */

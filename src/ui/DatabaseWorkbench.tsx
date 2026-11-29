@@ -4260,6 +4260,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                           const structs = await Promise.all(tbls.map((tb) => drv.getTableStructure(db, sch, tb.name)));
                           return {
                             dialect: engineToSqlDialect(sess.connection.engine),
+                            engine: drv.engine,
                             database: db,
                             schema: sch,
                             tables: structs,
