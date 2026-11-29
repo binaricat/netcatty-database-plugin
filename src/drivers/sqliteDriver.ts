@@ -457,7 +457,9 @@ export class SqliteDriver implements RelationalDriver {
     const createSql = ddlRes.results[0]?.rows[0]?.[1]
       ? String(ddlRes.results[0].rows[0][1]) + ';'
       : '';
-    const hasAutoInc = /AUTOINCREMENT/i.test(createSql);
+    const ddlTokens = safeSqliteSchemaTokens(createSql);
+    const hasAutoInc = hasSqlitePrimaryKeyAutoIncrement(ddlTokens);
+    const hasPkDesc = schemaTokenSequence(ddlTokens, 'PRIMARY', 'KEY', 'DESC');
 
     const fkRes = await this.query(`PRAGMA ${qSchema}.foreign_key_list(${qTable})`);
     const fkMap = new Map<number, ForeignKeyStructure>();
@@ -496,7 +498,7 @@ export class SqliteDriver implements RelationalDriver {
       const pkOrd = Number(r[5] ?? 0);
       const rawType = r[2] !== null && r[2] !== undefined ? String(r[2]).trim() : '';
       const colName = String(r[1]);
-      const isSingleIntegerPk = pkCount === 1 && pkOrd > 0 && /^INTEGER$/i.test(rawType);
+      const isSingleIntegerPk = pkCount === 1 && pkOrd > 0 && /^INTEGER$/i.test(rawType) && !hasPkDesc;
       return {
         name: colName,
         dataType: rawType || 'ANY',
@@ -640,6 +642,7 @@ export class SqliteDriver implements RelationalDriver {
     );
     if (wasInTx && explicitTransaction) throw new Error('Finish the current transaction before applying a table rebuild.');
     const foreignKeys = this.assertOpen().exec('PRAGMA foreign_keys')[0]?.values[0]?.[0];
+    const legacyAlterTable = this.assertOpen().exec('PRAGMA legacy_alter_table')[0]?.values[0]?.[0];
     if (!wasInTx && !explicitTransaction) await this.beginTransaction();
     let checkedFkInBatch = false;
     try {
@@ -657,7 +660,7 @@ export class SqliteDriver implements RelationalDriver {
         const res = await this.query(stmt);
         for (const r of res.results) {
           affectedRows += r.affectedRows;
-          if (/^PRAGMA\s+(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?foreign_key_check\b/i.test(stripSqliteLeadingComments(r.sql))) {
+          if (/^PRAGMA\s+(?:(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*)\s*\.\s*)?foreign_key_check\b/i.test(stripSqliteLeadingComments(r.sql))) {
             checkedFkInBatch = true;
             if (r.rows.length > 0) {
               throw new Error('The table rebuild would violate foreign key constraints.');
@@ -682,7 +685,10 @@ export class SqliteDriver implements RelationalDriver {
       }
       throw err;
     } finally {
-      if (!wasInTx) this.assertOpen().run(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`);
+      if (!wasInTx) {
+        this.assertOpen().run(`PRAGMA foreign_keys = ${foreignKeys ? 'ON' : 'OFF'}`);
+        this.assertOpen().run(`PRAGMA legacy_alter_table = ${legacyAlterTable ? 'ON' : 'OFF'}`);
+      }
     }
   }
 
@@ -721,15 +727,62 @@ export class SqliteDriver implements RelationalDriver {
       const structureForRebuild = liveHasGenerated && !currentStructure.hasGeneratedColumns
         ? { ...currentStructure, hasGeneratedColumns: true }
         : currentStructure;
+      const escTable = table.replaceAll("'", "''");
       const triggers = this.assertOpen().exec(
-        `SELECT sql FROM ${qSchema}.sqlite_master WHERE type = 'trigger' AND tbl_name = '${table.replaceAll("'", "''")}'`,
+        `SELECT sql FROM ${qSchema}.sqlite_master WHERE type = 'trigger' AND LOWER(tbl_name) = LOWER('${escTable}')`,
       )[0]?.values.map((row) => qualifySqliteCreateObjectSql(String(row[0]), targetSchema, 'trigger')) ?? [];
       if (triggers.length && (diff.renameColumns?.length || diff.dropColumns?.length || diff.renameTableTo)) {
         throw new Error('Rebuilding a table with triggers while renaming or dropping columns is unsupported. Edit its DDL explicitly.');
       }
+      const tempTriggers = targetSchema === 'temp'
+        ? []
+        : (this.assertOpen().exec(
+            `SELECT sql FROM "temp".sqlite_master WHERE type = 'trigger' AND LOWER(tbl_name) = LOWER('${escTable}')`,
+          )[0]?.values.map((row) => String(row[0])) ?? []);
+      if (tempTriggers.length > 0) {
+        const schemas = (this.assertOpen().exec('PRAGMA database_list')[0]?.values ?? [])
+          .map((row) => String(row[1] ?? ''))
+          .filter((sch) => sch && sch !== targetSchema);
+        const otherSchemas = Array.from(new Set(['temp', ...schemas]));
+        const hasSameNameInOtherSchema = otherSchemas.some((sch) => {
+          const rows = this.assertOpen().exec(
+            `SELECT 1 FROM ${quoteIdent(sch, 'sqlite')}.sqlite_master WHERE type IN ('table', 'view') AND LOWER(name) = LOWER('${escTable}') LIMIT 1`,
+          )[0]?.values;
+          return Boolean(rows && rows.length > 0);
+        });
+        if (
+          targetSchema !== 'main' ||
+          hasSameNameInOtherSchema ||
+          diff.renameColumns?.length ||
+          diff.dropColumns?.length ||
+          diff.renameTableTo
+        ) {
+          throw new Error('Rebuilding a table with temporary triggers cannot be replayed safely. Drop and recreate temporary triggers explicitly.');
+        }
+        triggers.push(...tempTriggers.map((sql) => qualifySqliteCreateObjectSql(sql, 'temp', 'trigger')));
+      }
+      const viewChecks: string[] = [];
+      if (diff.renameColumns?.length || diff.dropColumns?.length || diff.renameTableTo) {
+        const viewSchemas = targetSchema === 'temp' ? ['temp'] : [targetSchema, 'temp'];
+        for (const vSch of viewSchemas) {
+          const qVSch = quoteIdent(vSch, 'sqlite');
+          const viewRows = this.assertOpen().exec(
+            `SELECT name FROM ${qVSch}.sqlite_master WHERE type = 'view'`,
+          )[0]?.values ?? [];
+          for (const row of viewRows) {
+            const checkSql = `EXPLAIN SELECT * FROM ${qVSch}.${quoteIdent(String(row[0]), 'sqlite')};`;
+            try {
+              this.assertOpen().exec(checkSql);
+              viewChecks.push(checkSql);
+            } catch {
+              // Ignore pre-existing broken views so they do not block unrelated rebuilds.
+            }
+          }
+        }
+      }
       const statements = buildSqliteTableRebuildDdl(db, targetSchema, table, structureForRebuild, diff);
       const fkCheckIdx = statements.findIndex((s) => /^PRAGMA\s+.*foreign_key_check\b/i.test(stripSqliteLeadingComments(s)));
-      statements.splice(fkCheckIdx >= 0 ? fkCheckIdx : statements.length - 2, 0, ...triggers);
+      statements.splice(fkCheckIdx >= 0 ? fkCheckIdx : statements.length - 2, 0, ...triggers, ...viewChecks);
       return statements;
     }
     return buildAlterTableDdl('sqlite', db, targetSchema, table, diff);
@@ -840,11 +893,31 @@ function isSimpleSingleColumnUniqueIndex(index: IndexStructure, columnName: stri
   return true;
 }
 
+function safeSqliteSchemaTokens(sql: string): string[] {
+  if (!sql) return [];
+  try {
+    return sqliteSchemaTokens(sql);
+  } catch {
+    return [];
+  }
+}
+
+function hasSqlitePrimaryKeyAutoIncrement(tokens: readonly string[]): boolean {
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i] !== 'PRIMARY' || tokens[i + 1] !== 'KEY') continue;
+    let j = i + 2;
+    if (tokens[j] === 'ASC' || tokens[j] === 'DESC') j++;
+    if (tokens[j] === 'ON' && tokens[j + 1] === 'CONFLICT' && j + 2 < tokens.length) j += 3;
+    if (tokens[j] === 'AUTOINCREMENT') return true;
+  }
+  return false;
+}
+
 function qualifySqliteCreateObjectSql(sql: string, schema: string, kind: 'index' | 'trigger'): string {
   const trimmed = sql.trim();
   const withSemi = trimmed.endsWith(';') ? trimmed : `${trimmed};`;
   if (!schema) return withSemi;
-  const tokenRe = /--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*|\./g;
+  const tokenRe = /--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*|\./g;
   const tokens: Array<{ text: string; upper: string; index: number }> = [];
   for (const match of withSemi.matchAll(tokenRe)) {
     const text = match[0];
@@ -870,7 +943,7 @@ function qualifySqliteCreateObjectSql(sql: string, schema: string, kind: 'index'
 
 /** Extract CHECK expressions from sqlite_master, keeping quoted text and nested calls intact. */
 export function parseSqliteCheckConstraints(sql: string): TableStructure['checkConstraints'] {
-  const tokens = [...sql.matchAll(/--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_]*|[()]|\S/g)]
+  const tokens = [...sql.matchAll(/--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*|[()]|\S/g)]
     .filter((token) => !token[0].startsWith('--') && !token[0].startsWith('/*'));
   const usedNames = new Set<string>();
   for (let i = 0; i < tokens.length - 1; i++) {
@@ -927,6 +1000,9 @@ export function buildSqliteTableRebuildDdl(
   ) {
     throw new Error('This SQLite table requires an explicit DDL migration to preserve generated columns, deferrable foreign keys, collation, conflict policies or table options.');
   }
+  if (schemaTokenSequence(tokens, 'PRIMARY', 'KEY', 'DESC')) {
+    throw new Error('This SQLite table requires an explicit DDL migration to preserve PRIMARY KEY DESC semantics.');
+  }
   const checks = current.checkConstraints.filter((check) => !diff.dropCheckConstraints?.includes(check.name));
   if (checks.length && (diff.renameColumns?.length || diff.dropColumns?.length)) {
     throw new Error('Rename or drop columns separately before rebuilding a table with CHECK constraints.');
@@ -963,7 +1039,9 @@ export function buildSqliteTableRebuildDdl(
   const tempTable = `__netcatty_rebuild_${table}`;
   const finalName = diff.renameTableTo || table;
 
-  const createTemp = buildCreateTableDdl('sqlite', db, targetSchema, {
+  const qOrig = `${qSchema}.${quoteIdent(table, 'sqlite')}`;
+  const qTemp = `${qSchema}.${quoteIdent(tempTable, 'sqlite')}`;
+  const rawCreateTemp = buildCreateTableDdl('sqlite', db, targetSchema, {
     name: tempTable,
     primaryKey: current.columns.filter((c) => c.isPrimaryKey && !dropSet.has(c.name))
       .sort((a, b) => (a.primaryKeyOrdinal ?? 0) - (b.primaryKeyOrdinal ?? 0))
@@ -979,6 +1057,10 @@ export function buildSqliteTableRebuildDdl(
       onUpdate: fk.onUpdate,
     })), ...(diff.addForeignKeys ?? [])],
   });
+  const unqualifiedTempPrefix = `CREATE TABLE ${quoteIdent(tempTable, 'sqlite')} (`;
+  const createTemp = targetSchema === 'main' && rawCreateTemp.startsWith(unqualifiedTempPrefix)
+    ? `CREATE TABLE ${qTemp} (${rawCreateTemp.slice(unqualifiedTempPrefix.length)}`
+    : rawCreateTemp;
 
   const origPkCols = current.columns.filter((c) => c.isPrimaryKey);
   const origIntPk = origPkCols.length === 1 &&
@@ -1010,8 +1092,6 @@ export function buildSqliteTableRebuildDdl(
     ...(rowidAlias ? [rowidAlias] : []),
     ...copyPairs.map((c) => quoteIdent(c.oldName, 'sqlite')),
   ].join(', ');
-  const qOrig = qualifiedTableName(db, targetSchema, table, 'sqlite');
-  const qTemp = qualifiedTableName(db, targetSchema, tempTable, 'sqlite');
 
   const stmts: string[] = [
     'PRAGMA foreign_keys = OFF;',
@@ -1035,7 +1115,9 @@ export function buildSqliteTableRebuildDdl(
 
   stmts.push(
     `DROP TABLE ${qOrig};`,
+    'PRAGMA legacy_alter_table = ON;',
     `ALTER TABLE ${qTemp} RENAME TO ${quoteIdent(finalName, 'sqlite')};`,
+    'PRAGMA legacy_alter_table = OFF;',
   );
 
   // Preserve automatic UNIQUE indexes as explicit indexes as well as user indexes.
