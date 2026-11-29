@@ -4748,7 +4748,7 @@ test('Round-11 A7, A8, A9, A10, A11: stale diff target guard, partial Data Compa
   });
   assert.equal(plainExplainAllow.action, 'allow');
 
-  // UI DBX visual contract check: zero corner radii and ReadOnlySessionControl-style lock/unlock toggle.
+  // UI visual contract check: zero corner radii and compact lock/unlock session toggle.
   const css = readFileSync('src/style.css', 'utf8');
   assert.match(css, /--plugin-radius:\s*0px;/);
   assert.match(css, /--plugin-radius-sm:\s*0px;/);
