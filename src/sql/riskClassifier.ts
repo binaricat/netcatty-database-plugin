@@ -4,7 +4,7 @@
  * (DROP, TRUNCATE, ALTER, DELETE/UPDATE without WHERE, FLUSHDB/FLUSHALL).
  */
 
-import type { SqlDialect } from '../drivers/types';
+import { resolveEngineFamily, type DatabaseEngineId, type SqlDialect } from '../drivers/types';
 import { splitSqlStatements } from './splitter';
 
 export type SqlRiskLevel = 'safe' | 'write' | 'destructive';
@@ -324,4 +324,59 @@ export function classifySqlRisk(
     destructiveReasons,
     statements,
   };
+}
+
+/**
+ * Returns true when `driver.explain(sql, analyze)` actually executes the statement
+ * on the server (e.g., PostgreSQL `EXPLAIN (ANALYZE, ...)`, MySQL `EXPLAIN ANALYZE`,
+ * SQL Server `SET STATISTICS PROFILE ON`, Trino/PrestoSQL `EXPLAIN ANALYZE`).
+ */
+export function explainExecutesStatement(
+  engine: string | undefined,
+  dialect: SqlDialect,
+  analyze: boolean,
+): boolean {
+  if (!analyze) return false;
+  if (engine) {
+    const family = resolveEngineFamily(engine as DatabaseEngineId);
+    if (family === 'postgres' || family === 'mysql' || family === 'mssql') {
+      return true;
+    }
+    if (engine === 'trino' || engine === 'prestosql') {
+      return true;
+    }
+    return false;
+  }
+  return dialect === 'postgres' || dialect === 'mysql' || dialect === 'mssql' || dialect === 'trino';
+}
+
+export type ExplainGuardDecision =
+  | { action: 'allow'; executesStatement: boolean; risk: SqlRiskAssessment }
+  | { action: 'block_readonly'; executesStatement: true; risk: SqlRiskAssessment }
+  | { action: 'confirm_destructive'; executesStatement: true; risk: SqlRiskAssessment };
+
+/**
+ * Evaluate whether an EXPLAIN / EXPLAIN ANALYZE request must be blocked by Read-Only
+ * mode or gated by the destructive-SQL confirmation drawer.
+ */
+export function evaluateExplainRiskGuard(opts: {
+  sql: string;
+  dialect: SqlDialect;
+  engine?: string;
+  analyze: boolean;
+  readOnly: boolean;
+  skipConfirm?: boolean;
+}): ExplainGuardDecision {
+  const executesStatement = explainExecutesStatement(opts.engine, opts.dialect, opts.analyze);
+  const risk = classifySqlRisk(opts.sql, opts.dialect);
+  if (!executesStatement) {
+    return { action: 'allow', executesStatement: false, risk };
+  }
+  if (opts.readOnly && risk.isWrite) {
+    return { action: 'block_readonly', executesStatement: true, risk };
+  }
+  if (!opts.skipConfirm && risk.level === 'destructive') {
+    return { action: 'confirm_destructive', executesStatement: true, risk };
+  }
+  return { action: 'allow', executesStatement: true, risk };
 }

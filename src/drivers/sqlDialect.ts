@@ -261,8 +261,12 @@ export function buildCreateTableDdl(
   }
   for (const fk of spec.foreignKeys ?? []) {
     const fkCols = fk.columns.map((c) => quoteIdent(c, dialect)).join(', ');
+    const refDb =
+      dialect === 'mysql' || dialect === 'clickhouse' || dialect === 'tdengine'
+        ? (fk.referencedSchema || db)
+        : db;
     const refTable = dialect === 'sqlite' ? quoteIdent(fk.referencedTable, dialect)
-      : qualifiedTableName(db, fk.referencedSchema ?? schema, fk.referencedTable, dialect);
+      : qualifiedTableName(refDb, fk.referencedSchema ?? schema, fk.referencedTable, dialect);
     const refCols = fk.referencedColumns.filter(Boolean).map((c) => quoteIdent(c, dialect)).join(', ');
     const refColsSql = refCols ? ` (${refCols})` : '';
     const constraintPrefix = fk.name ? `CONSTRAINT ${quoteIdent(fk.name, dialect)} ` : '';
@@ -555,8 +559,9 @@ IF ${defaultVar} IS NOT NULL EXEC(${dropSqlVar});`);
       const constraintName =
         fk.name || `fk_${currentTable}_${fk.columns.join('_')}_${fk.referencedTable}`;
       const srcCols = fk.columns.map((c) => quoteIdent(c, dialect)).join(', ');
+      const refDb = dialect === 'mysql' ? (fk.referencedSchema || db) : db;
       const refTbl = qualifiedTableName(
-        db,
+        refDb,
         fk.referencedSchema ?? schema,
         fk.referencedTable,
         dialect,

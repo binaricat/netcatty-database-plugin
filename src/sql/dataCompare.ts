@@ -15,6 +15,11 @@ export interface DataCompareOptions {
   ignoredColumns?: readonly string[];
   sourceRows: readonly DataCompareInputRow[];
   targetRows: readonly DataCompareInputRow[];
+  /** Optional total row counts reported by the source/target drivers to detect partial page samples. */
+  sourceTotalRows?: number;
+  targetTotalRows?: number;
+  /** Optional per-side row limit used when fetching a single-page sample. */
+  rowLimit?: number;
   /** When true, numeric strings like "42" equal number 42 and Date/ISO normalization is looser. Default true. */
   looseTypeEquality?: boolean;
 }
@@ -53,6 +58,13 @@ export interface DataCompareResult {
   ignoredOnlyCount: number;
   duplicateSourceKeys: string[];
   duplicateTargetKeys: string[];
+  /** True when either side only loaded a capped/first-page sample rather than the full table. */
+  isPartialSample: boolean;
+  sourceSampledRows: number;
+  targetSampledRows: number;
+  sourceTotalRows?: number;
+  targetTotalRows?: number;
+  rowLimit?: number;
 }
 
 export interface DataSyncSqlOptions {
@@ -78,6 +90,9 @@ export interface DataSyncPlan {
   deleteCount: number;
   statements: string[];
   sql: string;
+  isPartialSample: boolean;
+  deletesBlockedByPartialSample: boolean;
+  warning?: string;
 }
 
 /* ============================================================================
@@ -250,6 +265,16 @@ export function compareTableData(options: DataCompareOptions): DataCompareResult
     }
   }
 
+  const sourceSampledRows = options.sourceRows.length;
+  const targetSampledRows = options.targetRows.length;
+  const isPartialSample = Boolean(
+    (options.sourceTotalRows !== undefined && options.sourceTotalRows > sourceSampledRows) ||
+    (options.targetTotalRows !== undefined && options.targetTotalRows > targetSampledRows) ||
+    (options.rowLimit !== undefined &&
+      options.rowLimit > 0 &&
+      (sourceSampledRows >= options.rowLimit || targetSampledRows >= options.rowLimit)),
+  );
+
   return {
     columns,
     keyColumns: effectiveKeys,
@@ -261,6 +286,12 @@ export function compareTableData(options: DataCompareOptions): DataCompareResult
     ignoredOnlyCount,
     duplicateSourceKeys,
     duplicateTargetKeys,
+    isPartialSample,
+    sourceSampledRows,
+    targetSampledRows,
+    ...(options.sourceTotalRows !== undefined ? { sourceTotalRows: options.sourceTotalRows } : {}),
+    ...(options.targetTotalRows !== undefined ? { targetTotalRows: options.targetTotalRows } : {}),
+    ...(options.rowLimit !== undefined ? { rowLimit: options.rowLimit } : {}),
   };
 }
 
@@ -381,7 +412,11 @@ export function generateDataSyncSql(options: DataSyncSqlOptions): DataSyncPlan {
     }
   }
 
-  if (includeDeletes && deletes.length > 0) {
+  const isPartialSample = Boolean(diff.isPartialSample);
+  const deletesBlockedByPartialSample = isPartialSample;
+  const effectiveIncludeDeletes = deletesBlockedByPartialSample ? false : includeDeletes;
+
+  if (effectiveIncludeDeletes && deletes.length > 0) {
     for (const row of deletes) {
       const where = buildWhereClause(dialect, diff.keyColumns, row.keyValues);
       if (dialect === 'clickhouse') {
@@ -393,12 +428,23 @@ export function generateDataSyncSql(options: DataSyncSqlOptions): DataSyncPlan {
     }
   }
 
+  const warning = isPartialSample
+    ? `Partial first-page sample (${diff.sourceSampledRows}${diff.sourceTotalRows !== undefined ? `/${diff.sourceTotalRows}` : ''} source rows, ${diff.targetSampledRows}${diff.targetTotalRows !== undefined ? `/${diff.targetTotalRows}` : ''} target rows): DELETE statements are disabled because keys beyond the page limit are not loaded.`
+    : undefined;
+  const bodySql = statements.join('\n\n');
+  const sql = warning
+    ? (bodySql ? `-- WARNING: ${warning}\n\n${bodySql}` : `-- WARNING: ${warning}`)
+    : bodySql;
+
   return {
     dialect,
     insertCount,
     updateCount,
     deleteCount,
     statements,
-    sql: statements.join('\n\n'),
+    sql,
+    isPartialSample,
+    deletesBlockedByPartialSample,
+    ...(warning ? { warning } : {}),
   };
 }

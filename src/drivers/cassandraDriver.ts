@@ -942,20 +942,17 @@ export class CassandraDriver implements RelationalDriver {
   async listViews(db?: string, schema?: string): Promise<ViewSummary[]> {
     const ks = db || schema || this.activeKeyspace;
     if (!ks) return [];
-    try {
-      const res = await this.executeSingle(
-        `SELECT view_name, base_table_name, where_clause FROM system_schema.views WHERE keyspace_name = '${escapeCqlString(ks)}'`,
-      );
-      return res.rows.map((r) => ({
-        name: String(r[0]),
-        schema: ks,
-        database: ks,
-        isMaterialized: true,
-        definition: `Materialized view on ${String(r[1] ?? '')}${r[2] ? ` WHERE ${String(r[2])}` : ''}`,
-      }));
-    } catch {
-      return [];
-    }
+    const res = await this.executeSingle(
+      `SELECT view_name, base_table_name, where_clause FROM system_schema.views WHERE keyspace_name = '${escapeCqlString(ks)}'`,
+    );
+    return res.rows.map((r) => ({
+      name: String(r[0]),
+      schema: ks,
+      database: ks,
+      isMaterialized: true,
+      definition: `Materialized view on ${String(r[1] ?? '')}${r[2] ? ` WHERE ${String(r[2])}` : ''}`,
+      readOnlyDefinition: true,
+    }));
   }
 
   async listRoutines(db?: string, schema?: string): Promise<RoutineSummary[]> {
@@ -1179,12 +1176,24 @@ export class CassandraDriver implements RelationalDriver {
       const structure = await this.getTableStructure(ks, ks, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
+      let totalRows: number | undefined;
       if (includeData) {
         const browse = await this.browseTable(ks, ks, table, { page: 1, pageSize: 1000 });
         columns = browse.columns.map((c) => c.name);
         rows = browse.rows;
+        totalRows = browse.totalRows;
+        truncated = browse.totalRows > browse.rows.length || browse.rows.length >= 1000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({
+        structure,
+        columns,
+        rows,
+        truncated,
+        rowLimit: 1000,
+        totalRows,
+        truncationNote: truncated ? 'first-page sample only (page 1, max 1000 rows)' : undefined,
+      });
     }
     return generateSqlDump('cql', ks, ks, dumpTables, includeData);
   }

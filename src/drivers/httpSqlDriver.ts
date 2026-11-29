@@ -3283,84 +3283,74 @@ export class HttpSqlDriver implements RelationalDriver {
       const project = this.resolveBigQueryProject(targetDb);
       const dataset = targetSchema;
       if (!dataset) return [];
-      try {
-        const resp = await sendHttpRequest(
-          transport,
-          endpoint,
-          `/bigquery/v2/projects/${encodeURIComponent(project)}/datasets/${encodeURIComponent(dataset)}/tables`,
-          {
-            method: 'GET',
-            headers: this.buildBearerJsonHeaders(),
-            timeoutMs: config.timeoutMs ?? 15000,
-          },
-        );
-        if (resp.status >= 400) return [];
-        const parsed = decodeResponseJson<{
-          tables?: Array<{ tableReference?: { tableId?: string }; type?: string }>;
-        }>(resp);
-        return (parsed.tables ?? [])
-          .filter((t) => t.type === 'VIEW' || t.type === 'MATERIALIZED_VIEW')
-          .map((t) => ({
-            name: t.tableReference?.tableId || '',
-            schema: dataset,
-            database: project,
-            isMaterialized: t.type === 'MATERIALIZED_VIEW',
-          }))
-          .filter((v) => Boolean(v.name));
-      } catch {
-        return [];
+      const resp = await sendHttpRequest(
+        transport,
+        endpoint,
+        `/bigquery/v2/projects/${encodeURIComponent(project)}/datasets/${encodeURIComponent(dataset)}/tables`,
+        {
+          method: 'GET',
+          headers: this.buildBearerJsonHeaders(),
+          timeoutMs: config.timeoutMs ?? 15000,
+        },
+      );
+      if (resp.status >= 400) {
+        throw new Error(`BigQuery listViews failed with HTTP ${resp.status}`);
       }
+      const parsed = decodeResponseJson<{
+        tables?: Array<{ tableReference?: { tableId?: string }; type?: string }>;
+      }>(resp);
+      return (parsed.tables ?? [])
+        .filter((t) => t.type === 'VIEW' || t.type === 'MATERIALIZED_VIEW')
+        .map((t) => ({
+          name: t.tableReference?.tableId || '',
+          schema: dataset,
+          database: project,
+          isMaterialized: t.type === 'MATERIALIZED_VIEW',
+        }))
+        .filter((v) => Boolean(v.name));
     }
 
     if (this._engine === 'trino' || this._engine === 'prestosql') {
-      try {
-        const infoSchema = targetDb
-          ? `${quoteIdent(targetDb, 'trino')}.information_schema.views`
-          : 'information_schema.views';
-        const where = targetSchema
-          ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'`
-          : '';
-        const res = await this.query(
-          `SELECT table_name, view_definition FROM ${infoSchema}${where} ORDER BY table_name`,
-          { database: targetDb || undefined, schema: targetSchema || undefined },
-        );
-        return (res.results[0]?.rows ?? []).map((r) => {
-          const rawDef = r[1] ? String(r[1]).trim() : '';
-          const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
-          return {
-            name: String(r[0]),
-            schema: targetSchema || 'default',
-            database: targetDb,
-            definition: rawDef || undefined,
-            ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
-          };
-        });
-      } catch {
-        return [];
-      }
+      const infoSchema = targetDb
+        ? `${quoteIdent(targetDb, 'trino')}.information_schema.views`
+        : 'information_schema.views';
+      const where = targetSchema
+        ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'`
+        : '';
+      const res = await this.query(
+        `SELECT table_name, view_definition FROM ${infoSchema}${where} ORDER BY table_name`,
+        { database: targetDb || undefined, schema: targetSchema || undefined },
+      );
+      return (res.results[0]?.rows ?? []).map((r) => {
+        const rawDef = r[1] ? String(r[1]).trim() : '';
+        const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+        return {
+          name: String(r[0]),
+          schema: targetSchema || 'default',
+          database: targetDb,
+          definition: rawDef || undefined,
+          ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+        };
+      });
     }
 
     if (this._engine === 'databend') {
-      try {
-        const effectiveDb = targetDb || targetSchema || 'default';
-        const res = await this.query(
-          `SELECT table_name, view_definition FROM information_schema.views WHERE table_schema = '${escapeSqlString(effectiveDb)}' ORDER BY table_name`,
-          { database: effectiveDb },
-        );
-        return (res.results[0]?.rows ?? []).map((r) => {
-          const rawDef = r[1] ? String(r[1]).trim() : '';
-          const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
-          return {
-            name: String(r[0]),
-            schema: effectiveDb,
-            database: effectiveDb,
-            definition: rawDef || undefined,
-            ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
-          };
-        });
-      } catch {
-        return [];
-      }
+      const effectiveDb = targetDb || targetSchema || 'default';
+      const res = await this.query(
+        `SELECT table_name, view_definition FROM information_schema.views WHERE table_schema = '${escapeSqlString(effectiveDb)}' ORDER BY table_name`,
+        { database: effectiveDb },
+      );
+      return (res.results[0]?.rows ?? []).map((r) => {
+        const rawDef = r[1] ? String(r[1]).trim() : '';
+        const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+        return {
+          name: String(r[0]),
+          schema: effectiveDb,
+          database: effectiveDb,
+          definition: rawDef || undefined,
+          ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+        };
+      });
     }
 
     if (['snowflake', 'databricks'].includes(this._engine)) {
@@ -4391,6 +4381,8 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
       const structure = await this.getTableStructure(targetDb, targetSchema, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
+      let totalRows: number | undefined;
       if (includeData) {
         const browse = await this.browseTable(targetDb, targetSchema, table, {
           page: 1,
@@ -4398,8 +4390,18 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
         });
         columns = browse.columns.map((c) => c.name);
         rows = browse.rows;
+        totalRows = browse.totalRows;
+        truncated = browse.totalRows > browse.rows.length || browse.rows.length >= 1000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({
+        structure,
+        columns,
+        rows,
+        truncated,
+        rowLimit: 1000,
+        totalRows,
+        truncationNote: truncated ? 'first-page sample only (page 1, max 1000 rows)' : undefined,
+      });
     }
     return generateSqlDump(this.dialect, targetDb, targetSchema, dumpTables, includeData);
   }

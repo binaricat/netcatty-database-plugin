@@ -559,8 +559,20 @@ function formatMultiWordPgType(atoms: PgParamAtom[]): string | null {
 
 /**
  * Extract the canonical parenthesized input-type signature for a PostgreSQL routine
- * (stripping parameter names, DEFAULT clauses, and function OUT parameters).
- * Used both for overload identity matching and for exact-signature `DROP FUNCTION`/`DROP PROCEDURE`.
+ * (stripping parameter names, DEFAULT clauses, and OUT parameters for both functions
+ * and procedures, matching `pg_proc.proargtypes` uniqueness).
+ * Returns `null` when the signature is missing or cannot be parsed safely.
+ */
+export function formatPostgresRoutineIdentitySignature(
+  rawArgs: string | undefined,
+): string | null {
+  return formatPostgresRoutineDropSignature(rawArgs, 'function');
+}
+
+/**
+ * Extract the canonical parenthesized signature for a PostgreSQL `DROP FUNCTION` /
+ * `DROP PROCEDURE` statement (stripping parameter names, DEFAULT clauses, and function
+ * OUT parameters; procedures keep `OUT <type>` for exact `DROP PROCEDURE` syntax).
  * Returns `null` when the signature is missing or cannot be parsed safely.
  */
 export function formatPostgresRoutineDropSignature(

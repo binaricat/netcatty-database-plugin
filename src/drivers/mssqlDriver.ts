@@ -2355,13 +2355,15 @@ export class MssqlDriver implements RelationalDriver {
       const structure = await this.getTableStructure(targetDb, targetSchema, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
       if (includeData) {
         const qTable = qualifiedTableName(targetDb, targetSchema, table, 'mssql');
         const res = await this.query(`SELECT TOP (50000) * FROM ${qTable}`);
         columns = res.results[0]?.columns.map((c) => c.name) ?? columns;
         rows = res.results[0]?.rows ?? [];
+        truncated = Boolean(res.results[0]?.truncated) || rows.length >= 50000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({ structure, columns, rows, truncated, rowLimit: 50000 });
     }
     return generateSqlDump('mssql', targetDb, targetSchema, dumpTables, includeData);
   }

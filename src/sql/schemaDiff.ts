@@ -35,11 +35,24 @@ import {
 import {
   buildEngineDropObjectSql,
   formatPostgresRoutineDropSignature,
+  formatPostgresRoutineIdentitySignature,
   formatSnowflakeRoutineDropSignature,
   formatTrinoRoutineDropSignature,
   isPostgresRoutineEngine,
   resolveRoutineDropKind,
 } from './routineSql';
+
+function isGeneratedColumnExtra(extra: string | null | undefined): boolean {
+  if (!extra) return false;
+  const cleaned = extra.replace(/\bDEFAULT_GENERATED\b/gi, '');
+  return /\b(?:VIRTUAL|STORED|PERSISTENT)\s+GENERATED\b|\bGENERATED\b/i.test(cleaned);
+}
+
+function isUsableViewSqlBody(rawDef: string): boolean {
+  const cleaned = stripLeadingSqlComments(rawDef);
+  if (!cleaned) return false;
+  return /^(?:CREATE|SELECT|WITH|VALUES|TABLE|\()/i.test(cleaned);
+}
 
 function fkSignature(fk: ForeignKeyStructure): string {
   return `${fk.columns.join(',')}->${fk.referencedTable}(${fk.referencedColumns.join(',')})`;
@@ -260,7 +273,9 @@ function routineIdentityKey(
   if (!supportsRoutineOverloading(dialect, engine)) {
     return `${routine.kind}:${routine.name}`;
   }
-  const sig = normalizeRoutineSignature(routine, dialect, engine);
+  const sig = isPostgresRoutineEngine(dialect, engine)
+    ? (formatPostgresRoutineIdentitySignature(routine.arguments) ?? normalizeRoutineSignature(routine, dialect, engine))
+    : normalizeRoutineSignature(routine, dialect, engine);
   return sig ? `${routine.kind}:${routine.name}${sig}` : `${routine.kind}:${routine.name}`;
 }
 
@@ -535,9 +550,15 @@ export function diffSchemas(
   const remapForeignKeyReferencedSchema = (
     fk: ForeignKeyStructure,
     sourceTableSchema: string,
+    sourceTableDatabase?: string,
   ): string | undefined => {
-    const effectiveSourceSchema = sourceTableSchema || rightSchema.schema;
-    const effectiveTargetSchema = targetSchema || leftSchema.schema;
+    const dbIsSchema = dialect === 'mysql' || dialect === 'clickhouse' || dialect === 'tdengine';
+    const effectiveSourceSchema = dbIsSchema
+      ? (sourceTableDatabase || sourceTableSchema || rightSchema.database || rightSchema.schema)
+      : (sourceTableSchema || rightSchema.schema);
+    const effectiveTargetSchema = dbIsSchema
+      ? (targetDb || targetSchema || leftSchema.database || leftSchema.schema)
+      : (targetSchema || leftSchema.schema);
     if (!sameNamespace && effectiveTargetSchema && fk.referencedSchema === effectiveSourceSchema) {
       return effectiveTargetSchema;
     }
@@ -561,6 +582,10 @@ export function diffSchemas(
         .sort((a, b) => (a.primaryKeyOrdinal ?? 0) - (b.primaryKeyOrdinal ?? 0))
         .map((c) => c.name);
       const rawCreateDdl = rightTable.createDdl?.trim() ?? '';
+      const hasGeneratedColumns = Boolean(
+        rightTable.hasGeneratedColumns ||
+        rightTable.columns.some((c) => isGeneratedColumnExtra(c.extra)),
+      );
       let built: { sql: string[]; requiresManualRebuild?: boolean; manualNote?: string };
       if (dialect === 'sqlite' && rawCreateDdl.length > 0) {
         const qualifiedDdl = tryQualifySqliteCreateTableDdl(rawCreateDdl, targetSchema, rightTable.table);
@@ -575,11 +600,11 @@ export function diffSchemas(
         built = {
           sql: [rawCreateDdl.endsWith(';') ? rawCreateDdl : `${rawCreateDdl};`],
         };
-      } else if (rightTable.hasGeneratedColumns) {
+      } else if (hasGeneratedColumns) {
         built = {
           sql: [],
           requiresManualRebuild: true,
-          manualNote: `Table ${rightTable.table} has generated columns that cannot be reproduced from partial metadata; migrate manually with its original CREATE TABLE DDL.`,
+          manualNote: `Table ${rightTable.table} has generated columns that cannot be safely reproduced across schemas/databases from partial metadata; migrate manually with its original CREATE TABLE DDL.`,
         };
       } else {
         built = tryBuildCreateTableDdl(dialect, targetDb, targetSchema, {
@@ -597,7 +622,7 @@ export function diffSchemas(
           foreignKeys: rightTable.foreignKeys.map((fk) => ({
             name: fk.name,
             columns: fk.columns,
-            referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema),
+            referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema, rightTable.database),
             referencedTable: fk.referencedTable,
             referencedColumns: fk.referencedColumns,
             onDelete: fk.onDelete,
@@ -792,6 +817,20 @@ export function diffSchemas(
       };
 
       for (const c of addedColumns) {
+        if (isGeneratedColumnExtra(c.extra)) {
+          items.push({
+            id: `col:add:${name}.${c.name}`,
+            kind: 'column',
+            action: 'add',
+            table: name,
+            name: c.name,
+            summary: `Add column ${c.name} ${c.dataType} (requires manual rebuild)`,
+            sql: [],
+            requiresManualRebuild: true,
+            manualNote: `Column ${c.name} is a generated column (${c.extra}); migrate manually to preserve its generation expression.`,
+          });
+          continue;
+        }
         pushAlterDiffItem(
           {
             id: `col:add:${name}.${c.name}`,
@@ -820,6 +859,20 @@ export function diffSchemas(
       }
 
       for (const m of modifiedColumns) {
+        if (isGeneratedColumnExtra(m.before.extra) || isGeneratedColumnExtra(m.after.extra)) {
+          items.push({
+            id: `col:modify:${name}.${m.name}`,
+            kind: 'column',
+            action: 'modify',
+            table: name,
+            name: m.name,
+            summary: `Alter column ${m.name}: ${m.before.dataType} -> ${m.after.dataType} (requires manual rebuild)`,
+            sql: [],
+            requiresManualRebuild: true,
+            manualNote: `Column ${m.name} involves a generated column; migrate manually to preserve its generation expression.`,
+          });
+          continue;
+        }
         pushAlterDiffItem(
           {
             id: `col:modify:${name}.${m.name}`,
@@ -896,7 +949,7 @@ export function diffSchemas(
             addForeignKeys: [{
               name: fk.name,
               columns: fk.columns,
-              referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema),
+              referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema, rightTable.database),
               referencedTable: fk.referencedTable,
               referencedColumns: fk.referencedColumns,
               onDelete: fk.onDelete,
@@ -976,17 +1029,29 @@ export function diffSchemas(
     const isReadOnlyBody = isReadOnlyBodyOnlyView(rv, rightSchema);
     const qView = qualifiedTableName(targetDb, targetSchema, vName, dialect);
     const rawDef = rv.definition?.trim() ?? '';
-    const isRawCreateDdl = Boolean(rawDef) && /^CREATE\s+/i.test(stripLeadingSqlComments(rawDef));
-    const isCrossNamespaceCreateDdl = !sameNamespace && isRawCreateDdl;
-    const createStmt = rawDef
+    const cleanedDef = stripLeadingSqlComments(rawDef);
+    const hasUsableDef = isUsableViewSqlBody(rawDef);
+    const isRawCreateDdl = Boolean(cleanedDef) && /^CREATE\s+/i.test(cleanedDef);
+    const isCrossNamespaceView = !sameNamespace;
+    const requiresManualView = isReadOnlyBody || isCrossNamespaceView || !hasUsableDef;
+    const viewManualNote = !rawDef || !cleanedDef
+      ? `Definition unavailable for ${label} ${vName}; migrate manually.`
+      : !hasUsableDef
+        ? `View ${vName} only provides a non-executable summary ("${rawDef.slice(0, 80)}"); migrate manually with complete DDL.`
+        : isReadOnlyBody
+          ? 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges.'
+          : isRawCreateDdl
+            ? 'View DDL comes from a different database/schema namespace; review and qualify for the target schema manually.'
+            : 'View body comes from a different database/schema namespace and may reference source-schema tables; review and qualify dependencies manually.';
+    const createStmt = hasUsableDef
       ? isRawCreateDdl
         ? (rawDef.endsWith(';') ? rawDef : `${rawDef};`)
         : rv.isMaterialized
           ? `CREATE MATERIALIZED VIEW ${qView} AS\n${rawDef.replace(/;+\s*$/, '')};`
           : `CREATE OR REPLACE VIEW ${qView} AS\n${rawDef.replace(/;+\s*$/, '')};`
-      : `-- Missing definition for ${kind} ${vName}`;
+      : '';
     if (!lv) {
-      if (isReadOnlyBody || isCrossNamespaceCreateDdl) {
+      if (requiresManualView) {
         items.push({
           id: `${kind}:add:${vName}`,
           kind,
@@ -996,16 +1061,14 @@ export function diffSchemas(
           summary: `Create ${label} ${vName} (manual migration required)`,
           sql: [],
           requiresManualRebuild: true,
-          manualNote: isReadOnlyBody
-            ? 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges.'
-            : 'View DDL comes from a different database/schema namespace; review and qualify for the target schema manually.',
+          manualNote: viewManualNote,
         });
       } else {
         migrationStatements.push(createStmt);
         items.push({ id: `${kind}:add:${vName}`, kind, action: 'add', table: vName, name: vName, summary: `Create ${label} ${vName}`, sql: [createStmt] });
       }
     } else if (normDef(lv.definition) !== normDef(rv.definition)) {
-      if (isReadOnlyBody || isCrossNamespaceCreateDdl) {
+      if (requiresManualView) {
         items.push({
           id: `${kind}:modify:${vName}`,
           kind,
@@ -1015,9 +1078,7 @@ export function diffSchemas(
           summary: `Update ${label} ${vName} (manual migration required)`,
           sql: [],
           requiresManualRebuild: true,
-          manualNote: isReadOnlyBody
-            ? 'Body-only view definition is read-only; migrate manually to preserve view properties, context, and privileges (e.g. COPY GRANTS).'
-            : 'View DDL comes from a different database/schema namespace; review and qualify for the target schema manually.',
+          manualNote: viewManualNote,
         });
       } else {
         const stmts = rv.isMaterialized
@@ -1291,6 +1352,10 @@ export interface TableDumpData {
   structure: TableStructure;
   columns: string[];
   rows: CellValue[][];
+  truncated?: boolean;
+  rowLimit?: number;
+  totalRows?: number;
+  truncationNote?: string;
 }
 
 export function generateSqlDump(
@@ -1300,13 +1365,30 @@ export function generateSqlDump(
   tables: TableDumpData[],
   includeData = true,
 ): string {
+  const truncatedTables = includeData ? tables.filter((item) => item.truncated) : [];
   const lines: string[] = [
     `-- Netcatty Database SQL Dump`,
     `-- Dialect: ${dialect}`,
     `-- Database: ${database}${schema ? ` / Schema: ${schema}` : ''}`,
     `-- Generated: ${new Date().toISOString()}`,
-    '',
   ];
+  if (truncatedTables.length > 0) {
+    const summaryList = truncatedTables
+      .map((item) => {
+        const limitPart = item.rowLimit ? `limit ${item.rowLimit}` : 'row cap reached';
+        const totalPart =
+          item.totalRows !== undefined && item.totalRows > item.rows.length
+            ? ` of ~${item.totalRows} total`
+            : '';
+        return `${item.structure.table} (${item.rows.length}${totalPart} rows exported; ${item.truncationNote || limitPart})`;
+      })
+      .join(', ');
+    lines.push(
+      `-- WARNING: SQL dump data is TRUNCATED (incomplete) for ${truncatedTables.length} table(s): ${summaryList}.`,
+      `-- WARNING: Additional rows were omitted; do not treat this dump as a complete backup.`,
+    );
+  }
+  lines.push('');
 
   for (const item of tables) {
     const { structure, columns, rows } = item;
@@ -1337,6 +1419,20 @@ export function generateSqlDump(
       for (const row of rows) {
         const vals = row.map((v) => quoteSqlLiteral(v, dialect)).join(', ');
         lines.push(`INSERT INTO ${qTable} (${qCols}) VALUES (${vals});`);
+      }
+      if (item.truncated) {
+        const reason = item.truncationNote
+          ? item.truncationNote
+          : item.rowLimit
+            ? `row cap ${item.rowLimit} reached`
+            : 'row limit reached';
+        const totalHint =
+          item.totalRows !== undefined && item.totalRows > rows.length
+            ? ` (reported total ~${item.totalRows} rows)`
+            : '';
+        lines.push(
+          `-- WARNING: Table ${structure.table} dump truncated at ${rows.length} row(s)${totalHint}: ${reason}; remaining rows were omitted.`,
+        );
       }
       lines.push('');
     }

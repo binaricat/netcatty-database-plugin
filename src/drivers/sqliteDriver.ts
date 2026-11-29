@@ -214,6 +214,24 @@ export class SqliteDriver implements RelationalDriver {
     return this.db;
   }
 
+  /**
+   * Probe actual SQLite autocommit / transaction state (sql.js does not expose
+   * sqlite3_get_autocommit). A deferred BEGIN immediately followed by ROLLBACK
+   * is a no-op when not in a transaction, and throws "within a transaction"
+   * without disturbing uncommitted writes when a transaction is active.
+   */
+  private syncTransactionState(db: Database): boolean {
+    try {
+      db.run('BEGIN');
+      db.run('ROLLBACK');
+      this._inTransaction = false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this._inTransaction = /within a transaction/i.test(msg);
+    }
+    return this._inTransaction;
+  }
+
   async query(sql: string, options?: QueryOptions): Promise<MultiQueryResult> {
     const db = this.assertOpen();
     const maxRows = options?.maxRows ?? 10000;
@@ -225,7 +243,14 @@ export class SqliteDriver implements RelationalDriver {
     for (let i = 0; i < statements.length; i++) {
       const stSql = statements[i];
       const stStart = performance.now();
-      const stmt = db.prepare(stSql);
+      let stmt: ReturnType<Database['prepare']>;
+      try {
+        stmt = db.prepare(stSql);
+      } catch (err) {
+        if (this._inTransaction) this.syncTransactionState(db);
+        throw err;
+      }
+      let stepFailed = false;
       try {
         if (options?.params && options.params.length > 0 && statements.length === 1) {
           stmt.bind(options.params.map((p) => (typeof p === 'boolean' ? (p ? 1 : 0) : p)));
@@ -266,8 +291,14 @@ export class SqliteDriver implements RelationalDriver {
           truncated,
           commandTag: upper.split(/\s+/)[0] || 'OK',
         });
+      } catch (err) {
+        stepFailed = true;
+        throw err;
       } finally {
         stmt.free();
+        if (stepFailed && this._inTransaction) {
+          this.syncTransactionState(db);
+        }
       }
     }
 
@@ -641,7 +672,7 @@ export class SqliteDriver implements RelationalDriver {
   async applyBatchMutations(sqlStatements: readonly string[]): Promise<BatchMutationApplyResult> {
     const started = performance.now();
     let affectedRows = 0;
-    const wasInTx = this._inTransaction;
+    const wasInTx = this._inTransaction ? this.syncTransactionState(this.assertOpen()) : false;
     const explicitTransaction = sqlStatements.some((sql) =>
       splitSqlStatements(sql, 'sqlite').some((s) => /^BEGIN\b/i.test(stripSqliteLeadingComments(s.sql))),
     );
@@ -695,9 +726,10 @@ export class SqliteDriver implements RelationalDriver {
         executionMs: Math.round(performance.now() - started),
       };
     } catch (err) {
+      if (this._inTransaction) this.syncTransactionState(this.assertOpen());
       if (!wasInTx && this._inTransaction) {
         await this.rollbackTransaction().catch(() => {
-          this._inTransaction = false;
+          this.syncTransactionState(this.assertOpen());
         });
       }
       throw err;
@@ -938,13 +970,15 @@ export class SqliteDriver implements RelationalDriver {
       const structure = await this.getTableStructure(db, targetSchema, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
       if (includeData) {
         const qTable = qualifiedTableName(db, targetSchema, table, 'sqlite');
         const res = await this.query(`SELECT * FROM ${qTable}`, { maxRows: 50000 });
         columns = res.results[0]?.columns.map((c) => c.name) ?? columns;
         rows = res.results[0]?.rows ?? [];
+        truncated = Boolean(res.results[0]?.truncated);
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({ structure, columns, rows, truncated, rowLimit: 50000 });
     }
     return generateSqlDump('sqlite', db || this.dbLabel, targetSchema, dumpTables, includeData);
   }

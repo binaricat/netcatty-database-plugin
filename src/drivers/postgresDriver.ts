@@ -1617,13 +1617,15 @@ export class PostgresDriver implements RelationalDriver {
       const structure = await this.getTableStructure(db, schema, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
       if (includeData) {
         const qTable = qualifiedTableName(db, schema, table, 'postgres');
         const res = await this.query(`SELECT * FROM ${qTable}`, { maxRows: 50000 });
         columns = res.results[0]?.columns.map((c) => c.name) ?? columns;
         rows = res.results[0]?.rows ?? [];
+        truncated = Boolean(res.results[0]?.truncated) || rows.length >= 50000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({ structure, columns, rows, truncated, rowLimit: 50000 });
     }
     return generateSqlDump('postgres', db || this.config?.database || 'postgres', schema, dumpTables, includeData);
   }
