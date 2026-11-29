@@ -7,6 +7,7 @@ import { ClickHouseDriver, parseClickHouseCheckConstraints } from '../src/driver
 import { CassandraDriver } from '../src/drivers/cassandraDriver';
 import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
+import { PostgresDriver } from '../src/drivers/postgresDriver';
 import { buildAlterTableDdl, buildCreateTableDdl, joinSqlScriptStatements } from '../src/drivers/sqlDialect';
 import type { ColumnStructure, RelationalDriver, SchemaSnapshot } from '../src/drivers/types';
 import { diffSchemas, diffSourceToTarget, loadSchemaSnapshotForDiff } from '../src/sql/schemaDiff';
@@ -16,6 +17,7 @@ import {
   buildRoutineExecutionSql,
   canDropRoutineObject,
   canGenerateRoutineExecutionSql,
+  formatPostgresRoutineDropSignature,
   formatSnowflakeRoutineDropSignature,
   formatTrinoRoutineDropSignature,
   parseRoutineParameters,
@@ -3877,4 +3879,344 @@ test('Round-9 SQLite cross-table trigger rebuild fingerprint and SQL Server mult
     const declMatches = batch.match(/DECLARE\s+@ndb_default\b/gi) ?? [];
     assert.ok(declMatches.length <= 1, `Exported preview batch declared @ndb_default more than once:\n${batch}`);
   }
+});
+
+test('Round-10 P1 #1: PostgreSQL routine identity uses input types (not param names) and drops require exact signatures', async (t) => {
+  // 1. Signature formatter strips parameter names, DEFAULTs, and function OUT params while handling PG multi-word types.
+  assert.equal(formatPostgresRoutineDropSignature('a integer, b text'), '(integer, text)');
+  assert.equal(formatPostgresRoutineDropSignature('x integer, y text'), '(integer, text)');
+  assert.equal(formatPostgresRoutineDropSignature('integer, text'), '(integer, text)');
+  assert.equal(formatPostgresRoutineDropSignature(''), '()');
+  assert.equal(formatPostgresRoutineDropSignature('()'), '()');
+  assert.equal(formatPostgresRoutineDropSignature(undefined), null);
+  assert.equal(formatPostgresRoutineDropSignature('a integer; DROP TABLE users'), null);
+  assert.equal(
+    formatPostgresRoutineDropSignature(
+      "IN double double precision, time timestamp(6) with time zone[], \"my arg\" numeric(10, 2) DEFAULT '1, 2', OUT ignored text",
+      'function',
+    ),
+    '(double precision, timestamp(6) with time zone[], numeric(10, 2))',
+  );
+  assert.equal(
+    formatPostgresRoutineDropSignature('IN a integer, OUT b character varying', 'procedure'),
+    '(integer, OUT character varying)',
+  );
+
+  // 2. Cross-schema PG diff with different parameter names matches the same function instead of dropping target.
+  const pgRenameParamDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'src',
+      tables: [],
+      routines: [
+        {
+          name: 'calc',
+          database: 'app',
+          schema: 'src',
+          kind: 'function',
+          arguments: 'a integer, b double precision',
+          returnType: 'double precision',
+          definition:
+            'CREATE OR REPLACE FUNCTION src.calc(a integer, b double precision) RETURNS double precision AS $$ SELECT a + b $$ LANGUAGE sql;',
+        },
+      ],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'tgt',
+      tables: [],
+      routines: [
+        {
+          name: 'calc',
+          database: 'app',
+          schema: 'tgt',
+          kind: 'function',
+          arguments: 'x integer, y double precision',
+          returnType: 'double precision',
+          definition:
+            'CREATE OR REPLACE FUNCTION tgt.calc(x integer, y double precision) RETURNS double precision AS $$ SELECT x + y $$ LANGUAGE sql;',
+        },
+      ],
+    },
+  );
+  assert.equal(pgRenameParamDiff.items.length, 1);
+  assert.equal(pgRenameParamDiff.items[0].kind, 'routine');
+  assert.equal(pgRenameParamDiff.items[0].action, 'modify');
+  assert.equal(pgRenameParamDiff.items[0].requiresManualRebuild, true);
+  assert.deepEqual(pgRenameParamDiff.items[0].sql, []);
+  assert.equal(pgRenameParamDiff.migrationStatements.length, 0);
+  assert.doesNotMatch(pgRenameParamDiff.migrationSql, /DROP\s+FUNCTION/i);
+
+  // 3. Target-only overloads emit exact argument-type signatures; missing/unsafe signatures stay manual.
+  const pgOverloadDropDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'src',
+      tables: [],
+      routines: [
+        {
+          name: 'fmt',
+          database: 'app',
+          schema: 'src',
+          kind: 'function',
+          arguments: 'val integer',
+          definition: 'CREATE FUNCTION src.fmt(val integer) RETURNS text AS $$ SELECT val::text $$ LANGUAGE sql;',
+        },
+      ],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'tgt',
+      tables: [],
+      routines: [
+        {
+          name: 'fmt',
+          database: 'app',
+          schema: 'tgt',
+          kind: 'function',
+          arguments: 'n integer',
+          definition: 'CREATE FUNCTION tgt.fmt(n integer) RETURNS text AS $$ SELECT n::text $$ LANGUAGE sql;',
+        },
+        {
+          name: 'fmt',
+          database: 'app',
+          schema: 'tgt',
+          kind: 'function',
+          arguments: 'label text, ts timestamp with time zone',
+          definition:
+            'CREATE FUNCTION tgt.fmt(label text, ts timestamp with time zone) RETURNS text AS $$ SELECT label $$ LANGUAGE sql;',
+        },
+        {
+          name: 'zero_arg',
+          database: 'app',
+          schema: 'tgt',
+          kind: 'function',
+          arguments: '',
+          definition: 'CREATE FUNCTION tgt.zero_arg() RETURNS integer AS $$ SELECT 1 $$ LANGUAGE sql;',
+        },
+        {
+          name: 'unknown_sig_fn',
+          database: 'app',
+          schema: 'tgt',
+          kind: 'function',
+          arguments: undefined,
+        },
+      ],
+    },
+  );
+  const dropTextOverload = pgOverloadDropDiff.items.find(
+    (i) => i.action === 'drop' && i.table === 'fmt' && i.name.includes('text'),
+  );
+  const dropZeroArg = pgOverloadDropDiff.items.find((i) => i.action === 'drop' && i.table === 'zero_arg');
+  const dropUnknownSig = pgOverloadDropDiff.items.find((i) => i.action === 'drop' && i.table === 'unknown_sig_fn');
+  const modIntOverload = pgOverloadDropDiff.items.find(
+    (i) => i.action === 'modify' && i.table === 'fmt' && i.name.includes('integer'),
+  );
+  assert.ok(modIntOverload && modIntOverload.requiresManualRebuild === true);
+  assert.ok(dropTextOverload);
+  assert.deepEqual(dropTextOverload.sql, [
+    'DROP FUNCTION IF EXISTS "tgt"."fmt"(text, timestamp with time zone);',
+  ]);
+  assert.ok(dropZeroArg);
+  assert.deepEqual(dropZeroArg.sql, ['DROP FUNCTION IF EXISTS "tgt"."zero_arg"();']);
+  assert.ok(dropUnknownSig);
+  assert.equal(dropUnknownSig.requiresManualRebuild, true);
+  assert.deepEqual(dropUnknownSig.sql, []);
+  // Never drop the integer overload or emit an unqualified DROP FUNCTION.
+  assert.equal(
+    pgOverloadDropDiff.items.some((i) => i.action === 'drop' && i.table === 'fmt' && i.name.includes('integer')),
+    false,
+  );
+  assert.doesNotMatch(pgOverloadDropDiff.migrationSql, /DROP FUNCTION IF EXISTS "tgt"\."unknown_sig_fn"/);
+
+  // 4. PostgresDriver preserves 0-arg "" from pg_get_function_identity_arguments and enforces exact drop signatures.
+  assert.equal(canDropRoutineObject('postgres', { kind: 'function', arguments: '' }), true);
+  assert.equal(canDropRoutineObject('postgres', { kind: 'function', arguments: 'a integer' }), true);
+  assert.equal(canDropRoutineObject('postgres', { kind: 'function', arguments: undefined }), false);
+  const pgDriver = new PostgresDriver();
+  const executedSql: string[] = [];
+  t.mock.method(pgDriver, 'query', async (sql: string) => {
+    executedSql.push(sql);
+    if (/pg_get_function_identity_arguments/i.test(sql)) {
+      return {
+        results: [{
+          columns: [],
+          rows: [['zero_arg', 'f', 'integer', '', 'sql', 'CREATE FUNCTION public.zero_arg() RETURNS integer AS $$ SELECT 1 $$ LANGUAGE sql;']],
+          rowCount: 1,
+          affectedRows: 0,
+          executionMs: 0,
+          sql,
+        }],
+        totalExecutionMs: 0,
+      };
+    }
+    return { results: [], totalExecutionMs: 0 };
+  });
+  const pgRoutines = await pgDriver.listRoutines('app', 'public');
+  assert.equal(pgRoutines.length, 1);
+  assert.equal(pgRoutines[0].arguments, '');
+  await pgDriver.dropObject('app', 'public', 'zero_arg', 'function', false, undefined, '');
+  await pgDriver.dropObject('app', 'public', 'calc', 'function', false, undefined, 'a integer, b text');
+  assert.equal(executedSql.at(-2), 'DROP FUNCTION IF EXISTS "public"."zero_arg"();');
+  assert.equal(executedSql.at(-1), 'DROP FUNCTION IF EXISTS "public"."calc"(integer, text);');
+  await assert.rejects(
+    () => pgDriver.dropObject('app', 'public', 'calc', 'function'),
+    /argument-type signature/i,
+  );
+});
+
+test('Round-10 P1 #2: SQLite cross-file/cross-schema table creation preserves STRICT and generated columns or marks manual', async () => {
+  // 1. Two real SQLite files with different database labels both using schema `main`.
+  const srcDriver = new SqliteDriver();
+  const tgtDriver = new SqliteDriver();
+  await srcDriver.connect({ engine: 'sqlite', sqliteFileName: 'source.db' });
+  await tgtDriver.connect({ engine: 'sqlite', sqliteFileName: 'target.db' });
+  try {
+    await srcDriver.query(`
+      CREATE TABLE metrics (
+        id INTEGER PRIMARY KEY,
+        price INTEGER NOT NULL,
+        total INTEGER GENERATED ALWAYS AS (price * 2) STORED,
+        label TEXT GENERATED ALWAYS AS ('p=' || price) VIRTUAL
+      ) STRICT;
+      CREATE TABLE kv (
+        k TEXT PRIMARY KEY,
+        v INT NOT NULL
+      ) WITHOUT ROWID, STRICT;
+    `);
+    const srcSnap = await loadSchemaSnapshotForDiff(srcDriver, 'sqlite', 'source.db', 'main');
+    const tgtSnap = await loadSchemaSnapshotForDiff(tgtDriver, 'sqlite', 'target.db', 'main');
+    const diff = diffSourceToTarget(tgtDriver, srcSnap, tgtSnap);
+
+    assert.deepEqual(diff.addedTables.sort(), ['kv', 'metrics']);
+    const metricsAdd = diff.items.find((i) => i.id === 'table:add:metrics');
+    const kvAdd = diff.items.find((i) => i.id === 'table:add:kv');
+    assert.ok(metricsAdd && !metricsAdd.requiresManualRebuild && metricsAdd.sql.length === 1);
+    assert.ok(kvAdd && !kvAdd.requiresManualRebuild && kvAdd.sql.length === 1);
+    assert.match(metricsAdd.sql[0], /GENERATED\s+ALWAYS\s+AS/i);
+    assert.match(metricsAdd.sql[0], /\bSTRICT\b/i);
+    assert.match(kvAdd.sql[0], /WITHOUT\s+ROWID/i);
+    assert.match(kvAdd.sql[0], /\bSTRICT\b/i);
+
+    // Apply generated migration statements on target.db and verify STRICT + generated columns are live.
+    for (const stmt of diff.migrationStatements) {
+      await tgtDriver.query(stmt);
+    }
+    await tgtDriver.query('INSERT INTO metrics (id, price) VALUES (1, 21);');
+    const metricRow = (await tgtDriver.query('SELECT id, price, total, label FROM metrics WHERE id = 1;')).results[0].rows[0];
+    assert.deepEqual(metricRow, [1, 21, 42, 'p=21']);
+    await assert.rejects(
+      () => tgtDriver.query("INSERT INTO metrics (id, price) VALUES (2, 'not_an_int');"),
+      /cannot store TEXT value in INT|datatype mismatch|constraint/i,
+    );
+
+    // 2. Qualifying the same SQLite source table for a non-main attached schema (`aux`) preserves semantics and targets `aux`.
+    const auxTargetSnap: SchemaSnapshot = {
+      dialect: 'sqlite',
+      engine: 'sqlite',
+      database: 'target.db',
+      schema: 'aux',
+      tables: [],
+    };
+    const auxDiff = diffSourceToTarget(tgtDriver, srcSnap, auxTargetSnap);
+    const auxMetricsAdd = auxDiff.items.find((i) => i.id === 'table:add:metrics');
+    assert.ok(auxMetricsAdd && !auxMetricsAdd.requiresManualRebuild && auxMetricsAdd.sql.length === 1);
+    assert.match(auxMetricsAdd.sql[0], /^CREATE TABLE "aux"\."metrics"\s*\(/i);
+    assert.match(auxMetricsAdd.sql[0], /GENERATED\s+ALWAYS\s+AS/i);
+    assert.match(auxMetricsAdd.sql[0], /\bSTRICT\b/i);
+  } finally {
+    await srcDriver.close();
+    await tgtDriver.close();
+  }
+
+  // 3. Source SQLite DDL with a source schema prefix targeting `main` strips the source schema while keeping STRICT.
+  const strippedSchemaDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'sqlite',
+      engine: 'sqlite',
+      database: 'source.db',
+      schema: 'src_aux',
+      tables: [
+        {
+          database: 'source.db',
+          schema: 'src_aux',
+          table: 'strict_tbl',
+          columns: [{ name: 'id', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: 'CREATE TABLE "src_aux"."strict_tbl" (id INTEGER PRIMARY KEY) STRICT',
+        },
+      ],
+    },
+    {
+      dialect: 'sqlite',
+      engine: 'sqlite',
+      database: 'target.db',
+      schema: 'main',
+      tables: [],
+    },
+  );
+  const strippedItem = strippedSchemaDiff.items.find((i) => i.id === 'table:add:strict_tbl');
+  assert.ok(strippedItem && !strippedItem.requiresManualRebuild);
+  assert.deepEqual(strippedItem.sql, ['CREATE TABLE "strict_tbl" (id INTEGER PRIMARY KEY) STRICT;']);
+
+  // 4. When metadata cannot reproduce table semantics (missing DDL with generated columns, or unqualifiable/virtual DDL), mark manual instead of weakening.
+  const manualFallbackDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'sqlite',
+      engine: 'sqlite',
+      database: 'source.db',
+      schema: 'main',
+      tables: [
+        {
+          database: 'source.db',
+          schema: 'main',
+          table: 'gen_no_ddl',
+          columns: [{ name: 'id', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: '',
+          hasGeneratedColumns: true,
+        },
+        {
+          database: 'source.db',
+          schema: 'main',
+          table: 'fts_docs',
+          columns: [{ name: 'body', dataType: 'TEXT', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false }],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: 'CREATE VIRTUAL TABLE fts_docs USING fts5(body);',
+        },
+      ],
+    },
+    {
+      dialect: 'sqlite',
+      engine: 'sqlite',
+      database: 'target.db',
+      schema: 'main',
+      tables: [],
+    },
+  );
+  const genManual = manualFallbackDiff.items.find((i) => i.id === 'table:add:gen_no_ddl');
+  const ftsManual = manualFallbackDiff.items.find((i) => i.id === 'table:add:fts_docs');
+  assert.ok(genManual && genManual.requiresManualRebuild === true);
+  assert.deepEqual(genManual.sql, []);
+  assert.ok(ftsManual && ftsManual.requiresManualRebuild === true);
+  assert.deepEqual(ftsManual.sql, []);
+  assert.equal(manualFallbackDiff.migrationStatements.length, 0);
 });
