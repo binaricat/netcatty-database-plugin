@@ -395,6 +395,15 @@ export const ZH_TRANSLATIONS: Record<string, string> = {
   'Expand Neighbors': '展开相邻节点',
   'Copy JSON': '复制 JSON',
   'Filter nodes by label or property...': '按标签或属性筛选节点...',
+  'Graph result canvas': '图查询结果画布',
+  'Showing {shown} of {total} nodes': '显示 {shown} / {total} 个节点',
+  'Drag nodes to arrange · Scroll to zoom · Double-click a node to expand neighbors': '拖拽节点调整布局 · 滚轮缩放 · 双击节点展开相邻关系',
+  'Zoom in': '放大',
+  'Zoom out': '缩小',
+  'Fit graph': '自适应视图',
+  'Fit': '适配',
+  'Reset layout': '重新布局',
+  'Layout': '布局',
   'Indices / Collections': '索引 / 集合',
   'Open Search Console': '打开检索控制台',
   'Mapping / Schema': '映射 / 结构',
@@ -588,6 +597,10 @@ export const ZH_TRANSLATIONS: Record<string, string> = {
   'Drop Database': '删除数据库',
   'Create Schema': '创建模式',
   'Drop Schema': '删除模式',
+  'Open Synthetic Graph': '打开示例图谱（模拟）',
+  'Explore an in-memory property graph fixture without a live server': '无需实时服务，直接体验内存属性图交互画布',
+  'Synthetic Fixture': '模拟数据',
+  'Synthetic graph fixture is read-only.': '模拟图谱数据为只读模式。',
 };
 
 export function createUiTranslator(locale?: string): (key: string, vars?: Record<string, string | number>) => string {

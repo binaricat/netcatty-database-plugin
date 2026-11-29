@@ -39,6 +39,7 @@ for (const key of [
   'MutationObserver',
   'Event',
   'MouseEvent',
+  'WheelEvent',
   'KeyboardEvent',
   'CustomEvent',
   'FocusEvent',
@@ -263,6 +264,7 @@ try {
   await settle(() => Boolean(buttonContaining('Launch Sample SQLite')));
   assert.ok(buttonContaining('New Connection'));
   assert.ok(buttonContaining('Open Local SQLite File'));
+  assert.ok(buttonContaining('Open Synthetic Graph'));
   assert.equal(registeredTools.length, 7, 'All 7 Catty Database Agent tools must register');
   assert.ok(
     findAll((n) => n.element === 'img').every((n) => String(n.attributes?.src ?? '').startsWith('asset:')),
@@ -315,6 +317,58 @@ try {
   assert.ok(closeDrawerBtn, 'Expected drawer close button');
   await fireEvent(closeDrawerBtn, { type: 'click' });
   await settle(() => findAll(isEngineTile).length === 0);
+
+  // 2b. Open Synthetic Graph fixture -> verify GraphResultCanvas, real Remote DOM pointer drag + edge follow + wheel zoom
+  const parseTranslate = (styleText) => {
+    const m = String(styleText ?? '').match(/translate\(\s*([+-]?\d+(?:\.\d+)?)px\s*,\s*([+-]?\d+(?:\.\d+)?)px\s*\)/);
+    return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+  };
+  await clickButton('Open Synthetic Graph');
+  await settle(
+    () =>
+      Boolean(find((n) => n.attributes?.['aria-label'] === 'Graph result canvas')) &&
+      Boolean(find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'))),
+  );
+  assert.ok(text(tree).includes('Synthetic Fixture'), 'Synthetic fixture badge must be visible');
+  assert.equal(findAll((n) => n.element === 'svg' || n.element === 'canvas').length, 0);
+  assert.equal(findAll((n) => n.attributes?.['data-plugin-widget'] === 'er-canvas').length, 0);
+
+  const stageNode = find((n) => n.attributes?.['aria-label'] === 'Graph result canvas');
+  const aliceBeforeNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
+  const bobBeforeNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Bob Patel'));
+  const aliceBeforePos = parseTranslate(aliceBeforeNode?.attributes?.style);
+  const bobBeforePos = parseTranslate(bobBeforeNode?.attributes?.style);
+  const edgesBefore = findAll((n) => hasClass(n, 'ndb-graph-edge-line')).map((n) => String(n.attributes?.style ?? ''));
+  assert.ok(aliceBeforePos && bobBeforePos, 'Expected valid initial node transform coordinates');
+  assert.ok(edgesBefore.length >= 6, 'Expected fixture graph edge lines');
+
+  await fireEvent(aliceBeforeNode, { type: 'pointerdown', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1, x: 400, y: 240 });
+  await fireEvent(aliceBeforeNode, { type: 'pointermove', pointerId: 7, pointerType: 'mouse', button: -1, buttons: 1, x: 520, y: 310 });
+  await fireEvent(aliceBeforeNode, { type: 'pointerup', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 0, x: 520, y: 310 });
+
+  const aliceAfterNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
+  const bobAfterNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Bob Patel'));
+  const aliceAfterPos = parseTranslate(aliceAfterNode?.attributes?.style);
+  const bobAfterPos = parseTranslate(bobAfterNode?.attributes?.style);
+  const edgesAfter = findAll((n) => hasClass(n, 'ndb-graph-edge-line')).map((n) => String(n.attributes?.style ?? ''));
+  assert.ok(aliceAfterPos && bobAfterPos);
+  assert.ok(Math.abs((aliceAfterPos.x - aliceBeforePos.x) - 120) < 2, `Expected Alice X to shift +120, got ${aliceAfterPos.x - aliceBeforePos.x}`);
+  assert.ok(Math.abs((aliceAfterPos.y - aliceBeforePos.y) - 70) < 2, `Expected Alice Y to shift +70, got ${aliceAfterPos.y - aliceBeforePos.y}`);
+  assert.equal(bobAfterPos.x, bobBeforePos.x, 'Unselected Bob node X must stay fixed');
+  assert.equal(bobAfterPos.y, bobBeforePos.y, 'Unselected Bob node Y must stay fixed');
+  const changedEdges = edgesAfter.filter((s, i) => s !== edgesBefore[i]).length;
+  assert.ok(changedEdges >= 3, `Expected incident edges to follow dragged node, changed=${changedEdges}`);
+
+  const zoomBeforeText = text(find((n) => hasClass(n, 'ndb-graph-zoom-readout')));
+  await fireEvent(stageNode, { type: 'wheel', deltaX: 0, deltaY: -120, deltaMode: 0, x: 400, y: 250 });
+  const zoomAfterText = text(find((n) => hasClass(n, 'ndb-graph-zoom-readout')));
+  assert.notEqual(zoomAfterText, zoomBeforeText, `Expected wheel zoom to change zoom readout (${zoomBeforeText} -> ${zoomAfterText})`);
+  await snapshot('02b-synthetic-graph');
+
+  const closeGraphTabBtn = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').includes('Close') && hasClass(n, 'ndb-tab-close'));
+  assert.ok(closeGraphTabBtn, 'Expected synthetic graph tab close button');
+  await fireEvent(closeGraphTabBtn, { type: 'click' });
+  await settle(() => Boolean(buttonContaining('Launch Sample SQLite')));
 
   // 3. Launch live Sample SQLite (sql.js) -> verify schema explorer + SQL Query tab + live execution
   await clickButton('Launch Sample SQLite');
