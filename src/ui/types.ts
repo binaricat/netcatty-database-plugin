@@ -288,6 +288,8 @@ export interface TableDataTabState extends BaseTab {
   selectedRowIndices: number[];
   undoStack: GridEditSnapshot[];
   redoStack: GridEditSnapshot[];
+  /** Per-tab auto-refresh interval in seconds (0 = Off). */
+  autoRefreshSec?: number;
 }
 
 export interface StructureDesignerTabState extends BaseTab {
