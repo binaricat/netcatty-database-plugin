@@ -34,7 +34,9 @@ export async function executeMultiDatabaseQuery(
 ): Promise<{ results: QueryResultSet[]; messages: string[] }> {
   const results: QueryResultSet[] = [];
   const messages: string[] = [];
+  const reconnectOnSwitch = driver.family === 'postgres';
   let activeDatabase = originalDatabase;
+  let switchAttempted = false;
   let switchFailed = false;
   let queryRan = false;
   let failedDatabase: string | undefined;
@@ -43,7 +45,11 @@ export async function executeMultiDatabaseQuery(
   try {
     for (const database of databases) {
       failedDatabase = database;
-      if (driver.switchDatabase && (queryRan || database !== activeDatabase)) {
+      const needsSwitch = reconnectOnSwitch
+        ? database !== activeDatabase
+        : queryRan || database !== activeDatabase;
+      if (driver.switchDatabase && needsSwitch) {
+        switchAttempted = true;
         switchFailed = true;
         await driver.switchDatabase(database);
         activeDatabase = database;
@@ -60,7 +66,10 @@ export async function executeMultiDatabaseQuery(
   }
 
   let restoreError: unknown = null;
-  if (driver.switchDatabase && originalDatabase && (switchFailed || queryRan || activeDatabase !== originalDatabase)) {
+  const needsRestore = reconnectOnSwitch
+    ? switchAttempted && (switchFailed || activeDatabase !== originalDatabase)
+    : switchFailed || queryRan || activeDatabase !== originalDatabase;
+  if (driver.switchDatabase && originalDatabase && needsRestore) {
     try {
       await driver.switchDatabase(originalDatabase);
     } catch (err) {

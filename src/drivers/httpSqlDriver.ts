@@ -3378,7 +3378,7 @@ export class HttpSqlDriver implements RelationalDriver {
   }
 
   async listRoutines(db?: string, schema?: string): Promise<RoutineSummary[]> {
-    this.requireConnected();
+    const { config } = this.requireConnected();
     const targetDb = this.resolveDb(db, schema);
     const targetSchema = this.resolveSchema(schema);
     if (this._engine === 'trino') {
@@ -3397,24 +3397,69 @@ export class HttpSqlDriver implements RelationalDriver {
     if (this._engine === 'prestosql') {
       if (!targetDb || !targetSchema) return [];
       const prefix = `${targetDb}.${targetSchema}.`;
-      const escapedPrefix = escapeSqlString(
-        prefix.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_'),
-      );
-      const res = await this.query(`SHOW FUNCTIONS LIKE '${escapedPrefix}%' ESCAPE '\\'`, {
+      const lowerPrefix = prefix.toLowerCase();
+      const configuredDefaultNs = (config?.namespace || 'presto.default').trim().toLowerCase();
+      const isDefaultNamespace = `${targetDb}.${targetSchema}`.toLowerCase() === configuredDefaultNs;
+      const sql = isDefaultNamespace
+        ? 'SHOW FUNCTIONS'
+        : `SHOW FUNCTIONS LIKE '${escapeSqlString(
+            prefix.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_'),
+          )}%' ESCAPE '\\'`;
+      const res = await this.query(sql, {
         database: targetDb,
         schema: targetSchema,
       });
-      const lowerPrefix = prefix.toLowerCase();
-      return (res.results[0]?.rows ?? [])
-        .filter((row) => String(row[0] ?? '').toLowerCase().startsWith(lowerPrefix))
-        .map((row) => ({
-          name: String(row[0]).slice(prefix.length),
+      const rs = res.results[0];
+      const cols = rs?.columns ?? [];
+      const normCol = (colName: string) => colName.toLowerCase().replace(/[\s_-]+/g, '');
+      const builtInIdx = cols.findIndex((c) => {
+        const n = normCol(c.name);
+        return n === 'builtin' || n === 'isbuiltin';
+      });
+      const temporaryIdx = cols.findIndex((c) => {
+        const n = normCol(c.name);
+        return n === 'temporary' || n === 'istemporary';
+      });
+      const parsePrestoBool = (value: CellValue | undefined): boolean | null => {
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') {
+          const lower = value.trim().toLowerCase();
+          if (lower === 'true' || lower === '1') return true;
+          if (lower === 'false' || lower === '0') return false;
+        }
+        return null;
+      };
+      const routines: RoutineSummary[] = [];
+      for (const row of rs?.rows ?? []) {
+        const rawName = String(row[0] ?? '').trim();
+        if (!rawName) continue;
+        const isBuiltIn =
+          builtInIdx >= 0
+            ? parsePrestoBool(row[builtInIdx])
+            : (cols.length === 0 && row.length >= 8 ? parsePrestoBool(row[7]) : null);
+        const isTemporary =
+          temporaryIdx >= 0
+            ? parsePrestoBool(row[temporaryIdx])
+            : (cols.length === 0 && row.length >= 9 ? parsePrestoBool(row[8]) : null);
+        if (isBuiltIn === true || isTemporary === true) continue;
+        let shortName: string | null = null;
+        if (rawName.toLowerCase().startsWith(lowerPrefix)) {
+          shortName = rawName.slice(prefix.length);
+        } else if (isDefaultNamespace && !rawName.includes('.') && isBuiltIn === false) {
+          shortName = rawName;
+        }
+        if (!shortName) continue;
+        routines.push({
+          name: shortName,
           database: targetDb,
           schema: targetSchema,
           kind: 'function',
           returnType: row[1] ? String(row[1]) : undefined,
           arguments: row[2] !== undefined && row[2] !== null ? String(row[2]) : undefined,
-        }));
+        });
+      }
+      return routines;
     }
     if (this._engine === 'snowflake') {
       const catalog = targetDb ? `${quoteIdent(targetDb, this.dialect)}.` : '';

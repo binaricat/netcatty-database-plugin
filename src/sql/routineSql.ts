@@ -157,6 +157,8 @@ const SNOWFLAKE_SIMPLE_SCALAR_TYPE_RE =
   /^(?:(?:NUMBER|DECIMAL|NUMERIC)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|INT|INTEGER|BIGINT|SMALLINT|TINYINT|BYTEINT|FLOAT|FLOAT4|FLOAT8|DOUBLE(?:\s+PRECISION)?|REAL|(?:VARCHAR|CHAR|CHARACTER|STRING|TEXT)(?:\s*\(\s*\d+\s*\))?|BOOLEAN)$/i;
 const BIGQUERY_SIMPLE_SCALAR_TYPE_RE =
   /^(?:BOOL|BOOLEAN|INT64|INT|SMALLINT|INTEGER|BIGINT|TINYINT|BYTEINT|FLOAT64|(?:NUMERIC|DECIMAL|BIGNUMERIC|BIGDECIMAL)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|STRING(?:\s*\(\s*\d+\s*\))?)$/i;
+const DATABRICKS_SIMPLE_SCALAR_TYPE_RE =
+  /^(?:BOOL|BOOLEAN|TINYINT|SMALLINT|INT|INTEGER|BIGINT|FLOAT|REAL|DOUBLE|(?:DECIMAL|DEC|NUMERIC)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|STRING|(?:VARCHAR|CHAR)(?:\s*\(\s*\d+\s*\))?)$/i;
 
 /**
  * Extract the parenthesized argument-type signature required by Snowflake
@@ -494,6 +496,12 @@ export function canGenerateRoutineExecutionSql(opts: {
   if (opts.engine === 'bigquery') {
     const effectiveParams = opts.params ?? parseRoutineParameters(opts.argumentsText, 'postgres', 'bigquery');
     if (effectiveParams.some((p) => p.mode !== 'IN' || !BIGQUERY_SIMPLE_SCALAR_TYPE_RE.test(p.dataType.trim()))) {
+      return false;
+    }
+  }
+  if (opts.engine === 'databricks') {
+    const effectiveParams = opts.params ?? parseRoutineParameters(opts.argumentsText, 'postgres', 'databricks');
+    if (effectiveParams.some((p) => p.mode !== 'IN' || !DATABRICKS_SIMPLE_SCALAR_TYPE_RE.test(p.dataType.trim()))) {
       return false;
     }
   }

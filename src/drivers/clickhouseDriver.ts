@@ -795,6 +795,7 @@ export function parseClickHouseCheckConstraints(createDdl: string): TableStructu
   const len = createDdl.length;
   let i = 0;
   let depth = 0;
+  let bracketDepth = 0;
   let itemStart = -1;
   const items: string[] = [];
 
@@ -843,7 +844,7 @@ export function parseClickHouseCheckConstraints(createDdl: string): TableStructu
       continue;
     }
     if (ch === ')') {
-      if (depth === 1 && itemStart >= 0) {
+      if (depth === 1 && bracketDepth === 0 && itemStart >= 0) {
         items.push(createDdl.slice(itemStart, i));
         break;
       }
@@ -851,7 +852,17 @@ export function parseClickHouseCheckConstraints(createDdl: string): TableStructu
       i++;
       continue;
     }
-    if (ch === ',' && depth === 1 && itemStart >= 0) {
+    if (ch === '[' && depth >= 1) {
+      bracketDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ']' && depth >= 1) {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      i++;
+      continue;
+    }
+    if (ch === ',' && depth === 1 && bracketDepth === 0 && itemStart >= 0) {
       items.push(createDdl.slice(itemStart, i));
       itemStart = i + 1;
       i++;
