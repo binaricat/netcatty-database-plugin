@@ -77,9 +77,9 @@ export function ObjectDefTab({
   const canEditSource = !readOnly && !isBodyOnlyDef;
   const parsedParams = useMemo(
     () => (isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined)
-      ? parseRoutineParameters(tab.arguments, dialect)
+      ? parseRoutineParameters(tab.arguments, dialect, session.connection.engine)
       : []),
-    [isRoutine, session.family, tab.arguments, dialect],
+    [isRoutine, session.family, session.connection.engine, tab.arguments, dialect],
   );
   const canExecuteRoutine = isRoutine && canGenerateRoutineExecutionSql({
     family: session.family,

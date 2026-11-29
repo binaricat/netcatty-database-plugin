@@ -15,6 +15,10 @@ export interface ParsedRoutineParam {
   defaultValue?: string;
 }
 
+const GENERIC_TYPE_PREFIX_RE = /(?:^|[^A-Za-z0-9_$])(?:ARRAY|STRUCT|MAP|RANGE|TABLE)\s*$/i;
+const SNOWFLAKE_DROP_ARG_TYPE_RE =
+  /^(?:NUMBER|DECIMAL|NUMERIC|INT|INTEGER|BIGINT|SMALLINT|TINYINT|BYTEINT|FLOAT|FLOAT4|FLOAT8|DOUBLE(?:\s+PRECISION)?|REAL|VARCHAR|CHAR|CHARACTER|STRING|TEXT|BINARY|VARBINARY|BOOLEAN|DATE|DATETIME|TIME|TIMESTAMP|TIMESTAMP_LTZ|TIMESTAMP_NTZ|TIMESTAMP_TZ|VARIANT|OBJECT|ARRAY|GEOGRAPHY|GEOMETRY)(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?$/i;
+
 /**
  * Parse PostgreSQL / MySQL / MSSQL routine parameter signature string into structured params.
  * Handles e.g. `IN p_id integer, OUT p_total numeric, INOUT p_tag text DEFAULT 'x'`
@@ -23,6 +27,7 @@ export interface ParsedRoutineParam {
 export function parseRoutineParameters(
   rawArgs: string | undefined,
   dialect: SqlDialect,
+  engine?: string,
 ): ParsedRoutineParam[] {
   const text = (rawArgs ?? '').trim();
   if (!text) return [];
@@ -30,12 +35,18 @@ export function parseRoutineParameters(
   const inner = text.startsWith('(') && text.endsWith(')') ? text.slice(1, -1).trim() : text;
   if (!inner) return [];
 
-  // Split by top-level commas (respecting nested parens e.g. DECIMAL(10, 2) and angle brackets e.g. STRUCT<a INT64, b STRING>)
+  const allowAngleGenerics =
+    engine !== undefined
+      ? engine === 'bigquery' || engine === 'databricks'
+      : dialect === 'postgres';
+
+  // Split by top-level commas (respecting nested parens e.g. DECIMAL(10, 2) and angle-bracket generics e.g. STRUCT<a INT64, b STRING>)
   const parts: string[] = [];
   let depth = 0;
   let angleDepth = 0;
   let inQuote: string | null = null;
   let current = '';
+  let topLevelText = '';
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (inQuote) {
@@ -50,13 +61,23 @@ export function parseRoutineParameters(
     }
     if (ch === '(') depth++;
     else if (ch === ')') depth = Math.max(0, depth - 1);
-    else if (ch === '<') angleDepth++;
-    else if (ch === '>') angleDepth = Math.max(0, angleDepth - 1);
-    else if (ch === ',' && depth === 0 && angleDepth === 0) {
+    else if (
+      ch === '<' &&
+      allowAngleGenerics &&
+      depth === 0 &&
+      !/\s+(?:DEFAULT\b|=)/i.test(topLevelText) &&
+      GENERIC_TYPE_PREFIX_RE.test(current)
+    ) {
+      angleDepth++;
+    } else if (ch === '>' && angleDepth > 0) {
+      angleDepth--;
+    } else if (ch === ',' && depth === 0 && angleDepth === 0) {
       if (current.trim()) parts.push(current.trim());
       current = '';
+      topLevelText = '';
       continue;
     }
+    if (depth === 0 && angleDepth === 0) topLevelText += ch;
     current += ch;
   }
   if (current.trim()) parts.push(current.trim());
@@ -114,9 +135,112 @@ export function parseRoutineParameters(
 
 const EXACT_NUMERIC_LITERAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const NUMERIC_TYPE_RE =
-  /^(?:INT\d*|BIGINT|SMALLINT|TINYINT|MEDIUMINT|INTEGER|HUGEINT|BYTEINT|NUMERIC|BIGNUMERIC|NUMBER|DECIMAL|DEC|FIXED|REAL|FLOAT\d*|DOUBLE|MONEY|SMALLMONEY)\b/;
+  /^(?:INT\d*|BIGINT|SMALLINT|TINYINT|MEDIUMINT|INTEGER|HUGEINT|BYTEINT|NUMERIC|BIGNUMERIC|BIGDECIMAL|NUMBER|DECIMAL|DEC|FIXED|REAL|FLOAT\d*|DOUBLE|MONEY|SMALLMONEY)\b/;
 const TRINO_SIMPLE_SCALAR_TYPE_RE =
   /^(?:BOOLEAN|INT|INTEGER|BIGINT|DOUBLE(?:\s+PRECISION)?|DECIMAL(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?|VARCHAR(?:\s*\(\s*\d+\s*\))?)$/i;
+
+/**
+ * Extract the parenthesized argument-type signature required by Snowflake
+ * `DROP FUNCTION` / `DROP PROCEDURE` from `INFORMATION_SCHEMA` `argument_signature`.
+ * Returns `null` when the signature is missing or contains unsupported argument forms.
+ */
+export function formatSnowflakeRoutineDropSignature(rawArgs: string | undefined): string | null {
+  if (rawArgs === undefined) return null;
+  const trimmed = rawArgs.trim();
+  if (!trimmed.startsWith('(') || !trimmed.endsWith(')')) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return '()';
+
+  const segments: string[] = [];
+  let depth = 0;
+  let inQuote: string | null = null;
+  let current = '';
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inQuote) {
+      current += ch;
+      if (ch === inQuote) {
+        if (inner[i + 1] === inQuote) {
+          current += inner[++i];
+          continue;
+        }
+        if (inQuote === "'" && inner[i - 1] === '\\') continue;
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      inQuote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      if (depth === 0) return null;
+      depth--;
+    } else if (ch === ',' && depth === 0) {
+      segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (inQuote || depth !== 0) return null;
+  segments.push(current.trim());
+
+  const argTypes: string[] = [];
+  for (const rawSeg of segments) {
+    if (!rawSeg) return null;
+    // Strip optional top-level DEFAULT clause.
+    let seg = rawSeg;
+    let d = 0;
+    let q: string | null = null;
+    for (let i = 0; i < rawSeg.length; i++) {
+      const ch = rawSeg[i];
+      if (q) {
+        if (ch === q) {
+          if (rawSeg[i + 1] === q) {
+            i++;
+            continue;
+          }
+          if (q === "'" && rawSeg[i - 1] === '\\') continue;
+          q = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        q = ch;
+        continue;
+      }
+      if (ch === '(') d++;
+      else if (ch === ')') d = Math.max(0, d - 1);
+      else if (d === 0 && /\s/.test(ch)) {
+        const rest = rawSeg.slice(i);
+        if (/^\s+DEFAULT\b/i.test(rest)) {
+          seg = rawSeg.slice(0, i).trim();
+          break;
+        }
+      }
+    }
+    if (SNOWFLAKE_DROP_ARG_TYPE_RE.test(seg)) {
+      argTypes.push(seg);
+      continue;
+    }
+    let body = seg.replace(/^(?:INOUT|IN|OUT)\s+/i, '').trim();
+    if (body.startsWith('"')) {
+      const m = body.match(/^"(?:[^"]|"")*"\s+(.+)$/);
+      if (!m) return null;
+      body = m[1].trim();
+    } else {
+      const m = body.match(/^[A-Za-z_][A-Za-z0-9_$]*\s+(.+)$/);
+      if (!m) return null;
+      body = m[1].trim();
+    }
+    if (!SNOWFLAKE_DROP_ARG_TYPE_RE.test(body)) return null;
+    argTypes.push(body);
+  }
+  return `(${argTypes.join(', ')})`;
+}
 
 function quoteSnowflakeString(text: string): string {
   return (
@@ -144,6 +268,14 @@ function formatRoutineArgLiteral(
     return quoteSqlLiteral(trimmed === '1' || /^true$/i.test(trimmed), dialect);
   }
   if (NUMERIC_TYPE_RE.test(upper) && EXACT_NUMERIC_LITERAL_RE.test(trimmed)) {
+    if (engine === 'bigquery') {
+      if (/^(?:BIGNUMERIC|BIGDECIMAL)\b/.test(upper)) {
+        return `BIGNUMERIC '${trimmed}'`;
+      }
+      if (/^(?:NUMERIC|DECIMAL)\b/.test(upper)) {
+        return `NUMERIC '${trimmed}'`;
+      }
+    }
     return trimmed;
   }
   if (engine === 'snowflake') {
@@ -239,7 +371,11 @@ export function buildRoutineExecutionSql(opts: {
       .join('.');
     const argExprs = params
       .filter((p) => p.mode === 'IN')
-      .map((p) => formatRoutineArgLiteral(values[p.name], p.dataType, 'trino', engine));
+      .map((p) => {
+        const lit = formatRoutineArgLiteral(values[p.name], p.dataType, 'trino', engine);
+        const typeName = p.dataType.trim();
+        return TRINO_SIMPLE_SCALAR_TYPE_RE.test(typeName) ? `CAST(${lit} AS ${typeName})` : lit;
+      });
     if (kind === 'procedure') return `CALL ${qName}(${argExprs.join(', ')});`;
     return `SELECT ${qName}(${argExprs.join(', ')}) AS result;`;
   }
