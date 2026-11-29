@@ -643,6 +643,8 @@ export interface DatabaseUserSummary {
 export interface ColumnStructure {
   name: string;
   dataType: string;
+  /** Original declared SQL type (may be empty string for untyped SQLite columns). */
+  declaredDataType?: string;
   nullable: boolean;
   defaultValue: string | null;
   isPrimaryKey: boolean;
@@ -664,6 +666,8 @@ export interface IndexStructure {
   primary: boolean;
   type?: string;
   predicate?: string | null;
+  partial?: boolean;
+  hasExpressions?: boolean;
   definition?: string | null;
 }
 
@@ -692,6 +696,7 @@ export interface TableStructure {
   foreignKeys: ForeignKeyStructure[];
   checkConstraints: CheckConstraintStructure[];
   createDdl: string;
+  hasGeneratedColumns?: boolean;
   engine?: string;
   charset?: string | null;
   collation?: string | null;

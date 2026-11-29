@@ -48,7 +48,8 @@ export function splitSqlStatements(
   let sqliteHeader: string[] = [];
   let sqliteTrigger = false;
   let sqliteTriggerBody = false;
-  let sqliteCaseDepth = 0;
+  let sqliteTriggerStmtStart = false;
+  let sqlitePrevDot = false;
 
   const pushSegment = (endIdx: number) => {
     const raw = sql.slice(stmtStart, endIdx);
@@ -71,7 +72,8 @@ export function splitSqlStatements(
     sqliteHeader = [];
     sqliteTrigger = false;
     sqliteTriggerBody = false;
-    sqliteCaseDepth = 0;
+    sqliteTriggerStmtStart = false;
+    sqlitePrevDot = false;
   };
 
   while (i < len) {
@@ -119,6 +121,8 @@ export function splitSqlStatements(
     // Single-quoted string literal
     if (ch === "'") {
       hasCodeToken = true;
+      sqliteTriggerStmtStart = false;
+      sqlitePrevDot = false;
       i++;
       while (i < len) {
         if ((dialect === 'mysql' || dialect === 'clickhouse') && sql[i] === '\\') {
@@ -141,6 +145,8 @@ export function splitSqlStatements(
     // Double-quoted identifier / string
     if (ch === '"') {
       hasCodeToken = true;
+      sqliteTriggerStmtStart = false;
+      sqlitePrevDot = false;
       i++;
       while (i < len) {
         if (dialect === 'mysql' && sql[i] === '\\') {
@@ -163,6 +169,8 @@ export function splitSqlStatements(
     // Backtick-quoted identifier (MySQL / ClickHouse / SQLite)
     if (ch === '`' && dialect !== 'postgres') {
       hasCodeToken = true;
+      sqliteTriggerStmtStart = false;
+      sqlitePrevDot = false;
       i++;
       while (i < len) {
         if (sql[i] === '`') {
@@ -181,6 +189,8 @@ export function splitSqlStatements(
     // Bracket-quoted identifier (SQLite)
     if (ch === '[' && dialect === 'sqlite') {
       hasCodeToken = true;
+      sqliteTriggerStmtStart = false;
+      sqlitePrevDot = false;
       i++;
       while (i < len && sql[i] !== ']') i++;
       if (i < len) i++;
@@ -203,8 +213,9 @@ export function splitSqlStatements(
       }
     }
 
-    // SQLite trigger bodies contain statements separated by semicolons. CASE END
-    // expressions close independently of the trigger's final END.
+    // SQLite trigger bodies contain statements separated by semicolons. The closing
+    // END only appears at a trigger statement boundary (after BEGIN or ';'), never
+    // inside a statement (such as a CASE ... END expression or an identifier named end).
     if (dialect === 'sqlite' && /[A-Za-z_]/.test(ch)) {
       const start = i++;
       while (i < len && /[A-Za-z0-9_$]/.test(sql[i])) i++;
@@ -213,12 +224,17 @@ export function splitSqlStatements(
       if (sqliteHeader[0] === 'CREATE' &&
         (sqliteHeader[1] === 'TRIGGER' ||
           (['TEMP', 'TEMPORARY'].includes(sqliteHeader[1]) && sqliteHeader[2] === 'TRIGGER'))) sqliteTrigger = true;
-      if (sqliteTrigger && word === 'BEGIN') sqliteTriggerBody = true;
-      if (sqliteTriggerBody && word === 'CASE') sqliteCaseDepth++;
-      if (sqliteTriggerBody && word === 'END') {
-        if (sqliteCaseDepth > 0) sqliteCaseDepth--;
-        else { sqliteTriggerBody = false; sqliteTrigger = false; }
+      if (sqliteTrigger && !sqliteTriggerBody && !sqlitePrevDot && word === 'BEGIN') {
+        sqliteTriggerBody = true;
+        sqliteTriggerStmtStart = true;
+      } else if (sqliteTriggerBody && sqliteTriggerStmtStart && word === 'END') {
+        sqliteTriggerBody = false;
+        sqliteTrigger = false;
+        sqliteTriggerStmtStart = false;
+      } else if (sqliteTriggerBody) {
+        sqliteTriggerStmtStart = false;
       }
+      sqlitePrevDot = false;
       hasCodeToken = true;
       continue;
     }
@@ -226,11 +242,15 @@ export function splitSqlStatements(
     // Statement terminator
     if (ch === ';') {
       if (!sqliteTriggerBody) pushSegment(i);
+      else sqliteTriggerStmtStart = true;
+      sqlitePrevDot = false;
       i++;
       continue;
     }
 
     hasCodeToken = true;
+    if (sqliteTriggerBody) sqliteTriggerStmtStart = false;
+    sqlitePrevDot = ch === '.';
     i++;
   }
 
