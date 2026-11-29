@@ -25,16 +25,11 @@ export type DatabaseDriverId =
   | "gbase8c"
   | "tidb"
   | "oceanbase"
-  | "dameng"
-  | "oracle"
   | "sqlserver"
   | "clickhouse"
   | "redis"
   | "mongodb"
-  | "firebird"
-  | "duckdb"
   | "neo4j"
-  | "nebula"
   | "cockroachdb"
   | "redshift"
   | "cloudberry"
@@ -91,50 +86,18 @@ export type DatabaseDriverId =
   | "bigquery"
   | "salesforce"
   | "cassandra"
-  | "scylladb"
-  | "dm"
-  | "exasol"
-  | "yashandb"
-  | "xugu"
-  | "oscar"
-  | "sundb"
-  | "gbase"
-  | "gbase8a"
-  | "gbase8s"
-  | "db2"
-  | "informix"
-  | "saphana"
-  | "teradata"
-  | "vertica"
-  | "iris"
-  | "cache"
-  | "h2"
-  | "h2-legacy"
-  | "access"
-  | "hive"
-  | "kyuubi"
-  | "impala"
-  | "spark"
-  | "transwarp-inceptor"
-  | "argo"
-  | "ignite"
-  | "ignite3"
-  | "spanner"
-  | "rocketmq"
-  | "dremio"
-  | "jdbc"
-  | "jdbcx";
+  | "scylladb";
 
 export type DatabaseDriverProfile = {
   id: DatabaseDriverId;
   label: string;
   category: "lightweight" | "relational" | "domestic" | "analytics" | "document" | "graph" | "timeseries" | "registry" | "messaging";
-  wireFamily: "sqlite" | "postgres" | "mysql" | "clickhouse" | "mssql" | "http_sql" | "cql" | "redis" | "mongodb" | "graph" | "search" | "kv" | "mq" | "unpackaged";
+  wireFamily: "sqlite" | "postgres" | "mysql" | "clickhouse" | "mssql" | "http_sql" | "cql" | "redis" | "mongodb" | "graph" | "search" | "kv" | "mq";
   defaultPort: number;
   fields: Array<string>;
   icon: string | null;
   source: string;
-  qualification: "fixture" | "wire" | "alias" | "catalog";
+  qualification: "fixture" | "wire" | "alias";
   variants?: Array<DatabaseDriverVariant>;
 };
 
@@ -142,7 +105,7 @@ export type DatabaseDriverVariant = {
   id: DatabaseVariantId;
   label: string;
   defaultPort: number;
-  wireFamily: "postgres" | "mysql" | "unpackaged";
+  wireFamily: "postgres" | "mysql";
   authPolicy: "postgres" | "gauss-legacy" | "mysql" | "none";
   metadata: "pg" | "sys" | "mysql" | "none";
   modeCheck: "none" | "pg-compatibility";
@@ -391,7 +354,7 @@ export type DatabaseTunnelTestResult = {
   secretRef?: string;
 };
 
-export type DatabaseVariantId = "goldendb-mysql" | "opengauss-pg" | "gaussdb-dws" | "gaussdb-mysql" | "gaussdb-native" | "kingbase-pg" | "kingbase-oracle" | "highgo-pg" | "highgo-secure" | "vastbase-g100-pg" | "vastbase-g100-other" | "vastbase-e100" | "gbase-8c-pg" | "gbase-8c" | "gbase-8a" | "gbase-8s";
+export type DatabaseVariantId = "goldendb-mysql" | "opengauss-pg" | "gaussdb-dws" | "gaussdb-mysql" | "kingbase-pg" | "highgo-pg" | "vastbase-g100-pg" | "gbase-8c-pg";
 
 
 export type {DatabaseCreateTableDraft,DatabaseCreateTableReview} from './schemaCreateTable';

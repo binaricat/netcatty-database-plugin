@@ -101,7 +101,7 @@ export function makeDefaultConnection(engine: DriverId = 'postgres'): SavedConne
     redisDb: 0,
     authSource: 'admin',
     httpPath: '/',
-    variant: profile.variants?.find((v) => v.wireFamily !== 'unpackaged')?.id ?? profile.variants?.[0]?.id,
+    variant: profile.variants?.[0]?.id,
     protocol: engine === 'neo4j' ? 'bolt' : undefined,
     sqliteMode: 'demo',
     sshTunnel: { enabled: false },
@@ -176,19 +176,18 @@ export function buildDriverConfig(
   password: string | undefined,
   sqliteBytes?: Uint8Array,
 ): ConnectionConfig {
-  const profile = driverById(conn.engine);
-  if (!isLiveSupportedEngine(conn.engine)) {
-    throw new Error(`${profile.label} is listed in the catalog; its wire protocol driver is not packaged yet.`);
+  const profile = driverById(conn.engine) as ReturnType<typeof driverById> | undefined;
+  if (!profile || !isLiveSupportedEngine(conn.engine)) {
+    const label = profile?.label ?? String(conn.engine);
+    throw new Error(`${label} is not supported in this build (no bundled wire protocol driver).`);
   }
   const selectedVariant = conn.variant
     ? profile.variants?.find((v) => v.id === conn.variant)
     : undefined;
-  if (selectedVariant && selectedVariant.wireFamily === 'unpackaged') {
-    const liveVariant = profile.variants?.find((v) => v.wireFamily !== 'unpackaged');
+  if (conn.variant && profile.variants && profile.variants.length > 0 && !selectedVariant) {
+    const liveVariant = profile.variants[0];
     throw new Error(
-      liveVariant
-        ? `${selectedVariant.label} uses a native protocol that is not packaged yet. Switch Protocol Variant to "${liveVariant.label}".`
-        : `${selectedVariant.label} wire protocol is not packaged yet.`,
+      `Protocol variant "${conn.variant}" for ${profile.label} is not packaged or no longer supported. Switch Protocol Variant to "${liveVariant.label}".`,
     );
   }
   return {
@@ -236,11 +235,12 @@ export async function testSavedConnection(
   onBindingToken?: (token: string) => void,
 ): Promise<TestConnectionResult> {
   if (!isLiveSupportedEngine(conn.engine)) {
+    const label = (driverById(conn.engine) as ReturnType<typeof driverById> | undefined)?.label ?? String(conn.engine);
     return {
       ok: false,
       serverVersion: '',
       latencyMs: 0,
-      error: `${driverById(conn.engine).label} is a catalog-only engine without a bundled wire driver.`,
+      error: `${label} is not supported in this build (no bundled wire driver).`,
     };
   }
   const driver = await createDriverAsync(conn.engine);
@@ -279,7 +279,8 @@ export async function openSavedConnectionSession(
   onBindingToken?: (token: string) => void,
 ): Promise<ActiveSession> {
   if (!isLiveSupportedEngine(conn.engine)) {
-    throw new Error(`${driverById(conn.engine).label} does not have a packaged runtime driver yet.`);
+    const label = (driverById(conn.engine) as ReturnType<typeof driverById> | undefined)?.label ?? String(conn.engine);
+    throw new Error(`${label} is not supported in this build (no packaged runtime driver).`);
   }
   const driver = await createDriverAsync(conn.engine);
   const config = buildDriverConfig(conn, password, sqliteBytes);

@@ -1065,12 +1065,12 @@ test('HttpSqlDriver supports all 7 Tier 1 HTTP SQL engines with mocked httpReque
  * 7. Netcatty Database 110-Profile Catalog Supplement & Sandbox Compliance Checks
  * ============================================================================ */
 
-test('engineCatalogAdditions covers all 113 supported engine profiles with valid bundled icon IDs', () => {
+test('engineCatalogAdditions covers live engine profiles with valid bundled icon IDs and zero catalog-only entries', () => {
   const validIcons = new Set(VALID_ASSET_ICON_IDS);
   assert.equal(GBASE8C_PG_COMPAT_VARIANT.wireFamily, 'postgres');
   assert.equal(ENGINE_LIVE_ALIAS_ADDITIONS.length, 5);
   assert.ok(ENGINE_NEW_LIVE_ADDITIONS.length >= 19);
-  assert.ok(ENGINE_CATALOG_ONLY_ADDITIONS.length >= 30);
+  assert.equal(ENGINE_CATALOG_ONLY_ADDITIONS.length, 0);
 
   // Every addition must have a unique ID and a valid bundled icon with PNG+SVG light/dark files
   const seen = new Set();
@@ -1086,11 +1086,11 @@ test('engineCatalogAdditions covers all 113 supported engine profiles with valid
     }
   }
 
-  // Merge with driverRegistry.ts and verify full catalog uniqueness and coverage
+  // Merge with driverRegistry.ts and verify exact 76-live-engine catalog uniqueness and coverage
   const merged = mergeEngineCatalogProfiles(baseDrivers);
   const mergedIds = new Set(merged.map((p) => p.id));
   assert.equal(mergedIds.size, merged.length, 'Merged catalog must not contain duplicate IDs');
-  assert.ok(merged.length >= 113, `Expected at least 113 merged engine profiles, got ${merged.length}`);
+  assert.equal(merged.length, 76, `Expected exactly 76 live merged engine profiles, got ${merged.length}`);
 
   // Check scylladb alias to cassandra exists
   assert.ok(mergedIds.has('scylladb'));

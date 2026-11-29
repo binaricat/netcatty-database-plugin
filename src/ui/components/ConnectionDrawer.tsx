@@ -42,7 +42,7 @@ const PICKER_PAGE_SIZE = 24;
 function matchesPickerCategory(engineId: DriverId, cat: PickerCategory): boolean {
   if (cat === 'all') return true;
   const d = driverById(engineId);
-  if (cat === 'local') return d.category === 'lightweight' || d.id === 'duckdb';
+  if (cat === 'local') return d.category === 'lightweight';
   if (cat === 'nosql') return d.category === 'document';
   return d.category === cat;
 }
@@ -116,23 +116,23 @@ export function ConnectionDrawer({
   const pageStart = safePickerPage * PICKER_PAGE_SIZE;
   const visibleEngines = filteredEngines.slice(pageStart, pageStart + PICKER_PAGE_SIZE);
 
-  const profile = driverById(draft.engine);
-  const selectedVariant = profile.variants?.find((v) => v.id === draft.variant) ?? profile.variants?.[0];
-  const liveSupported = isLiveSupportedEngine(draft.engine);
-  const variantLiveSupported = liveSupported && (!selectedVariant || selectedVariant.wireFamily !== 'unpackaged');
+  const profile = driverById(draft.engine) as ReturnType<typeof driverById> | undefined;
+  const selectedVariant = profile?.variants?.find((v) => v.id === draft.variant) ?? profile?.variants?.[0];
+  const liveSupported = Boolean(profile) && isLiveSupportedEngine(draft.engine);
+  const variantLiveSupported = liveSupported;
   const isSqlite = draft.engine === 'sqlite';
   const isRedis = draft.engine === 'redis';
   const isMongo = draft.engine === 'mongodb' || draft.engine === 'mongodb-legacy';
   const isNeo4j = draft.engine === 'neo4j';
   const isClickhouse = draft.engine === 'clickhouse';
-  const hasApiKeyField = profile.fields.includes('apiKey');
-  const hasOrgField = profile.fields.includes('org');
-  const hasNamespaceField = profile.fields.includes('namespace');
-  const hasAccountIdField = profile.fields.includes('accountId');
-  const hasWarehouseIdField = profile.fields.includes('warehouseId');
-  const hasRegionField = profile.fields.includes('region');
-  const hasVhostField = profile.fields.includes('vhost');
-  const isNetworkEngine = !isSqlite && draft.engine !== 'duckdb';
+  const hasApiKeyField = Boolean(profile?.fields.includes('apiKey'));
+  const hasOrgField = Boolean(profile?.fields.includes('org'));
+  const hasNamespaceField = Boolean(profile?.fields.includes('namespace'));
+  const hasAccountIdField = Boolean(profile?.fields.includes('accountId'));
+  const hasWarehouseIdField = Boolean(profile?.fields.includes('warehouseId'));
+  const hasRegionField = Boolean(profile?.fields.includes('region'));
+  const hasVhostField = Boolean(profile?.fields.includes('vhost'));
+  const isNetworkEngine = !isSqlite;
 
   const selectEngine = (engineId: DriverId) => {
     const defaults = makeDefaultConnection(engineId);
@@ -339,7 +339,7 @@ export function ConnectionDrawer({
             <p className="ndb-drawer-subtitle">
               {step === 'picker'
                 ? `${drivers.length} engines · Pure-TS wire protocols + Netcatty TLS & Vault SSH`
-                : `${profile.label}${liveSupported ? '' : ' · Catalog'}`}
+                : `${profile?.label ?? String(draft.engine)}${liveSupported ? '' : ' · Unsupported'}`}
             </p>
           </div>
         </div>
@@ -439,15 +439,13 @@ export function ConnectionDrawer({
           <div className="ndb-selected-engine-bar">
             <EngineIcon engine={draft.engine} theme={theme} size={26} />
             <div className="ndb-selected-engine-info">
-              <strong>{profile.label}</strong>
+              <strong>{profile?.label ?? String(draft.engine)}</strong>
               <small>
-                {variantLiveSupported
+                {variantLiveSupported && profile
                   ? isSqlite
                     ? 'Local SQLite 3 (sql.js)'
-                    : `${(selectedVariant?.wireFamily && selectedVariant.wireFamily !== 'unpackaged' ? selectedVariant.wireFamily : profile.wireFamily !== 'unpackaged' ? profile.wireFamily : profile.id).toUpperCase()} wire protocol`
-                  : selectedVariant && selectedVariant.wireFamily === 'unpackaged'
-                    ? `${selectedVariant.label} — native wire protocol not packaged yet`
-                    : 'Catalog entry — wire protocol not packaged yet'}
+                    : `${(selectedVariant?.wireFamily ?? profile.wireFamily).toUpperCase()} wire protocol`
+                  : 'Unsupported engine — no bundled wire driver'}
               </small>
             </div>
             <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={() => setStep('picker')}>
@@ -455,11 +453,11 @@ export function ConnectionDrawer({
             </button>
           </div>
 
-          {profile.qualification === 'alias' && (
+          {profile?.qualification === 'alias' && (
             <p className="ndb-muted">{t('Vendor compatibility is unverified. Test this product variant before use.')}</p>
           )}
 
-          {profile.variants && profile.variants.length > 1 && (
+          {profile?.variants && profile.variants.length > 1 && (
             <label className="ndb-field">
               <span>{t('Protocol Variant')}</span>
               <select
@@ -478,7 +476,7 @@ export function ConnectionDrawer({
               >
                 {profile.variants.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {`${v.label}${v.wireFamily === 'unpackaged' ? ` (${t('Catalog')})` : ''}`}
+                    {v.label}
                   </option>
                 ))}
               </select>
@@ -608,7 +606,7 @@ export function ConnectionDrawer({
                     min={1}
                     max={65535}
                     value={draft.port}
-                    onChange={(e) => setDraft({ ...draft, port: Number(e.currentTarget.value) || profile.defaultPort })}
+                    onChange={(e) => setDraft({ ...draft, port: Number(e.currentTarget.value) || profile?.defaultPort || 0 })}
                   />
                 </label>
               </div>
@@ -888,7 +886,7 @@ export function ConnectionDrawer({
               <div>
                 <strong>
                   {testResult.ok
-                    ? `${testResult.serverVersion || profile.label} · ${testResult.latencyMs} ms${testResult.tlsActive ? ' · TLS' : ''}`
+                    ? `${testResult.serverVersion || profile?.label || String(draft.engine)} · ${testResult.latencyMs} ms${testResult.tlsActive ? ' · TLS' : ''}`
                     : t('Connection failed')}
                 </strong>
                 {!testResult.ok && testResult.error && <p>{testResult.error}</p>}

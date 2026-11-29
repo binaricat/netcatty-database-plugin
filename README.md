@@ -16,7 +16,7 @@
   <a href="https://github.com/binaricat/netcatty-database-plugin/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/binaricat/netcatty-database-plugin/ci.yml?branch=main&style=flat-square&label=CI&color=10b981" alt="CI Status"></a>
   <img src="https://img.shields.io/badge/version-v0.3.1-0ea5e9?style=flat-square" alt="Version v0.3.1">
   <img src="https://img.shields.io/badge/Netcatty%20Plugin-Host--Rendered-334155?style=flat-square" alt="Netcatty Host-Rendered Plugin">
-  <img src="https://img.shields.io/badge/engines-113%20profiles%20%C2%B7%2076%20live-2563eb?style=flat-square" alt="113 Engine Profiles · 76 Live Drivers">
+  <img src="https://img.shields.io/badge/engines-76%20live-2563eb?style=flat-square" alt="76 Live Database Engines">
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-475569?style=flat-square" alt="EN | 简体中文">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-64748b?style=flat-square" alt="License GPL-3.0-or-later"></a>
 </p>
@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  113 Engine Profiles (76 Live Pure-TS Drivers across 13 Families + 37 Catalog Entries) · PostgreSQL · MySQL · MariaDB · SQL Server (TDS 7.4) · SQLite · Neo4j (Bolt &amp; Cypher Graph) · ClickHouse · Cassandra / ScyllaDB (CQL v4) · Redis · MongoDB · Elasticsearch / Solr / Milvus / Qdrant / DynamoDB / HBase · etcd / Consul / Nacos / ZooKeeper · RabbitMQ / Pulsar / MQTT / Kafka · Catty Agent Sidebar &amp; BI Dashboard · Server Monitor · Users Admin · Data Compare · Mock Data · Data Dictionary &amp; Model Codegen · Global Search · Dolt VC · Vault SSH Tunnels
+  76 Live Pure-TS Database Engines across 13 Families · PostgreSQL · MySQL · MariaDB · SQL Server (TDS 7.4) · SQLite · Neo4j (Bolt &amp; Cypher Graph) · ClickHouse · Cassandra / ScyllaDB (CQL v4) · Redis · MongoDB · Elasticsearch / Solr / Milvus / Qdrant / DynamoDB / HBase · etcd / Consul / Nacos / ZooKeeper · RabbitMQ / Pulsar / MQTT / Kafka · Catty Agent Sidebar &amp; BI Dashboard · Server Monitor · Users Admin · Data Compare · Mock Data · Data Dictionary &amp; Model Codegen · Global Search · Dolt VC · Vault SSH Tunnels
 </p>
 
 ---
@@ -45,7 +45,7 @@
 
 ---
 
-## Supported Engines (113 Engine Profiles · 76 Live Pure-TS Drivers · 37 Catalog)
+## Supported Engines (76 Live Pure-TS Drivers across 13 Families)
 
 <table>
   <tr>
@@ -83,7 +83,7 @@
 </table>
 
 <details>
-<summary><strong>Protocol &amp; Live Verification Matrix (All 113 Engine Profiles · 76 Live across 13 Families + 37 Catalog)</strong></summary>
+<summary><strong>Protocol &amp; Live Verification Matrix (76 Live Engines across 13 Families)</strong></summary>
 
 | Engine / Family | Protocol Implementation | Live Docker / File Verification |
 | --- | --- | --- |
@@ -100,7 +100,6 @@
 | **Search, Document & Vector** (Elasticsearch, Easysearch, Meilisearch, CouchDB, Solr, Milvus, Qdrant, ChromaDB, Weaviate, DynamoDB SigV4, HBase REST) | Pure-TS HTTP(S) & ByteStream `SearchDriver` + Search/Mapping/REST/Admin Workbench | Protocol & mock-server verified (`tests/drivers/httpEnginesDriver.test.ts`, `tests/databaseSpecialists.test.mjs`) |
 | **Registry & Config KV** (etcd v3 & v2, Consul KV/Services/ACL, Nacos History/Diff, Apache ZooKeeper Jute/4LW) | Pure-TS HTTP(S) & ByteStream `KvDriver` + Prefix/Namespace KV Workbench | Protocol & mock-server verified (`tests/drivers/httpEnginesDriver.test.ts`, `tests/databaseSpecialists.test.mjs`, `tests/databaseNewDrivers.test.mjs`) |
 | **Messaging & Event Brokers** (RabbitMQ Management HTTP, Apache Pulsar Admin HTTP / `mq`, MQTT v3.1.1/v5.0, Apache Kafka Binary Wire + SASL PLAIN) | Pure-TS `MqDriver` + dedicated **MQ Workbench Tab** (Overview, Queues/Topics, Exchanges, Bindings, Publish/Peek) | Protocol & mock-server verified (`tests/databaseNewDrivers.test.mjs`) |
-| **37 Native/Proprietary Catalog Entries** (Oracle, Dameng, Firebird, DuckDB, NebulaGraph, etc.) | Honest catalog entries with dual-theme SVG/PNG icons & protocol variant disclosures (require native/proprietary drivers outside browser sandbox) | Catalog metadata & icons validated |
 
 </details>
 
@@ -110,7 +109,7 @@
 
 - **100% Host-Rendered & Sandbox-Isolated (`main.browser`)** — Pure TypeScript wire-protocol engines running inside Netcatty's offline browser plugin sandbox (zero iframes, zero `eval`/`new Function`, zero Node companion required), paired with Netcatty's host-rendered native IDE primitives (`PluginCodeEditor`, `PluginDataGrid`, `PluginSplitPane`, `PluginErCanvas`, `PluginBiChart`).
 - **Catty Agent BI & Persistent BI Dashboard (`PluginBiChart`) across 53 Engines (SQL/CQL/HTTP-SQL + MongoDB Aggregation) + 1-Click SQL Result `Chart` Tab** — Ask business questions directly in Netcatty's native **Catty Agent Sidebar** (`context.ai`, schema-only metadata, strict read-only SQL guards `LIMIT 500` / `TOP 500` & MongoDB read-only pipeline guards blocking `$out`/`$merge`, inline interactive `PluginBiChart` artifacts, and 1-click **Pin to BI Dashboard**). Also works 100% offline via the instant **`Chart`** subtab inside SQL Query Results and **`Pin to BI`** on MongoDB Aggregation results across **10 host-rendered chart types** (`bar`, `horizontal-bar`, `stacked-bar`, `line`, `area`, `pie`, `donut`, `scatter`, `funnel`, `combo`) with live Dimension/Measure/Aggregation (`SUM`/`AVG`/`COUNT`/`MIN`/`MAX`) switching, click-to-cross-filter across sibling cards & `PluginDataGrid`, persistent per-connection **BI Dashboards**, and **SVG / 2× PNG / Markdown / JSON** export.
-- **113 Engine Profiles (76 Live Pure-TS Drivers across 13 Families + 37 Catalog Entries)** — Bounded paginated engine picker with 10 categories (incl. `Messaging / MQ`), Protocol Variant selector, dual-theme SVG/PNG icons, plus JSON & DBeaver `data-sources.json` connection import/export.
+- **76 Live Pure-TS Database Engines across 13 Families** — Bounded paginated engine picker with 10 categories (incl. `Messaging / MQ`), Protocol Variant selector, dual-theme SVG/PNG icons, plus JSON & DBeaver `data-sources.json` connection import/export.
 - **Full DBA & Developer Power Suite (`Tools ▾`)** — **Server Monitor & Processlist** (live QPS/TPS, cache hit, kill session), **Users & Roles Admin** (grants & password management), **Row-by-Row Data Compare** (dialect-aware sync SQL), **Mock Data Generator** (presets, Luhn, batched INSERTs), **Data Dictionary & 7-Language Model Codegen** (Markdown / HTML / DBML / TS / Go / Rust / Python / Java / SQL / Prisma), **Global Object & Cross-Table Data Search**, **Dolt Version Control** (branches/commits/diff/merge), and **Multi-DB Batch Execution + Pinned Result Diff**.
 - **Native Netcatty Vault SSH Tunnels & TLS/STARTTLS** — Connect directly over user-approved TCP/TLS, upgrade in-band via STARTTLS (`SSLRequest` / `CLIENT_SSL`) with explicit certificate fingerprint verification, or tunnel through any existing Netcatty Vault SSH host with durable revocable bindings (reusing Netcatty's SSH keys, jump hosts, and MFA without exposing credentials).
 - **Command Palette (`Cmd/Ctrl+K`) & Global IDE Shortcuts** — Fuzzy-jump across Actions, Open Tabs, Connections, and Tables/Views/Collections (`⌘K`), open tabs (`⌘T`), close tabs (`⌘W`), save/commit (`⌘S`), multi-step grid Undo/Redo (`⌘Z` / `⌘⇧Z`), and `Esc` dismissal.
@@ -143,9 +142,9 @@
 | --- | --- |
 | ![SQL IDE Dark](docs/screenshots/db-workbench-dark.webp) | ![SQL IDE Light](docs/screenshots/db-workbench-light.webp) |
 
-| Catty Agent Contextual Sidebar + Zero-Overflow Topbar (Midnight Dark) | 113-Engine Catalog & Paginated Connection Picker (Midnight Dark) |
+| Catty Agent Contextual Sidebar + Zero-Overflow Topbar (Midnight Dark) | 76-Engine Paginated Connection Picker (Midnight Dark) |
 | --- | --- |
-| ![Catty Agent Sidebar Dark](docs/screenshots/db-catty-sidebar-dark.webp) | ![113-Engine Picker Dark](docs/screenshots/db-engines-dark.webp) |
+| ![Catty Agent Sidebar Dark](docs/screenshots/db-catty-sidebar-dark.webp) | ![76-Engine Picker Dark](docs/screenshots/db-engines-dark.webp) |
 
 ---
 

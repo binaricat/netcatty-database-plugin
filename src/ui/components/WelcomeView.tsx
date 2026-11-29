@@ -57,7 +57,7 @@ export function WelcomeView({
             </span>
             <span className="ndb-quick-card-body">
               <strong>{t('New Connection')}</strong>
-              <small>{t('Configure any of 113 engines with TLS & SSH tunnels')}</small>
+              <small>{t('Configure supported database engines with TLS & SSH tunnels')}</small>
             </span>
             <Icon name="arrow-right" />
           </button>
@@ -139,7 +139,7 @@ export function WelcomeView({
                         </span>
                         <small className="ndb-mono">{endpoint}</small>
                         <span className="ndb-conn-card-tags">
-                          <span className="ndb-tag">{profile.label}</span>
+                          <span className="ndb-tag">{profile?.label ?? conn.engine}</span>
                           {conn.group && <span className="ndb-tag">{conn.group}</span>}
                           {conn.readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
                           {conn.sshTunnel.enabled && (
