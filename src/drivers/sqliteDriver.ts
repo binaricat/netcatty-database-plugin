@@ -902,18 +902,92 @@ function stripSqliteLeadingComments(sql: string): string {
 
 function unquoteSqliteIdent(token: string): string {
   if (token.startsWith('"') && token.endsWith('"')) return token.slice(1, -1).replaceAll('""', '"');
+  if (token.startsWith("'") && token.endsWith("'")) return token.slice(1, -1).replaceAll("''", "'");
   if (token.startsWith('`') && token.endsWith('`')) return token.slice(1, -1).replaceAll('``', '`');
   if (token.startsWith('[') && token.endsWith(']')) return token.slice(1, -1);
   return token;
 }
 
+const SQLITE_FROM_END_KEYWORDS = new Set([
+  'WHERE',
+  'GROUP',
+  'HAVING',
+  'WINDOW',
+  'ORDER',
+  'LIMIT',
+  'UNION',
+  'INTERSECT',
+  'EXCEPT',
+  'SET',
+  'VALUES',
+  'SELECT',
+  'RETURNING',
+]);
+
 function sqliteSqlReferencesTable(sql: string, tableName: string): boolean {
   const targetLower = tableName.toLowerCase();
-  const tokenRe = /--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*/g;
+  const tokenRe = /--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*|\S/g;
+  let prev1 = '';
+  let prev2 = '';
+  let prev3 = '';
+  let parenDepth = 0;
+  const inFromDepths = new Set<number>();
+
   for (const match of sql.matchAll(tokenRe)) {
     const text = match[0];
-    if (text.startsWith('--') || text.startsWith('/*') || text.startsWith("'")) continue;
-    if (unquoteSqliteIdent(text).toLowerCase() === targetLower) return true;
+    if (text.startsWith('--') || text.startsWith('/*')) continue;
+
+    if (text.startsWith("'")) {
+      const inTablePosition =
+        prev1 === 'FROM' ||
+        prev1 === 'JOIN' ||
+        prev1 === 'INTO' ||
+        prev1 === 'UPDATE' ||
+        prev1 === '.' ||
+        (prev3 === 'UPDATE' && prev2 === 'OR') ||
+        ((prev1 === ',' || prev1 === '(') && inFromDepths.has(parenDepth));
+      if (inTablePosition && unquoteSqliteIdent(text).toLowerCase() === targetLower) {
+        return true;
+      }
+      prev3 = prev2;
+      prev2 = prev1;
+      prev1 = "''";
+      continue;
+    }
+
+    const isIdentLike =
+      text.startsWith('"') ||
+      text.startsWith('`') ||
+      text.startsWith('[') ||
+      /^[A-Za-z_\u0080-\uFFFF]/.test(text);
+    if (isIdentLike && unquoteSqliteIdent(text).toLowerCase() === targetLower) {
+      return true;
+    }
+
+    const upper = text.toUpperCase();
+    if (text === '(') {
+      if (
+        inFromDepths.has(parenDepth) &&
+        (prev1 === 'FROM' || prev1 === 'JOIN' || prev1 === ',' || prev1 === '(')
+      ) {
+        inFromDepths.add(parenDepth + 1);
+      }
+      parenDepth++;
+    } else if (text === ')') {
+      inFromDepths.delete(parenDepth);
+      parenDepth = Math.max(0, parenDepth - 1);
+    } else if (text === ';' || upper === 'BEGIN' || upper === 'END') {
+      inFromDepths.clear();
+      parenDepth = 0;
+    } else if (upper === 'FROM') {
+      inFromDepths.add(parenDepth);
+    } else if (SQLITE_FROM_END_KEYWORDS.has(upper)) {
+      inFromDepths.delete(parenDepth);
+    }
+
+    prev3 = prev2;
+    prev2 = prev1;
+    prev1 = upper;
   }
   return false;
 }
