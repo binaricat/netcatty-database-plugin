@@ -1,13 +1,13 @@
 /**
- * Pure HTML/CSS interactive property-graph result canvas shared by true node/edge
- * graph engines. Drivers adapt protocol-specific results into GraphCanvasInputNode
- * and GraphCanvasInputEdge; this view has no engine-specific query protocol.
+ * Interactive property-graph result canvas shared by node/edge graph engines.
+ * Drivers adapt protocol-specific results into GraphCanvasInputNode and
+ * GraphCanvasInputEdge; this view has no engine-specific query protocol.
  *
- * Designed for Netcatty's host-drawn Remote DOM policy:
- * - Uses only standard HTML primitives (`div`, `span`, `button`) — zero `<svg>`, zero `<canvas>`, zero custom elements.
- * - Uses only policy-compliant inline styles (`transform`, `width`, `height`) and `--plugin-*` / host CSS tokens.
- * - Implements node pointer-dragging, live edge endpoint tracking, background panning, wheel zoom,
- *   and keyboard accessibility without the `draggable` HTML attribute.
+ * Uses standard HTML primitives (`div`, `span`, `button`), policy-compliant
+ * inline styles (`transform`, `width`, `height`), and `--plugin-*` / host CSS
+ * tokens. Implements pinned node pointer-dragging with elastic neighbor follow,
+ * post-release settle damping, live edge endpoint tracking, background panning,
+ * wheel zoom, and keyboard accessibility.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,11 +20,14 @@ import {
   createGraphCanvasState,
   endNodeDrag,
   fitGraphToViewport,
+  hasGraphPosition,
+  isGraphSimulationActive,
   moveCanvasPan,
   moveNodeDrag,
   nudgeNode,
   relayoutGraphCanvas,
   selectNode,
+  stepGraphSimulation,
   syncGraphCanvasResult,
   zoomAt,
   type GraphCanvasState,
@@ -42,6 +45,21 @@ export interface GraphResultCanvasProps {
 }
 
 const IDENTITY_T = (key: string): string => key;
+const POINTER_MOVE_INITIAL_STEP_MS = 64;
+const MIN_SIM_STEP_INTERVAL_MS = 4;
+const MAX_SIM_FRAME_STEP_MS = 48;
+const SYNC_JUMP_STEP_THRESHOLD = 24;
+
+function getNowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+function createKnownPositionRecord(): Record<string, GraphPoint> {
+  return Object.create(null) as Record<string, GraphPoint>;
+}
 
 export function GraphResultCanvas({
   nodes,
@@ -53,24 +71,45 @@ export function GraphResultCanvas({
   onNodePositionChange,
 }: GraphResultCanvasProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const knownPositionsRef = useRef<Record<string, GraphPoint>>({});
+  const knownPositionsRef = useRef<Record<string, GraphPoint>>(createKnownPositionRecord());
   const lastDragMovedRef = useRef(false);
+  const lastSimStepTimeRef = useRef<number | null>(null);
   const initialFitDoneRef = useRef(false);
   const prevNodeIdsRef = useRef<Set<string>>(new Set(nodes.map((n) => n.id)));
   const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
   selectedNodeIdRef.current = selectedNodeId;
+
+  const persistKnownPositions = useCallback((positions: Record<string, GraphPoint>) => {
+    knownPositionsRef.current = Object.assign(
+      createKnownPositionRecord(),
+      knownPositionsRef.current,
+      positions,
+    );
+  }, []);
 
   const [state, setState] = useState<GraphCanvasState>(() => {
     const initial = createGraphCanvasState(nodes, relationships, {
       selectedNodeId,
       bounds: GRAPH_DEFAULT_BOUNDS,
     });
-    knownPositionsRef.current = { ...initial.positions };
+    knownPositionsRef.current = Object.assign(createKnownPositionRecord(), initial.positions);
     return initial;
   });
 
   const stateRef = useRef(state);
-  stateRef.current = state;
+
+  const commitState = useCallback(
+    (updater: (prev: GraphCanvasState) => GraphCanvasState): GraphCanvasState => {
+      const prev = stateRef.current;
+      const next = updater(prev);
+      if (next !== prev) {
+        stateRef.current = next;
+        setState(next);
+      }
+      return next;
+    },
+    [],
+  );
 
   const measureStage = useCallback(() => {
     const el = stageRef.current;
@@ -96,22 +135,22 @@ export function GraphResultCanvas({
     const measured = measureStage();
     if (!measured) return;
     initialFitDoneRef.current = true;
-    setState((prev) => fitGraphToViewport(prev, measured.width, measured.height, 68));
-  }, [measureStage]);
+    commitState((prev) => fitGraphToViewport(prev, measured.width, measured.height, 68));
+  }, [measureStage, commitState]);
 
   // Sync external node/relationship updates while preserving coordinates of still-present IDs
   useEffect(() => {
     const incomingIds = new Set(nodes.map((n) => n.id));
     let hasOverlap = false;
     for (const id of incomingIds) {
-      if (prevNodeIdsRef.current.has(id) || knownPositionsRef.current[id]) {
+      if (prevNodeIdsRef.current.has(id) || hasGraphPosition(knownPositionsRef.current, id)) {
         hasOverlap = true;
         break;
       }
     }
     prevNodeIdsRef.current = incomingIds;
 
-    setState((prev) => {
+    commitState((prev) => {
       const measured = measureStage();
       const bounds = measured ? { width: measured.width, height: measured.height } : prev.bounds;
 
@@ -121,7 +160,8 @@ export function GraphResultCanvas({
           selectedNodeId: selectedNodeIdRef.current,
           seed: prev.layoutSeed,
         });
-        knownPositionsRef.current = { ...knownPositionsRef.current, ...fresh.positions };
+        persistKnownPositions(fresh.positions);
+        lastSimStepTimeRef.current = null;
         return measured ? fitGraphToViewport(fresh, measured.width, measured.height, 68) : fresh;
       }
 
@@ -129,18 +169,18 @@ export function GraphResultCanvas({
         bounds,
         preservedPositions: knownPositionsRef.current,
       });
-      knownPositionsRef.current = { ...knownPositionsRef.current, ...synced.positions };
+      persistKnownPositions(synced.positions);
       return synced;
     });
-  }, [nodes, relationships, measureStage]);
+  }, [nodes, relationships, measureStage, persistKnownPositions, commitState]);
 
   // Keep local selection synced when parent updates selectedNodeId
   useEffect(() => {
-    setState((prev) => {
+    commitState((prev) => {
       if (prev.selectedNodeId === selectedNodeId) return prev;
       return selectNode(prev, selectedNodeId);
     });
-  }, [selectedNodeId]);
+  }, [selectedNodeId, commitState]);
 
   // Native non-passive wheel listener for smooth zoom at cursor without scrolling page
   useEffect(() => {
@@ -150,7 +190,7 @@ export function GraphResultCanvas({
       event.preventDefault();
       const measured = measureStage();
       const zoomFactor = Math.min(1.25, Math.max(0.8, Math.exp(-event.deltaY * 0.0016)));
-      setState((prev) => {
+      commitState((prev) => {
         let anchorX = prev.bounds.width / 2;
         let anchorY = prev.bounds.height / 2;
         if (measured) {
@@ -168,7 +208,7 @@ export function GraphResultCanvas({
     return () => {
       el.removeEventListener('wheel', onWheel);
     };
-  }, [measureStage]);
+  }, [measureStage, commitState]);
 
   const applyPointerMove = useCallback(
     (clientX: number, clientY: number, pointerId?: number) => {
@@ -178,28 +218,50 @@ export function GraphResultCanvas({
       if (prev.drag.lastScreenX === clientX && prev.drag.lastScreenY === clientY) return;
 
       if (prev.drag.kind === 'node') {
-        const next = moveNodeDrag(prev, clientX, clientY);
-        stateRef.current = next;
-        const nodeId = next.drag?.nodeId;
-        if (nodeId && next.positions[nodeId]) {
-          knownPositionsRef.current[nodeId] = next.positions[nodeId];
-          if (next.drag?.moved) {
+        const next = commitState((current) => {
+          let updated = moveNodeDrag(current, clientX, clientY);
+          const nodeId = updated.drag?.nodeId;
+          if (nodeId && hasGraphPosition(updated.positions, nodeId) && updated.drag?.moved) {
             lastDragMovedRef.current = true;
+            const now = getNowMs();
+            const lastStep = lastSimStepTimeRef.current;
+            const elapsed = lastStep === null ? POINTER_MOVE_INITIAL_STEP_MS : Math.max(0, now - lastStep);
+            const prevPos = hasGraphPosition(current.positions, nodeId)
+              ? current.positions[nodeId]
+              : updated.positions[nodeId];
+            const dragJump = Math.hypot(
+              updated.positions[nodeId].x - prevPos.x,
+              updated.positions[nodeId].y - prevPos.y,
+            );
+            let stepMs = 0;
+            if (lastStep === null) {
+              stepMs = POINTER_MOVE_INITIAL_STEP_MS;
+            } else if (elapsed >= MIN_SIM_STEP_INTERVAL_MS) {
+              stepMs = Math.min(MAX_SIM_FRAME_STEP_MS, elapsed);
+            } else if (dragJump >= SYNC_JUMP_STEP_THRESHOLD) {
+              stepMs = 16;
+            }
+            if (stepMs > 0) {
+              updated = stepGraphSimulation(updated, stepMs);
+              lastSimStepTimeRef.current = now;
+            }
           }
-          setState(next);
+          return updated;
+        });
+        const nodeId = next.drag?.nodeId;
+        if (nodeId && hasGraphPosition(next.positions, nodeId)) {
+          persistKnownPositions(next.positions);
           onNodePositionChange?.(nodeId, next.positions[nodeId]);
         }
         return;
       }
 
-      const next = moveCanvasPan(prev, clientX, clientY);
-      stateRef.current = next;
+      const next = commitState((current) => moveCanvasPan(current, clientX, clientY));
       if (next.drag?.moved) {
         lastDragMovedRef.current = true;
       }
-      setState(next);
     },
-    [onNodePositionChange],
+    [onNodePositionChange, persistKnownPositions, commitState],
   );
 
   const applyPointerEnd = useCallback(
@@ -209,15 +271,15 @@ export function GraphResultCanvas({
       if (pointerId !== undefined && current.drag.pointerId !== pointerId) return;
 
       const wasUnmovedBackgroundClick = current.drag.kind === 'pan' && !current.drag.moved;
-      const ended = endNodeDrag(current);
-      const next = wasUnmovedBackgroundClick ? selectNode(ended, null) : ended;
-      stateRef.current = next;
-      setState(next);
+      commitState((prev) => {
+        const ended = endNodeDrag(prev);
+        return wasUnmovedBackgroundClick ? selectNode(ended, null) : ended;
+      });
       if (wasUnmovedBackgroundClick) {
         onSelectNode?.(null);
       }
     },
-    [onSelectNode],
+    [onSelectNode, commitState],
   );
 
   // Track pointer move/up on window while dragging so fast pointer motions never drop
@@ -240,6 +302,70 @@ export function GraphResultCanvas({
     };
   }, [isDragging, applyPointerMove, applyPointerEnd]);
 
+  // Step elastic neighbor follow while dragging and settle to rest after pointer release
+  const isSimActive = isGraphSimulationActive(state);
+  useEffect(() => {
+    if (!isSimActive) {
+      lastSimStepTimeRef.current = null;
+      return;
+    }
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+
+    const runFrame = () => {
+      if (cancelled) return;
+      const before = stateRef.current;
+      if (!isGraphSimulationActive(before)) {
+        lastSimStepTimeRef.current = null;
+        return;
+      }
+
+      const now = getNowMs();
+      const lastStep = lastSimStepTimeRef.current;
+      const rawElapsed = lastStep === null ? 16 : now - lastStep;
+      const elapsed = rawElapsed < 0 ? 16 : rawElapsed;
+
+      if (elapsed >= MIN_SIM_STEP_INTERVAL_MS) {
+        const dtMs = Math.min(MAX_SIM_FRAME_STEP_MS, elapsed);
+        lastSimStepTimeRef.current = now;
+        const next = commitState((current) => stepGraphSimulation(current, dtMs));
+        persistKnownPositions(next.positions);
+
+        const selId = next.selectedNodeId;
+        if (
+          selId &&
+          hasGraphPosition(before.positions, selId) &&
+          hasGraphPosition(next.positions, selId)
+        ) {
+          const prevPos = before.positions[selId];
+          const nextPos = next.positions[selId];
+          if (prevPos.x !== nextPos.x || prevPos.y !== nextPos.y) {
+            onNodePositionChange?.(selId, nextPos);
+          }
+        }
+
+        if (!isGraphSimulationActive(next)) {
+          lastSimStepTimeRef.current = null;
+          return;
+        }
+      }
+
+      rafId = window.requestAnimationFrame(runFrame);
+    };
+
+    rafId = window.requestAnimationFrame(runFrame);
+    return () => {
+      cancelled = true;
+      if (rafId !== 0 && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isSimActive, persistKnownPositions, onNodePositionChange, commitState]);
+
   const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     lastDragMovedRef.current = false;
@@ -248,9 +374,7 @@ export function GraphResultCanvas({
     } catch {
       // Synthetic or unsupported pointer capture environments fall back to window/stage handlers
     }
-    const next = beginCanvasPan(stateRef.current, event.clientX, event.clientY, event.pointerId);
-    stateRef.current = next;
-    setState(next);
+    commitState((prev) => beginCanvasPan(prev, event.clientX, event.clientY, event.pointerId));
   };
 
   const handleNodePointerDown = (
@@ -260,20 +384,19 @@ export function GraphResultCanvas({
     if (event.button !== 0) return;
     event.stopPropagation();
     lastDragMovedRef.current = false;
+    lastSimStepTimeRef.current = null;
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
       // Synthetic or unsupported pointer capture environments fall back to window/stage handlers
     }
-    const next = beginNodeDrag(stateRef.current, nodeId, event.clientX, event.clientY, event.pointerId);
-    stateRef.current = next;
-    setState(next);
+    commitState((prev) => beginNodeDrag(prev, nodeId, event.clientX, event.clientY, event.pointerId));
     onSelectNode?.(nodeId);
   };
 
   const handleNodeClick = (event: React.MouseEvent<HTMLButtonElement>, nodeId: string) => {
     event.stopPropagation();
-    setState((prev) => selectNode(prev, nodeId));
+    commitState((prev) => selectNode(prev, nodeId));
     onSelectNode?.(nodeId);
   };
 
@@ -306,11 +429,9 @@ export function GraphResultCanvas({
     }
 
     event.preventDefault();
-    const next = nudgeNode(stateRef.current, node.id, dx, dy);
-    stateRef.current = next;
-    setState(next);
-    if (next.positions[node.id]) {
-      knownPositionsRef.current[node.id] = next.positions[node.id];
+    const next = commitState((prev) => nudgeNode(prev, node.id, dx, dy));
+    persistKnownPositions(next.positions);
+    if (hasGraphPosition(next.positions, node.id)) {
       onNodePositionChange?.(node.id, next.positions[node.id]);
     }
     onSelectNode?.(node.id);
@@ -318,30 +439,35 @@ export function GraphResultCanvas({
 
   const handleZoomStep = (factor: number) => {
     const measured = measureStage();
-    const anchorX = measured ? measured.width / 2 : state.bounds.width / 2;
-    const anchorY = measured ? measured.height / 2 : state.bounds.height / 2;
-    setState((prev) => zoomAt(prev, prev.viewport.zoom * factor, anchorX, anchorY));
+    commitState((prev) => {
+      const anchorX = measured ? measured.width / 2 : prev.bounds.width / 2;
+      const anchorY = measured ? measured.height / 2 : prev.bounds.height / 2;
+      return zoomAt(prev, prev.viewport.zoom * factor, anchorX, anchorY);
+    });
   };
 
   const handleFitView = () => {
     const measured = measureStage();
-    const width = measured ? measured.width : state.bounds.width;
-    const height = measured ? measured.height : state.bounds.height;
-    setState((prev) => fitGraphToViewport(prev, width, height, 68));
+    commitState((prev) => {
+      const width = measured ? measured.width : prev.bounds.width;
+      const height = measured ? measured.height : prev.bounds.height;
+      return fitGraphToViewport(prev, width, height, 68);
+    });
   };
 
   const handleRelayout = () => {
     const measured = measureStage();
-    const width = measured ? measured.width : state.bounds.width;
-    const height = measured ? measured.height : state.bounds.height;
-    setState((prev) => {
+    lastSimStepTimeRef.current = null;
+    const fitted = commitState((prev) => {
+      const width = measured ? measured.width : prev.bounds.width;
+      const height = measured ? measured.height : prev.bounds.height;
       const laidOut = relayoutGraphCanvas(prev, {
         bounds: { width, height },
         seed: prev.layoutSeed + 1,
       });
-      knownPositionsRef.current = { ...knownPositionsRef.current, ...laidOut.positions };
       return fitGraphToViewport(laidOut, width, height, 68);
     });
+    persistKnownPositions(fitted.positions);
   };
 
   const edgeGeometries = useMemo(() => computeEdgeGeometries(state), [state]);

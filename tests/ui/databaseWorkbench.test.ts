@@ -1009,6 +1009,19 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
   assert.equal(/<svg\b/i.test(graphHtml), false, 'Graph view must not emit inline <svg>');
   assert.equal(/<canvas\b/i.test(graphHtml), false, 'Graph view must not emit inline <canvas>');
 
+  const neutralGraphHtml = renderToStaticMarkup(
+    React.createElement(GraphWorkbenchTab, {
+      tab: { ...graphTab, title: 'Graph Local · Graph', database: '' },
+      driver: new Neo4jDriver(),
+      t,
+      onUpdateTab() {},
+      onRunCypher: async () => {},
+      onRefreshSchema: async () => {},
+    }),
+  );
+  assert.match(neutralGraphHtml, /graph \(BOLT\)/);
+  assert.equal(/neo4j/i.test(neutralGraphHtml), false, 'Graph toolbar must use a neutral fallback when database is empty');
+
   // 11. Search & Vector Workbench Tab (Elasticsearch / Qdrant)
   const searchTab: SearchWorkbenchTabState = {
     id: 't-search',

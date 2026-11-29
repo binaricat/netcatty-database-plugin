@@ -1341,8 +1341,10 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
       }
       updateTab<GraphWorkbenchTabState>(tabId, { running: true, error: undefined, cypher });
       try {
+        const targetDatabase =
+          tab.database || sess.activeDatabase || (sess.connection.engine === 'neo4j' ? 'neo4j' : undefined);
         const result = await sess.driver.executeCypher(cypher, {
-          database: tab.database || sess.activeDatabase,
+          database: targetDatabase,
           maxRows: 200,
         });
         updateTab<GraphWorkbenchTabState>(tabId, {
@@ -1365,7 +1367,8 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     (connectionId: string, initialCypher?: string) => {
       const sess = sessionsRef.current[connectionId];
       if (!sess || !isGraphDriver(sess.driver)) return;
-      const db = sess.activeDatabase || 'neo4j';
+      const db = sess.activeDatabase || '';
+      const schemaKey = db || (sess.connection.engine === 'neo4j' ? 'neo4j' : '');
       const existing = tabsRef.current.find(
         (item): item is GraphWorkbenchTabState => item.kind === 'graph' && item.connectionId === connectionId,
       );
@@ -1373,7 +1376,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         activeTabIdRef.current = existing.id;
         setActiveTabId(existing.id);
         if (initialCypher) {
-          updateTab<GraphWorkbenchTabState>(existing.id, { cypher: initialCypher, database: db });
+          updateTab<GraphWorkbenchTabState>(existing.id, { cypher: initialCypher, database: db || existing.database });
           setTimeout(() => void runGraphTab(existing.id, initialCypher), 0);
         }
         return;
@@ -1388,7 +1391,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         cypher,
         viewMode: 'graph',
         result: null,
-        schema: sess.graphSchemaByDb?.[db] ?? null,
+        schema: schemaKey ? (sess.graphSchemaByDb?.[schemaKey] ?? null) : null,
         selectedNodeId: null,
         running: false,
       };
@@ -4163,12 +4166,19 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     onRunCypher={(cypherOverride) => runGraphTab(activeTab.id, cypherOverride)}
                     onRefreshSchema={async () => {
                       try {
-                        const gSchema = await (activeSession.driver as GraphDriver).getSchemaSummary(activeTab.database);
+                        const targetDb =
+                          activeTab.database ||
+                          activeSession.activeDatabase ||
+                          (activeSession.connection.engine === 'neo4j' ? 'neo4j' : undefined);
+                        const gSchema = await (activeSession.driver as GraphDriver).getSchemaSummary(targetDb);
                         updateTab<GraphWorkbenchTabState>(activeTab.id, { schema: gSchema });
-                        updateSession(activeSession.connectionId, (cur) => ({
-                          ...cur,
-                          graphSchemaByDb: { ...(cur.graphSchemaByDb ?? {}), [activeTab.database]: gSchema },
-                        }));
+                        const cacheKey = targetDb || gSchema.database || '';
+                        if (cacheKey) {
+                          updateSession(activeSession.connectionId, (cur) => ({
+                            ...cur,
+                            graphSchemaByDb: { ...(cur.graphSchemaByDb ?? {}), [cacheKey]: gSchema },
+                          }));
+                        }
                       } catch (err) {
                         notify('error', err instanceof Error ? err.message : String(err));
                       }
@@ -4176,7 +4186,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     onExportSvg={async (svg) => {
                       const res = await context.ui.saveFile({
                         title: t('Export SVG'),
-                        defaultName: `graph_${activeTab.database || 'neo4j'}.svg`,
+                        defaultName: `graph_${activeTab.database || 'graph'}.svg`,
                         filters: [{ name: 'SVG Image', extensions: ['svg'] }],
                         data: svg,
                         encoding: 'utf8',
