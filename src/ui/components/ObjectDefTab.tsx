@@ -64,13 +64,17 @@ export function ObjectDefTab({
 
   const isRoutine = tab.objectKind === 'function' || tab.objectKind === 'procedure';
   const isViewLike = tab.objectKind === 'view' || tab.objectKind === 'materialized_view';
+  const strippedDefHead = tab.definition.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '').trim();
+  const isBodyOnlyView = isViewLike && (!strippedDefHead || /^(?:SELECT|WITH|VALUES|TABLE)\b/i.test(strippedDefHead));
+  const canEditSource = !readOnly && !isBodyOnlyView;
+  const canExecuteRoutine = isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined);
   const parsedParams = useMemo(
-    () => (isRoutine ? parseRoutineParameters(tab.arguments, dialect) : []),
-    [isRoutine, tab.arguments, dialect],
+    () => (canExecuteRoutine ? parseRoutineParameters(tab.arguments, dialect) : []),
+    [canExecuteRoutine, tab.arguments, dialect],
   );
 
   const generatedCallSql = useMemo(() => {
-    if (!isRoutine) return '';
+    if (!canExecuteRoutine) return '';
     return buildRoutineExecutionSql({
       dialect,
       db: tab.database,
@@ -80,7 +84,7 @@ export function ObjectDefTab({
       params: parsedParams,
       values: paramValues,
     });
-  }, [isRoutine, dialect, tab.database, tab.schema, tab.name, tab.objectKind, parsedParams, paramValues]);
+  }, [canExecuteRoutine, dialect, tab.database, tab.schema, tab.name, tab.objectKind, parsedParams, paramValues]);
 
   const runActionSql = async (sql: string, label: string) => {
     if (!onExecuteSql) {
@@ -102,7 +106,7 @@ export function ObjectDefTab({
   };
 
   const handleSaveCompile = async () => {
-    if (readOnly || !draftDdl.trim()) return;
+    if (!canEditSource || !draftDdl.trim()) return;
     if (!await runActionSql(draftDdl, `${t('Save & Compile')} ${tab.name}`)) return;
     onUpdateTab?.({ definition: draftDdl, dirty: false });
     setEditing(false);
@@ -155,7 +159,7 @@ export function ObjectDefTab({
               {t('Refresh MV')}
             </button>
           )}
-          {isRoutine && (
+          {canExecuteRoutine && (
             <button
               type="button"
               className={`ndb-btn ndb-btn-sm ${showExecPanel ? 'ndb-btn-primary' : 'ndb-btn-secondary'}`}
@@ -204,7 +208,7 @@ export function ObjectDefTab({
               {tab.enabled === false ? t('Enable Event') : t('Disable Event')}
             </button>
           )}
-          {!readOnly && !editing && (
+          {canEditSource && !editing && (
             <button
               type="button"
               className="ndb-btn ndb-btn-secondary ndb-btn-sm"
@@ -216,7 +220,7 @@ export function ObjectDefTab({
               {t('Edit Source')}
             </button>
           )}
-          {!readOnly && editing && (
+          {canEditSource && editing && (
             <>
               <button
                 type="button"
@@ -264,7 +268,7 @@ export function ObjectDefTab({
       )}
 
       {/* Routine Execution Parameter Form */}
-      {isRoutine && showExecPanel && (
+      {canExecuteRoutine && showExecPanel && (
         <div className="ndb-inline-panel ndb-routine-exec">
           <div className="ndb-inline-panel-head">
             <strong>{`${t('Execute')} ${tab.objectKind === 'procedure' ? t('Procedure') : t('Function')}: ${tab.name}`}</strong>

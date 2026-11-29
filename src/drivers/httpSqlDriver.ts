@@ -3322,14 +3322,36 @@ export class HttpSqlDriver implements RelationalDriver {
     }
 
     if (['snowflake', 'databricks'].includes(this._engine)) {
-      const catalog = targetDb ? `${quoteIdent(targetDb, this._engine === 'databricks' ? 'mysql' : this.dialect)}.` : '';
+      const identDialect = this._engine === 'databricks' ? 'mysql' : this.dialect;
+      const catalog = targetDb ? `${quoteIdent(targetDb, identDialect)}.` : '';
       const where = targetSchema ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'` : '';
-      const result = await this.query(`SELECT table_name, view_definition FROM ${catalog}information_schema.views${where} ORDER BY table_name`,
-        { database: targetDb || undefined, schema: targetSchema || undefined });
-      return (result.results[0]?.rows ?? []).map((row) => ({
-        name: String(row[0]), database: targetDb, schema: targetSchema,
-        definition: row[1] ? String(row[1]) : undefined,
-      }));
+      const result = await this.query(
+        `SELECT table_name, view_definition FROM ${catalog}information_schema.views${where} ORDER BY table_name`,
+        { database: targetDb || undefined, schema: targetSchema || undefined },
+      );
+      return (result.results[0]?.rows ?? []).map((row) => {
+        const viewName = String(row[0]);
+        const rawDef = row[1] ? String(row[1]).trim() : '';
+        let definition: string | undefined;
+        if (rawDef) {
+          const head = stripLeadingComments(rawDef);
+          if (/^(?:CREATE|ALTER)\b/i.test(head)) {
+            definition = rawDef;
+          } else {
+            const qView = [targetDb, targetSchema, viewName]
+              .filter(Boolean)
+              .map((part) => quoteIdent(part, identDialect))
+              .join('.');
+            definition = `CREATE OR REPLACE VIEW ${qView} AS\n${stripTrailingSemicolon(rawDef)};`;
+          }
+        }
+        return {
+          name: viewName,
+          database: targetDb,
+          schema: targetSchema,
+          definition,
+        };
+      });
     }
     return [];
   }
@@ -3338,14 +3360,40 @@ export class HttpSqlDriver implements RelationalDriver {
     this.requireConnected();
     const targetDb = this.resolveDb(db, schema);
     const targetSchema = this.resolveSchema(schema);
-    if (this._engine === 'trino' || this._engine === 'prestosql') {
-      const from = this._engine === 'trino' && targetDb && targetSchema
-        ? ` FROM ${quoteIdent(targetDb, 'trino')}.${quoteIdent(targetSchema, 'trino')}` : '';
-      const res = await this.query(`SHOW FUNCTIONS${from}`, { database: targetDb || undefined, schema: targetSchema || undefined });
+    if (this._engine === 'trino') {
+      if (!targetDb || !targetSchema) return [];
+      const from = ` FROM ${quoteIdent(targetDb, 'trino')}.${quoteIdent(targetSchema, 'trino')}`;
+      const res = await this.query(`SHOW FUNCTIONS${from}`, { database: targetDb, schema: targetSchema });
       return (res.results[0]?.rows ?? []).map((row) => ({
-        name: String(row[0]), database: targetDb, schema: targetSchema, kind: 'function',
-        returnType: row[1] ? String(row[1]) : undefined, arguments: row[2] ? String(row[2]) : undefined,
+        name: String(row[0]),
+        database: targetDb,
+        schema: targetSchema,
+        kind: 'function',
+        returnType: row[1] ? String(row[1]) : undefined,
+        arguments: row[2] !== undefined && row[2] !== null ? String(row[2]) : undefined,
       }));
+    }
+    if (this._engine === 'prestosql') {
+      if (!targetDb || !targetSchema) return [];
+      const prefix = `${targetDb}.${targetSchema}.`;
+      const escapedPrefix = escapeSqlString(
+        prefix.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_'),
+      );
+      const res = await this.query(`SHOW FUNCTIONS LIKE '${escapedPrefix}%' ESCAPE '\\'`, {
+        database: targetDb,
+        schema: targetSchema,
+      });
+      const lowerPrefix = prefix.toLowerCase();
+      return (res.results[0]?.rows ?? [])
+        .filter((row) => String(row[0] ?? '').toLowerCase().startsWith(lowerPrefix))
+        .map((row) => ({
+          name: String(row[0]).slice(prefix.length),
+          database: targetDb,
+          schema: targetSchema,
+          kind: 'function',
+          returnType: row[1] ? String(row[1]) : undefined,
+          arguments: row[2] !== undefined && row[2] !== null ? String(row[2]) : undefined,
+        }));
     }
     if (this._engine === 'snowflake') {
       const catalog = targetDb ? `${quoteIdent(targetDb, this.dialect)}.` : '';
@@ -3358,23 +3406,67 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
         name: String(row[0]), database: targetDb, schema: targetSchema,
         kind: String(row[1]) === 'PROCEDURE' ? 'procedure' : 'function',
         returnType: row[2] ? String(row[2]) : undefined, definition: row[3] ? String(row[3]) : undefined,
-        arguments: row[4] ? String(row[4]) : undefined,
+        arguments: row[4] !== undefined && row[4] !== null ? String(row[4]) : undefined,
       }));
     }
     if (this._engine !== 'databricks' && this._engine !== 'bigquery') return [];
     if (this._engine === 'bigquery' && !targetSchema) return [];
+    const bqProject = this._engine === 'bigquery' ? this.resolveBigQueryProject(targetDb) : '';
     const source = this._engine === 'bigquery'
-      ? quoteIdent(`${this.resolveBigQueryProject(targetDb)}.${targetSchema}.INFORMATION_SCHEMA.ROUTINES`, 'mysql')
+      ? quoteIdent(`${bqProject}.${targetSchema}.INFORMATION_SCHEMA.ROUTINES`, 'mysql')
       : `${targetDb ? `${quoteIdent(targetDb, 'mysql')}.` : ''}information_schema.routines`;
+    const paramsSource = this._engine === 'bigquery'
+      ? quoteIdent(`${bqProject}.${targetSchema}.INFORMATION_SCHEMA.PARAMETERS`, 'mysql')
+      : `${targetDb ? `${quoteIdent(targetDb, 'mysql')}.` : ''}information_schema.parameters`;
     const where = targetSchema && this._engine !== 'bigquery' ? ` WHERE routine_schema = '${escapeSqlString(targetSchema)}'` : '';
+    const paramsWhere = targetSchema && this._engine !== 'bigquery'
+      ? ` WHERE specific_schema = '${escapeSqlString(targetSchema)}' AND ordinal_position > 0`
+      : ' WHERE ordinal_position > 0';
     const definitionColumn = this._engine === 'bigquery' ? 'ddl' : 'routine_definition';
-    const res = await this.query(`SELECT routine_name, routine_type, data_type, ${definitionColumn} FROM ${source}${where} ORDER BY routine_name`,
-      { database: targetDb || undefined, schema: targetSchema || undefined });
-    return (res.results[0]?.rows ?? []).map((row) => ({
-      name: String(row[0]), database: targetDb, schema: targetSchema,
-      kind: String(row[1]).toUpperCase() === 'PROCEDURE' ? 'procedure' : 'function',
-      returnType: row[2] ? String(row[2]) : undefined, definition: row[3] ? String(row[3]) : undefined,
-    }));
+    const res = await this.query(
+      `SELECT routine_name, routine_type, data_type, ${definitionColumn}, specific_name FROM ${source}${where} ORDER BY routine_name`,
+      { database: targetDb || undefined, schema: targetSchema || undefined },
+    );
+    const routineRows = res.results[0]?.rows ?? [];
+    let paramsBySpecific: Map<string, string[]> | null = null;
+    if (routineRows.length > 0) {
+      try {
+        const paramsRes = await this.query(
+          `SELECT specific_name, parameter_mode, parameter_name, data_type FROM ${paramsSource}${paramsWhere} ORDER BY specific_name, ordinal_position`,
+          { database: targetDb || undefined, schema: targetSchema || undefined },
+        );
+        paramsBySpecific = new Map<string, string[]>();
+        for (const pRow of paramsRes.results[0]?.rows ?? []) {
+          const specName = String(pRow[0] ?? '');
+          if (!specName) continue;
+          const mode = pRow[1] ? String(pRow[1]).trim().toUpperCase() : '';
+          if (mode === 'RETURN') continue;
+          const paramName = pRow[2] ? String(pRow[2]).trim() : '';
+          const paramType = pRow[3] ? String(pRow[3]).trim() : '';
+          const formatted = [mode, paramName, paramType].filter(Boolean).join(' ');
+          if (!formatted) continue;
+          const list = paramsBySpecific.get(specName) ?? [];
+          list.push(formatted);
+          paramsBySpecific.set(specName, list);
+        }
+      } catch {
+        // Leave arguments undefined when parameter metadata cannot be loaded so callers disable generated execution.
+        paramsBySpecific = null;
+      }
+    }
+    return routineRows.map((row) => {
+      const name = String(row[0]);
+      const specificName = row[4] ? String(row[4]) : name;
+      return {
+        name,
+        database: targetDb,
+        schema: targetSchema,
+        kind: String(row[1]).toUpperCase() === 'PROCEDURE' ? 'procedure' : 'function',
+        returnType: row[2] ? String(row[2]) : undefined,
+        definition: row[3] ? String(row[3]) : undefined,
+        arguments: paramsBySpecific !== null ? (paramsBySpecific.get(specificName) ?? []).join(', ') : undefined,
+      };
+    });
   }
 
   async listTriggers(db?: string): Promise<TriggerSummary[]> {
