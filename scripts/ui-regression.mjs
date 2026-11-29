@@ -278,7 +278,7 @@ try {
   await settle(() => findAll(isEngineTile).length === 24);
   assert.ok(text(tree).includes('PostgreSQL'));
   assert.ok(text(tree).includes('OceanBase'));
-  assert.ok(text(tree).includes('113'));
+  assert.ok(text(tree).includes('1–24 / 76'));
   await snapshot('02-connection-picker');
 
   // Close drawer
