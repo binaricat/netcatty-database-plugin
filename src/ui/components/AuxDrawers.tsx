@@ -16,6 +16,7 @@ import type { PluginContext } from '@netcatty/plugin-sdk';
 import { PluginCodeEditor } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import { DraftStream, extractSqlDraft } from '../../domain';
+import { dialectSupportsAutoIncrement } from '../../drivers/sqlDialect';
 import type {
   CellValue,
   CreateColumnSpec,
@@ -1121,9 +1122,19 @@ export function CreateTableDrawer({
   onClose: () => void;
 }) {
   const driver = session.driver as RelationalDriver;
+  const dialect =
+    (driver as RelationalDriver & { dialect?: SqlDialect }).dialect ??
+    engineToSqlDialect(session.connection.engine);
+  const supportsAutoIncrement = dialectSupportsAutoIncrement(dialect);
   const [tableName, setTableName] = useState('new_table');
   const [columns, setColumns] = useState<CreateColumnSpec[]>([
-    { name: 'id', dataType: session.family === 'sqlite' ? 'INTEGER' : 'BIGINT', isPrimaryKey: true, isAutoIncrement: true, nullable: false },
+    {
+      name: 'id',
+      dataType: session.family === 'sqlite' ? 'INTEGER' : 'BIGINT',
+      isPrimaryKey: true,
+      isAutoIncrement: supportsAutoIncrement,
+      nullable: false,
+    },
     { name: 'name', dataType: session.family === 'sqlite' ? 'TEXT' : 'VARCHAR(255)', nullable: false },
   ]);
   const [foreignKeys, setForeignKeys] = useState<DraftFk[]>([]);
@@ -1293,6 +1304,7 @@ export function CreateTableDrawer({
                   <input
                     type="checkbox"
                     checked={Boolean(col.isAutoIncrement)}
+                    disabled={!supportsAutoIncrement}
                     onChange={(e) =>
                       setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, isAutoIncrement: e.currentTarget.checked } : c)))
                     }

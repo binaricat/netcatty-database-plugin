@@ -1039,6 +1039,7 @@ export interface RelationalDriver {
     kind: DropObjectKind,
     cascade?: boolean,
     tableName?: string,
+    routineSignature?: string,
   ): Promise<void>;
   truncateTable(db: string, schema: string, table: string, cascade?: boolean): Promise<void>;
 

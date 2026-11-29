@@ -185,9 +185,13 @@ export function buildBatchMutations(
   };
 }
 
+export function dialectSupportsAutoIncrement(dialect: SqlDialect): boolean {
+  return ['postgres', 'mysql', 'sqlite', 'mssql'].includes(dialect);
+}
+
 function formatColumnDef(col: CreateColumnSpec, dialect: SqlDialect, inlinePk: boolean): string {
   if (col.comment && !['postgres', 'mysql', 'clickhouse'].includes(dialect)) throw new Error(`Column comments are unsupported for ${dialect}.`);
-  if (col.isAutoIncrement && !['postgres', 'mysql', 'sqlite', 'mssql'].includes(dialect)) throw new Error(`Auto-increment columns are unsupported for ${dialect}.`);
+  if (col.isAutoIncrement && !dialectSupportsAutoIncrement(dialect)) throw new Error(`Auto-increment columns are unsupported for ${dialect}.`);
   if (col.unique && ['clickhouse', 'cql', 'influx'].includes(dialect)) throw new Error(`Unique column constraints are unsupported for ${dialect}.`);
   const parts: string[] = [quoteIdent(col.name, dialect)];
   let dataType = col.dataType;
@@ -550,10 +554,12 @@ export function buildDropObjectSql(
   kind: DropObjectKind,
   cascade = false,
   tableName?: string,
+  routineSignature?: string,
 ): string {
   const qName = qualifiedTableName(db, schema, name, dialect);
   const qSimple = quoteIdent(name, dialect);
   const cascadeSql = cascade && dialect === 'postgres' ? ' CASCADE' : '';
+  const sigSql = routineSignature ?? '';
   switch (kind) {
     case 'table':
       return `DROP TABLE IF EXISTS ${qName}${cascadeSql};`;
@@ -572,10 +578,10 @@ export function buildDropObjectSql(
       }
       return `DROP TRIGGER IF EXISTS ${qName}${cascadeSql};`;
     case 'procedure':
-      return `DROP PROCEDURE IF EXISTS ${qName}${cascadeSql};`;
+      return `DROP PROCEDURE IF EXISTS ${qName}${sigSql}${cascadeSql};`;
     case 'function':
     case 'routine':
-      return `DROP FUNCTION IF EXISTS ${qName}${cascadeSql};`;
+      return `DROP FUNCTION IF EXISTS ${qName}${sigSql}${cascadeSql};`;
     case 'sequence':
       return `DROP SEQUENCE IF EXISTS ${qName}${cascadeSql};`;
     case 'event':

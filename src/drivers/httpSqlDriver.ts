@@ -79,6 +79,7 @@ import {
   type ViewSummary,
 } from './types';
 import { parseSqliteExplainQueryPlan } from '../sql/explainParser';
+import { formatSnowflakeRoutineDropSignature } from '../sql/routineSql';
 import { diffSchemas as runSchemaDiff, generateSqlDump } from '../sql/schemaDiff';
 import { splitSqlStatements, type SplitSqlOptions } from '../sql/splitter';
 
@@ -221,6 +222,20 @@ function looksLikeFluxQuery(text: string): boolean {
 
 function escapeSqlString(val: string): string {
   return val.replaceAll("'", "''");
+}
+
+function formatBackslashSqlLiteral(val: string): string {
+  return (
+    "'" +
+    val
+      .replaceAll('\\', '\\\\')
+      .replaceAll("'", "\\'")
+      .replaceAll('\0', '\\0')
+      .replaceAll('\n', '\\n')
+      .replaceAll('\r', '\\r')
+      .replaceAll('\t', '\\t') +
+    "'"
+  );
 }
 
 function toCellValue(val: unknown): CellValue {
@@ -621,11 +636,16 @@ export class HttpSqlDriver implements RelationalDriver {
   private get splitOptions(): SplitSqlOptions | undefined {
     switch (this._engine) {
       case 'bigquery':
-        return { backslashEscapeSingleQuotes: true, backslashEscapeDoubleQuotes: true, hashComments: true };
+        return {
+          backslashEscapeSingleQuotes: true,
+          backslashEscapeDoubleQuotes: true,
+          hashComments: true,
+          proceduralBeginEnd: true,
+        };
       case 'databricks':
         return { backslashEscapeSingleQuotes: true };
       case 'snowflake':
-        return { backslashEscapeSingleQuotes: true, dollarQuotes: true };
+        return { backslashEscapeSingleQuotes: true, dollarQuotes: 'double' };
       default:
         return undefined;
     }
@@ -3337,7 +3357,7 @@ export class HttpSqlDriver implements RelationalDriver {
     if (['snowflake', 'databricks'].includes(this._engine)) {
       const identDialect = this._engine === 'databricks' ? 'mysql' : this.dialect;
       const catalog = targetDb ? `${quoteIdent(targetDb, identDialect)}.` : '';
-      const where = targetSchema ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'` : '';
+      const where = targetSchema ? ` WHERE table_schema = ${formatBackslashSqlLiteral(targetSchema)}` : '';
       const result = await this.query(
         `SELECT table_name, view_definition FROM ${catalog}information_schema.views${where} ORDER BY table_name`,
         { database: targetDb || undefined, schema: targetSchema || undefined },
@@ -3399,7 +3419,7 @@ export class HttpSqlDriver implements RelationalDriver {
     }
     if (this._engine === 'snowflake') {
       const catalog = targetDb ? `${quoteIdent(targetDb, this.dialect)}.` : '';
-      const filter = targetSchema ? ` = '${escapeSqlString(targetSchema)}'` : '';
+      const filter = targetSchema ? ` = ${formatBackslashSqlLiteral(targetSchema)}` : '';
       const res = await this.query(
         `SELECT function_name, 'FUNCTION', data_type, function_definition, argument_signature FROM ${catalog}information_schema.functions${filter ? ` WHERE function_schema${filter}` : ''}
 UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, argument_signature FROM ${catalog}information_schema.procedures${filter ? ` WHERE procedure_schema${filter}` : ''} ORDER BY 1`,
@@ -3420,10 +3440,12 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
     const paramsSource = this._engine === 'bigquery'
       ? quoteIdent(`${bqProject}.${targetSchema}.INFORMATION_SCHEMA.PARAMETERS`, 'mysql')
       : `${targetDb ? `${quoteIdent(targetDb, 'mysql')}.` : ''}information_schema.parameters`;
-    const where = targetSchema && this._engine !== 'bigquery' ? ` WHERE routine_schema = '${escapeSqlString(targetSchema)}'` : '';
-    const paramsWhere = targetSchema && this._engine !== 'bigquery'
-      ? ` WHERE specific_schema = '${escapeSqlString(targetSchema)}' AND ordinal_position > 0`
-      : ' WHERE ordinal_position > 0';
+    const where = targetSchema && this._engine !== 'bigquery'
+      ? ` WHERE routine_schema = ${formatBackslashSqlLiteral(targetSchema)}`
+      : '';
+    const paramsWhere = this._engine === 'bigquery'
+      ? ' WHERE ordinal_position > 0'
+      : (targetSchema ? ` WHERE specific_schema = ${formatBackslashSqlLiteral(targetSchema)}` : '');
     const definitionColumn = this._engine === 'bigquery' ? 'ddl' : 'routine_definition';
     const res = await this.query(
       `SELECT routine_name, routine_type, data_type, ${definitionColumn}, specific_name FROM ${source}${where} ORDER BY routine_name`,
@@ -4261,7 +4283,17 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
     name: string,
     kind: DropObjectKind,
     cascade = false,
+    tableName?: string,
+    routineSignature?: string,
   ): Promise<void> {
+    let formattedSig: string | undefined;
+    if (this._engine === 'snowflake' && (kind === 'function' || kind === 'procedure' || kind === 'routine')) {
+      const sig = formatSnowflakeRoutineDropSignature(routineSignature);
+      if (!sig) {
+        throw new Error('Dropping a Snowflake routine requires a valid parenthesized argument-type signature.');
+      }
+      formattedSig = sig;
+    }
     await this.query(
       buildDropObjectSql(
         this.dialect,
@@ -4270,6 +4302,8 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
         name,
         kind,
         cascade,
+        tableName,
+        formattedSig,
       ),
     );
   }
