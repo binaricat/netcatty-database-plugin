@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -7,10 +8,14 @@ import { ClickHouseDriver, parseClickHouseCheckConstraints } from '../src/driver
 import { CassandraDriver } from '../src/drivers/cassandraDriver';
 import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
+import { MysqlDriver } from '../src/drivers/mysqlDriver';
 import { PostgresDriver } from '../src/drivers/postgresDriver';
 import { buildAlterTableDdl, buildCreateTableDdl, joinSqlScriptStatements } from '../src/drivers/sqlDialect';
 import type { ColumnStructure, RelationalDriver, SchemaSnapshot } from '../src/drivers/types';
-import { diffSchemas, diffSourceToTarget, loadSchemaSnapshotForDiff } from '../src/sql/schemaDiff';
+import { diffSchemas, diffSourceToTarget, generateSqlDump, loadSchemaSnapshotForDiff } from '../src/sql/schemaDiff';
+import { compareTableData, generateDataSyncSql } from '../src/sql/dataCompare';
+import { transferTables } from '../src/sql/dataTransfer';
+import { evaluateExplainRiskGuard, explainExecutesStatement } from '../src/sql/riskClassifier';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
 import {
   buildEngineDropObjectSql,
@@ -18,6 +23,7 @@ import {
   canDropRoutineObject,
   canGenerateRoutineExecutionSql,
   formatPostgresRoutineDropSignature,
+  formatPostgresRoutineIdentitySignature,
   formatSnowflakeRoutineDropSignature,
   formatTrinoRoutineDropSignature,
   parseRoutineParameters,
@@ -4219,4 +4225,537 @@ test('Round-10 P1 #2: SQLite cross-file/cross-schema table creation preserves ST
   assert.ok(ftsManual && ftsManual.requiresManualRebuild === true);
   assert.deepEqual(ftsManual.sql, []);
   assert.equal(manualFallbackDiff.migrationStatements.length, 0);
+});
+
+test('Round-11 A1: SQLite resyncs _inTransaction after implicit rollback so later batches remain atomic', async () => {
+  const driver = await sqlite();
+  try {
+    await driver.query('CREATE TABLE ledger (id INTEGER PRIMARY KEY, note TEXT NOT NULL);');
+    await driver.query("INSERT INTO ledger VALUES (1, 'seed');");
+
+    await driver.query('BEGIN;');
+    assert.equal(driver.inTransaction, true);
+    await driver.query("INSERT INTO ledger VALUES (2, 'pending');");
+    // INSERT OR ROLLBACK hits UNIQUE violation and implicitly rolls back the SQLite transaction.
+    await assert.rejects(
+      () => driver.query("INSERT OR ROLLBACK INTO ledger VALUES (1, 'dup');"),
+      /UNIQUE constraint failed/i,
+    );
+    // Transaction flag must be resynced to false after the implicit rollback.
+    assert.equal(driver.inTransaction, false);
+    assert.deepEqual(
+      (await driver.query('SELECT id, note FROM ledger ORDER BY id')).results[0].rows,
+      [[1, 'seed']],
+    );
+
+    // Subsequent batch with two inserts (second fails) must start its own transaction and roll back the first insert.
+    await assert.rejects(
+      () =>
+        driver.applyBatchMutations([
+          "INSERT INTO ledger VALUES (3, 'should_rollback');",
+          "INSERT INTO ledger VALUES (1, 'boom_dup');",
+        ]),
+      /UNIQUE constraint failed/i,
+    );
+    assert.equal(driver.inTransaction, false);
+    assert.deepEqual(
+      (await driver.query('SELECT id, note FROM ledger ORDER BY id')).results[0].rows,
+      [[1, 'seed']],
+    );
+  } finally {
+    await driver.close();
+  }
+});
+
+test('Round-11 A2: listViews lookup failures propagate so Schema Diff never plans target DROP VIEW', async (t) => {
+  // 1. Trino, PrestoSQL, Databend listViews must propagate query errors rather than returning [].
+  for (const engine of ['trino', 'prestosql', 'databend'] as const) {
+    const drv = new HttpSqlDriver(engine);
+    Object.assign(drv as unknown as Record<string, unknown>, {
+      _connected: true,
+      endpoint: { host: '127.0.0.1', port: 8080, protocol: 'http' },
+      transport: {},
+      config: { engine },
+    });
+    t.mock.method(drv, 'query', async () => {
+      throw new Error(`${engine} permission denied on information_schema.views`);
+    });
+    await assert.rejects(() => drv.listViews('cat', 'app'), /permission denied/i);
+  }
+
+  // 2. BigQuery HTTP 4xx and network errors propagate rather than returning [].
+  const bq = new HttpSqlDriver('bigquery');
+  Object.assign(bq as unknown as Record<string, unknown>, {
+    _connected: true,
+    endpoint: { host: 'bigquery.googleapis.com', port: 443, protocol: 'https', basePath: '' },
+    transport: {
+      httpRequest: async () => ({ status: 403, headers: {}, body: new TextEncoder().encode('{"error":"forbidden"}') }),
+    },
+    config: { engine: 'bigquery', accountId: 'proj', apiKey: 'tok' },
+  });
+  await assert.rejects(() => bq.listViews('proj', 'ds'), /HTTP 403/);
+
+  // 3. Cassandra listViews propagates query errors instead of returning [].
+  const cql = new CassandraDriver();
+  t.mock.method(cql as unknown as { executeSingle(sql: string): Promise<object> }, 'executeSingle', async () => {
+    throw new Error('system_schema.views unavailable');
+  });
+  await assert.rejects(() => cql.listViews('ks'), /system_schema\.views unavailable/);
+
+  // 4. loadSchemaSnapshotForDiff marks views unavailable on failure -> diff emits zero DROP VIEW.
+  const failingSource: Pick<
+    RelationalDriver,
+    'engine' | 'listTables' | 'getTableStructure' | 'listViews' | 'listRoutines' | 'listTriggers' | 'listSequences'
+  > = {
+    engine: 'trino',
+    listTables: async () => [],
+    getTableStructure: async () => {
+      throw new Error('unused');
+    },
+    listViews: async () => {
+      throw new Error('catalog views denied');
+    },
+    listRoutines: async () => [],
+    listTriggers: async () => [],
+    listSequences: async () => [],
+  };
+  const srcSnap = await loadSchemaSnapshotForDiff(failingSource, 'trino', 'cat', 'app');
+  assert.deepEqual(srcSnap.unavailableMetadata, ['views']);
+  const tgtSnap: SchemaSnapshot = {
+    dialect: 'trino',
+    engine: 'trino',
+    database: 'cat',
+    schema: 'app',
+    tables: [],
+    views: [{ name: 'keep_me', database: 'cat', schema: 'app', definition: 'SELECT 1', readOnlyDefinition: true }],
+  };
+  const plan = diffSourceToTarget({ diffSchemas }, srcSnap, tgtSnap);
+  assert.deepEqual(plan.skippedMetadata, ['views']);
+  assert.equal(plan.items.some((i) => i.kind === 'view' && i.action === 'drop'), false);
+  assert.doesNotMatch(plan.migrationSql, /DROP VIEW/i);
+});
+
+test('Round-11 A3: PostgreSQL procedures match by input types only (no DROP without replacement on OUT mismatch)', () => {
+  assert.equal(formatPostgresRoutineIdentitySignature('IN a integer, OUT b text'), '(integer)');
+  assert.equal(formatPostgresRoutineIdentitySignature('IN a integer, OUT b integer'), '(integer)');
+  assert.equal(formatPostgresRoutineDropSignature('IN a integer, OUT b text', 'procedure'), '(integer, OUT text)');
+
+  const src: SchemaSnapshot = {
+    dialect: 'postgres',
+    engine: 'postgres',
+    database: 'app',
+    schema: 'src',
+    tables: [],
+    routines: [
+      {
+        name: 'calc_total',
+        database: 'app',
+        schema: 'src',
+        kind: 'procedure',
+        arguments: 'IN p_id integer, OUT p_out numeric',
+        definition: 'CREATE PROCEDURE src.calc_total(IN p_id integer, OUT p_out numeric) LANGUAGE plpgsql AS $$ BEGIN p_out := p_id; END; $$;',
+      },
+    ],
+  };
+  const tgt: SchemaSnapshot = {
+    dialect: 'postgres',
+    engine: 'postgres',
+    database: 'app',
+    schema: 'dst',
+    tables: [],
+    routines: [
+      {
+        name: 'calc_total',
+        database: 'app',
+        schema: 'dst',
+        kind: 'procedure',
+        arguments: 'IN p_id integer, OUT p_out text',
+        definition: 'CREATE PROCEDURE dst.calc_total(IN p_id integer, OUT p_out text) LANGUAGE plpgsql AS $$ BEGIN p_out := p_id::text; END; $$;',
+      },
+    ],
+  };
+
+  const plan = diffSourceToTarget({ diffSchemas }, src, tgt);
+  // Must match as one manual modify item, never emitting an executable DROP PROCEDURE on dst.
+  assert.equal(plan.items.length, 1);
+  assert.equal(plan.items[0].action, 'modify');
+  assert.equal(plan.items[0].requiresManualRebuild, true);
+  assert.deepEqual(plan.items[0].sql, []);
+  assert.equal(plan.migrationStatements.length, 0);
+  assert.doesNotMatch(plan.migrationSql, /DROP PROCEDURE/i);
+});
+
+test('Round-11 A4: Cross-schema view bodies and unusable view summaries stay manual', () => {
+  // 1. PostgreSQL cross-schema body-only view (e.g. pg_get_viewdef returning SELECT ... FROM src.orders)
+  const pgCross = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'src',
+      tables: [],
+      views: [{ name: 'v_orders', database: 'app', schema: 'src', definition: 'SELECT id FROM src.orders' }],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'postgres',
+      database: 'app',
+      schema: 'dst',
+      tables: [],
+      views: [{ name: 'v_orders', database: 'app', schema: 'dst', definition: 'SELECT id FROM dst.orders' }],
+    },
+  );
+  assert.equal(pgCross.items.length, 1);
+  assert.equal(pgCross.items[0].requiresManualRebuild, true);
+  assert.deepEqual(pgCross.items[0].sql, []);
+  assert.equal(pgCross.migrationStatements.length, 0);
+
+  // 2. BigQuery missing view definition must not queue `-- Missing definition ...` as executable SQL.
+  const bqMissing = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'postgres',
+      engine: 'bigquery',
+      database: 'proj',
+      schema: 'ds',
+      tables: [],
+      views: [{ name: 'v_no_def', database: 'proj', schema: 'ds' }],
+    },
+    {
+      dialect: 'postgres',
+      engine: 'bigquery',
+      database: 'proj',
+      schema: 'ds',
+      tables: [],
+      views: [],
+    },
+  );
+  assert.equal(bqMissing.items[0].requiresManualRebuild, true);
+  assert.deepEqual(bqMissing.items[0].sql, []);
+  assert.equal(bqMissing.migrationStatements.length, 0);
+
+  // 3. Cassandra descriptive materialized view summary must not be wrapped in CREATE MATERIALIZED VIEW.
+  const cqlView = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'cql',
+      engine: 'cassandra',
+      database: 'ks',
+      schema: 'ks',
+      tables: [],
+      views: [
+        {
+          name: 'mv_events',
+          database: 'ks',
+          schema: 'ks',
+          isMaterialized: true,
+          definition: 'Materialized view on events WHERE id IS NOT NULL',
+        },
+      ],
+    },
+    {
+      dialect: 'cql',
+      engine: 'cassandra',
+      database: 'ks',
+      schema: 'ks',
+      tables: [],
+      views: [],
+    },
+  );
+  assert.equal(cqlView.items[0].requiresManualRebuild, true);
+  assert.deepEqual(cqlView.items[0].sql, []);
+  assert.doesNotMatch(cqlView.migrationSql, /CREATE MATERIALIZED VIEW/i);
+});
+
+test('Round-11 A5 & A6: MySQL FK cross-db qualifiers and generated columns are preserved safely', async (t) => {
+  // A5: MySQL child table in `src` referencing `shared.parent` copied to `dst` must reference `shared.parent` (not `dst.parent`).
+  const createSql = buildCreateTableDdl('mysql', 'dst', 'dst', {
+    name: 'child',
+    columns: [
+      { name: 'id', dataType: 'INT', nullable: false, isPrimaryKey: true },
+      { name: 'shared_id', dataType: 'INT', nullable: false },
+    ],
+    foreignKeys: [
+      {
+        name: 'fk_child_shared',
+        columns: ['shared_id'],
+        referencedSchema: 'shared',
+        referencedTable: 'parent',
+        referencedColumns: ['id'],
+      },
+    ],
+  });
+  assert.match(createSql, /REFERENCES `shared`\.`parent`/);
+  assert.doesNotMatch(createSql, /REFERENCES `dst`\.`parent`/);
+
+  const alterSql = buildAlterTableDdl('mysql', 'dst', 'dst', 'child', {
+    addForeignKeys: [
+      {
+        name: 'fk_child_shared',
+        columns: ['shared_id'],
+        referencedSchema: 'shared',
+        referencedTable: 'parent',
+        referencedColumns: ['id'],
+      },
+    ],
+  });
+  assert.match(alterSql[0], /REFERENCES `shared`\.`parent`/);
+  assert.doesNotMatch(alterSql[0], /REFERENCES `dst`\.`parent`/);
+
+  // Also test end-to-end through diffSourceToTarget (`src` -> `dst` with both `shared.parent` and `src.local_parent`).
+  const fkDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'mysql',
+      engine: 'mysql',
+      database: 'src',
+      schema: 'src',
+      tables: [
+        {
+          database: 'src',
+          schema: 'src',
+          table: 'orders',
+          columns: [
+            { name: 'id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+            { name: 'shared_id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+            { name: 'local_id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+          ],
+          indexes: [],
+          foreignKeys: [
+            { name: 'fk_shared', columns: ['shared_id'], referencedSchema: 'shared', referencedTable: 'parent', referencedColumns: ['id'] },
+            { name: 'fk_local', columns: ['local_id'], referencedSchema: 'src', referencedTable: 'local_parent', referencedColumns: ['id'] },
+          ],
+          checkConstraints: [],
+          createDdl: '',
+        },
+      ],
+    },
+    {
+      dialect: 'mysql',
+      engine: 'mysql',
+      database: 'dst',
+      schema: 'dst',
+      tables: [],
+    },
+  );
+  assert.match(fkDiff.migrationSql, /REFERENCES `shared`\.`parent`/);
+  assert.match(fkDiff.migrationSql, /REFERENCES `dst`\.`local_parent`/);
+
+  // A6: MySQL cross-database table with STORED/VIRTUAL GENERATED column must be marked manual, never reconstructed as writable.
+  const genDiff = diffSourceToTarget(
+    { diffSchemas },
+    {
+      dialect: 'mysql',
+      engine: 'mysql',
+      database: 'src',
+      schema: 'src',
+      tables: [
+        {
+          database: 'src',
+          schema: 'src',
+          table: 'invoices',
+          columns: [
+            { name: 'id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: false },
+            { name: 'qty', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+            { name: 'total', dataType: 'int', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false, extra: 'STORED GENERATED' },
+          ],
+          indexes: [],
+          foreignKeys: [],
+          checkConstraints: [],
+          createDdl: 'CREATE TABLE `invoices` (`id` int PRIMARY KEY, `qty` int NOT NULL, `total` int GENERATED ALWAYS AS (`qty` * 2) STORED);',
+        },
+      ],
+    },
+    {
+      dialect: 'mysql',
+      engine: 'mysql',
+      database: 'dst',
+      schema: 'dst',
+      tables: [],
+    },
+  );
+  const invItem = genDiff.items.find((i) => i.id === 'table:add:invoices');
+  assert.ok(invItem && invItem.requiresManualRebuild === true);
+  assert.deepEqual(invItem.sql, []);
+  assert.equal(genDiff.migrationStatements.length, 0);
+
+  // MysqlDriver.getTableStructure sets hasGeneratedColumns for VIRTUAL/STORED GENERATED but not DEFAULT_GENERATED.
+  const my = new MysqlDriver('mysql');
+  t.mock.method(my, 'query', async (sql: string) => {
+    if (sql.includes('INFORMATION_SCHEMA.TABLES')) return { results: [{ rows: [['BASE TABLE', 'InnoDB', null]] }], totalExecutionMs: 0 } as never;
+    if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
+      return {
+        results: [{
+          rows: [
+            ['id', 'int', 'NO', null, 'PRI', 'auto_increment', null, null, 10, 0],
+            ['created_at', 'datetime', 'NO', 'CURRENT_TIMESTAMP', '', 'DEFAULT_GENERATED', null, null, null, null],
+            ['full_name', 'varchar(200)', 'YES', null, '', 'VIRTUAL GENERATED', null, 200, null, null],
+          ],
+        }],
+        totalExecutionMs: 0,
+      } as never;
+    }
+    return { results: [{ rows: [] }], totalExecutionMs: 0 } as never;
+  });
+  const struct = await my.getTableStructure('src', 'src', 'users');
+  assert.equal(struct.hasGeneratedColumns, true);
+});
+
+test('Round-11 A7, A8, A9, A10, A11: stale diff target guard, partial Data Compare DELETE block, self-transfer refusal, dump truncation warning, and EXPLAIN ANALYZE guard', async () => {
+  // A7: Stale Schema Diff plan invalidation & freshness guard
+  const { buildSchemaDiffScope, isSchemaDiffPlanFresh, invalidateSchemaDiffPatch } = await import('../src/ui/components/SchemaDiffTab');
+  const scopeB = buildSchemaDiffScope({
+    leftConnectionId: 'conn-a',
+    leftDatabase: 'db_a',
+    leftSchema: 'public',
+    rightConnectionId: 'conn-b',
+    rightDatabase: 'db_b',
+    rightSchema: 'public',
+  });
+  const fakePlan = { dialect: 'postgres' as const, addedTables: [], droppedTables: [], modifiedTables: [], items: [], migrationStatements: [], migrationSql: '' };
+  assert.equal(
+    isSchemaDiffPlanFresh({
+      diffResult: fakePlan,
+      diffScope: scopeB,
+      leftConnectionId: 'conn-a',
+      leftDatabase: 'db_a',
+      leftSchema: 'public',
+      rightConnectionId: 'conn-b',
+      rightDatabase: 'db_b',
+      rightSchema: 'public',
+    }),
+    true,
+  );
+  // Switching target from server B to server C invalidates freshness even if diffResult were still present.
+  assert.equal(
+    isSchemaDiffPlanFresh({
+      diffResult: fakePlan,
+      diffScope: scopeB,
+      leftConnectionId: 'conn-a',
+      leftDatabase: 'db_a',
+      leftSchema: 'public',
+      rightConnectionId: 'conn-c',
+      rightDatabase: 'db_c',
+      rightSchema: 'public',
+    }),
+    false,
+  );
+  const patch = invalidateSchemaDiffPatch({ rightConnectionId: 'conn-c', rightDatabase: 'db_c', rightSchema: 'public' });
+  assert.equal(patch.diffResult, null);
+  assert.equal(patch.diffScope, null);
+  assert.deepEqual(patch.selectedItemIds, []);
+
+  // A8: Data Compare partial first-page sample must NEVER emit DELETEs and must warn explicitly.
+  const partialDiff = compareTableData({
+    columns: ['id', 'name'],
+    keyColumns: ['id'],
+    sourceRows: [[1, 'Alice'], [2, 'Bob']],
+    targetRows: [[1, 'Alice'], [999, 'PastPageBoundary']],
+    sourceTotalRows: 5000,
+    targetTotalRows: 5000,
+    rowLimit: 1000,
+  });
+  assert.equal(partialDiff.isPartialSample, true);
+  const partialPlan = generateDataSyncSql({
+    dialect: 'postgres',
+    schema: 'public',
+    tableName: 'users',
+    diff: partialDiff,
+    includeInserts: true,
+    includeUpdates: true,
+    includeDeletes: true,
+  });
+  assert.equal(partialPlan.isPartialSample, true);
+  assert.equal(partialPlan.deletesBlockedByPartialSample, true);
+  assert.equal(partialPlan.deleteCount, 0);
+  assert.doesNotMatch(partialPlan.sql, /DELETE FROM/i);
+  assert.match(partialPlan.sql, /-- WARNING: Partial first-page sample/i);
+
+  // A9: Same-connection + same-table transfer with dropTargetIfExists must refuse BEFORE wiping source rows.
+  const driver = await sqlite();
+  try {
+    await driver.query('CREATE TABLE important_data (id INTEGER PRIMARY KEY, val TEXT);');
+    await driver.query("INSERT INTO important_data VALUES (1, 'do_not_wipe'), (2, 'precious');");
+    await assert.rejects(
+      () =>
+        transferTables(driver, driver, ['important_data'], {
+          sourceConnectionId: 'conn-1',
+          targetConnectionId: 'conn-1',
+          sourceDatabase: 'main',
+          sourceSchema: 'main',
+          targetDatabase: 'main',
+          targetSchema: 'main',
+          createTables: true,
+          dropTargetIfExists: true,
+          includeData: true,
+        }),
+      /Refusing to transfer "important_data".*Drop if exists/i,
+    );
+    // Source rows must still be completely intact!
+    assert.deepEqual(
+      (await driver.query('SELECT id, val FROM important_data ORDER BY id')).results[0].rows,
+      [[1, 'do_not_wipe'], [2, 'precious']],
+    );
+
+    // A10: SQL Dump truncation warning in generateSqlDump & driver dump path.
+    const dumpStruct = await driver.getTableStructure('main', 'main', 'important_data');
+    const truncatedDump = generateSqlDump(
+      'sqlite',
+      'main',
+      'main',
+      [{ structure: dumpStruct, columns: ['id', 'val'], rows: [[1, 'do_not_wipe']], truncated: true, rowLimit: 50000 }],
+      true,
+    );
+    assert.match(truncatedDump, /-- WARNING: SQL dump data is TRUNCATED/i);
+    assert.match(truncatedDump, /-- WARNING: Table important_data dump truncated at 1 row\(s\)/i);
+
+    const untruncatedDump = await driver.dumpDatabaseSql('main', 'main', ['important_data'], true);
+    assert.doesNotMatch(untruncatedDump, /-- WARNING: SQL dump data is TRUNCATED/i);
+  } finally {
+    await driver.close();
+  }
+
+  // A11: PostgreSQL / MySQL / MSSQL / Trino EXPLAIN ANALYZE executes SQL and must honor Read-Only & destructive confirmation.
+  assert.equal(explainExecutesStatement('postgres', 'postgres', true), true);
+  assert.equal(explainExecutesStatement('postgres', 'postgres', false), false);
+  assert.equal(explainExecutesStatement('sqlite', 'sqlite', true), false);
+
+  const roBlock = evaluateExplainRiskGuard({
+    sql: 'DELETE FROM orders WHERE id = 1;',
+    dialect: 'postgres',
+    engine: 'postgres',
+    analyze: true,
+    readOnly: true,
+  });
+  assert.equal(roBlock.action, 'block_readonly');
+
+  const destructiveGate = evaluateExplainRiskGuard({
+    sql: 'DELETE FROM orders;',
+    dialect: 'postgres',
+    engine: 'postgres',
+    analyze: true,
+    readOnly: false,
+  });
+  assert.equal(destructiveGate.action, 'confirm_destructive');
+
+  const plainExplainAllow = evaluateExplainRiskGuard({
+    sql: 'DELETE FROM orders;',
+    dialect: 'postgres',
+    engine: 'postgres',
+    analyze: false,
+    readOnly: true,
+  });
+  assert.equal(plainExplainAllow.action, 'allow');
+
+  // UI DBX visual contract check: zero corner radii and ReadOnlySessionControl-style lock/unlock toggle.
+  const css = readFileSync('src/style.css', 'utf8');
+  assert.match(css, /--plugin-radius:\s*0px;/);
+  assert.match(css, /--plugin-radius-sm:\s*0px;/);
+  assert.match(css, /--plugin-radius-lg:\s*0px;/);
+  assert.match(css, /\.ndb-rw-toggle\s*\{/);
+  const workbenchSrc = readFileSync('src/ui/DatabaseWorkbench.tsx', 'utf8');
+  assert.match(workbenchSrc, /className=\{`ndb-rw-toggle/);
+  assert.match(workbenchSrc, /name=\{activeSession\.connection\.readOnly \? 'lock' : 'unlock'\}/);
+  assert.doesNotMatch(workbenchSrc, /ndb-btn-amber[\s\S]{0,200}name="shield"/);
 });
