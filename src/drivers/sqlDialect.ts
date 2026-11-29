@@ -355,7 +355,9 @@ export function buildAlterTableDdl(
 
   for (const ren of diff.renameColumns ?? []) {
     if (dialect === 'mssql') {
-      stmts.push(`EXEC sp_rename ${quoteMssqlUnicodeString(`${qCurrent()}.${quoteIdent(ren.from, dialect)}`)}, ${quoteMssqlUnicodeString(ren.to)}, N'COLUMN';`);
+      const renameProc = db ? `${quoteIdent(db, dialect)}.sys.sp_rename` : 'sp_rename';
+      const qThreePart = `${quoteIdent(schema || 'dbo', dialect)}.${quoteIdent(currentTable, dialect)}.${quoteIdent(ren.from, dialect)}`;
+      stmts.push(`EXEC ${renameProc} ${quoteMssqlUnicodeString(qThreePart)}, ${quoteMssqlUnicodeString(ren.to)}, N'COLUMN';`);
       continue;
     }
     stmts.push(

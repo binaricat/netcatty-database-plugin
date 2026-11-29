@@ -72,7 +72,7 @@ export function buildColumnAlterSpec(
     return {
       name: nextName,
       dataType: typeChanged || nullableChanged ? nextType : undefined,
-      nullable: nullableChanged ? draft.nullable : undefined,
+      nullable: typeChanged || nullableChanged ? draft.nullable : undefined,
       unique: uniqueChanged ? draft.unique : undefined,
       defaultValue: defaultChanged ? draft.defaultValue : undefined,
       comment: commentChanged ? nextComment : undefined,
