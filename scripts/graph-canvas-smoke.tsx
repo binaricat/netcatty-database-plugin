@@ -93,8 +93,8 @@ function GraphCanvasSmokeApp() {
     <div className="ndb-workbench" data-theme="dark" style={{ height: '100vh', width: '100vw' }}>
       <div className="ndb-topbar">
         <div className="ndb-topbar-left">
-          <strong className="ndb-brand-title">Neo4j Graph Result Canvas · Interactive Smoke</strong>
-          <span className="ndb-context-chip ndb-mono">neo4j (BOLT)</span>
+          <strong className="ndb-brand-title">Graph Result Canvas · Interactive Smoke</strong>
+          <span className="ndb-context-chip ndb-mono">graph (FIXTURE)</span>
         </div>
         <div className="ndb-topbar-right">
           <span className="ndb-muted ndb-mono">{`${visibleNodes.length} nodes · ${visibleRels.length} relationships`}</span>

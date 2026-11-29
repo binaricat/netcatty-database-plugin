@@ -344,6 +344,19 @@ try {
 
   await fireEvent(aliceBeforeNode, { type: 'pointerdown', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1, x: 400, y: 240 });
   await fireEvent(aliceBeforeNode, { type: 'pointermove', pointerId: 7, pointerType: 'mouse', button: -1, buttons: 1, x: 520, y: 310 });
+
+  // While Alice is pinned to the pointer, Alice tracks (+120, +70) and connected neighbor Bob already begins elastic follow
+  const aliceMidNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
+  const bobMidNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Bob Patel'));
+  const aliceMidPos = parseTranslate(aliceMidNode?.attributes?.style);
+  const bobMidPos = parseTranslate(bobMidNode?.attributes?.style);
+  assert.ok(aliceMidPos && bobMidPos, 'Expected valid mid-drag node transform coordinates');
+  assert.ok(Math.abs((aliceMidPos.x - aliceBeforePos.x) - 120) < 2, `Expected pinned Alice X to shift +120, got ${aliceMidPos.x - aliceBeforePos.x}`);
+  assert.ok(Math.abs((aliceMidPos.y - aliceBeforePos.y) - 70) < 2, `Expected pinned Alice Y to shift +70, got ${aliceMidPos.y - aliceBeforePos.y}`);
+  const bobMidDelta = Math.hypot(bobMidPos.x - bobBeforePos.x, bobMidPos.y - bobBeforePos.y);
+  assert.ok(bobMidDelta > 0.5, `Expected connected neighbor Bob to move on pointermove, got delta=${bobMidDelta}`);
+  assert.ok(bobMidDelta < 100, `Expected connected neighbor Bob to follow elastically rather than teleport, got delta=${bobMidDelta}`);
+
   await fireEvent(aliceBeforeNode, { type: 'pointerup', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 0, x: 520, y: 310 });
 
   const aliceAfterNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
@@ -352,10 +365,10 @@ try {
   const bobAfterPos = parseTranslate(bobAfterNode?.attributes?.style);
   const edgesAfter = findAll((n) => hasClass(n, 'ndb-graph-edge-line')).map((n) => String(n.attributes?.style ?? ''));
   assert.ok(aliceAfterPos && bobAfterPos);
-  assert.ok(Math.abs((aliceAfterPos.x - aliceBeforePos.x) - 120) < 2, `Expected Alice X to shift +120, got ${aliceAfterPos.x - aliceBeforePos.x}`);
-  assert.ok(Math.abs((aliceAfterPos.y - aliceBeforePos.y) - 70) < 2, `Expected Alice Y to shift +70, got ${aliceAfterPos.y - aliceBeforePos.y}`);
-  assert.equal(bobAfterPos.x, bobBeforePos.x, 'Unselected Bob node X must stay fixed');
-  assert.equal(bobAfterPos.y, bobBeforePos.y, 'Unselected Bob node Y must stay fixed');
+  const aliceAfterDelta = Math.hypot(aliceAfterPos.x - aliceBeforePos.x, aliceAfterPos.y - aliceBeforePos.y);
+  const bobAfterDelta = Math.hypot(bobAfterPos.x - bobBeforePos.x, bobAfterPos.y - bobBeforePos.y);
+  assert.ok(aliceAfterDelta > 40, `Expected Alice to remain displaced after drag release, got delta=${aliceAfterDelta}`);
+  assert.ok(bobAfterDelta > 1, `Expected connected neighbor Bob to follow after drag, got delta=${bobAfterDelta}`);
   const changedEdges = edgesAfter.filter((s, i) => s !== edgesBefore[i]).length;
   assert.ok(changedEdges >= 3, `Expected incident edges to follow dragged node, changed=${changedEdges}`);
 

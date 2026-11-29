@@ -341,12 +341,15 @@ try {
   await sleep(450);
 
   const afterAliceSnap = await getCanvasSnapshot(cdp);
+  const aliceMid = midDragSnap.nodes.find((n) => n.label.includes('Alice Chen'));
   const aliceAfter = afterAliceSnap.nodes.find((n) => n.label.includes('Alice Chen'));
   const bobAfter = afterAliceSnap.nodes.find((n) => n.label.includes('Bob Patel'));
+  const aliceMidDelta = Math.hypot(aliceMid.cx - aliceBefore.cx, aliceMid.cy - aliceBefore.cy);
   const aliceDelta = Math.hypot(aliceAfter.cx - aliceBefore.cx, aliceAfter.cy - aliceBefore.cy);
   const bobDelta = Math.hypot(bobAfter.cx - bobBefore.cx, bobAfter.cy - bobBefore.cy);
-  assert.ok(aliceDelta > 120, `Alice must move significantly on drag (delta=${aliceDelta})`);
-  assert.ok(bobDelta <= 2, `Bob must stay fixed while dragging Alice (delta=${bobDelta})`);
+  assert.ok(aliceMidDelta > 120, `Alice must track pointer closely while dragged (delta=${aliceMidDelta})`);
+  assert.ok(aliceDelta > 60, `Alice must remain displaced after settle (delta=${aliceDelta})`);
+  assert.ok(bobDelta > 5, `Connected neighbor Bob must follow elastically when dragging Alice (delta=${bobDelta})`);
 
   const changedEdgesAfterAlice = afterAliceSnap.edges.filter(
     (e, i) => e.style !== initialSnap.edges[i].style,

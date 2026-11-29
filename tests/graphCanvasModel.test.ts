@@ -14,7 +14,10 @@ import {
   createGraphCanvasState,
   endNodeDrag,
   fitGraphToViewport,
+  getGraphKineticEnergy,
+  getGraphMaxSpeed,
   hasGraphPosition,
+  isGraphSimulationActive,
   limitGraphCanvasInputs,
   GRAPH_MAX_VISIBLE_EDGES,
   GRAPH_MAX_VISIBLE_NODES,
@@ -27,6 +30,7 @@ import {
   relayoutGraphCanvas,
   screenToWorld,
   selectNode,
+  stepGraphSimulation,
   syncGraphCanvasResult,
   worldToScreen,
   zoomAt,
@@ -103,7 +107,7 @@ test('initial layout assigns deterministic finite positions to all nodes', () =>
   assert.ok(Number.isFinite(single.nodes[0].x) && Number.isFinite(single.nodes[0].y));
 });
 
-test('dragging node A by (dx, dy) moves only A and updates connected edge endpoints live', () => {
+test('instant moveNodeDrag repositions pinned node A by (dx, dy) and updates connected edge endpoints live', () => {
   const initial = createGraphCanvasState(TWO_NODES, ONE_REL, {
     initialPositions: {
       n1: { x: 200, y: 240 },
@@ -363,11 +367,232 @@ test('position records keep unusual string ids and labels tolerate odd property 
     { id: '__proto__', properties: { name: 'Proto' } },
     { id: 'constructor', properties: { name: { toString: 'ordinary property' } } },
   ];
-  const state = createGraphCanvasState(nodes, []);
+  const edges = [
+    { id: 'e-weird', type: 'LINKS', startNodeId: '__proto__', endNodeId: 'constructor' },
+  ];
+  const state = createGraphCanvasState(nodes, edges);
   assert.equal(state.nodes.length, 2);
   assert.equal(hasGraphPosition(state.positions, '__proto__'), true);
   assert.equal(hasGraphPosition(state.positions, 'constructor'), true);
   assert.ok(Number.isFinite(state.positions['__proto__'].x));
   assert.equal(typeof safeGraphText({ toString: 'ordinary property' }), 'string');
   assert.doesNotThrow(() => getNodeDisplayLabel(nodes[1]));
+
+  const dragged = moveNodeDrag(beginNodeDrag(state, '__proto__', 100, 100), 320, 180);
+  const stepped = stepGraphSimulation(dragged, 32);
+  assert.equal(hasGraphPosition(stepped.positions, '__proto__'), true);
+  assert.equal(hasGraphPosition(stepped.positions, 'constructor'), true);
+  assert.ok(Number.isFinite(stepped.positions['constructor'].x));
+  assert.ok(Number.isFinite(stepped.positions['constructor'].y));
+});
+
+test('elastic drag pins the dragged node at the pointer-mapped world position across simulation steps', () => {
+  const base = createGraphCanvasState(TWO_NODES, ONE_REL, {
+    initialPositions: {
+      n1: { x: 200, y: 240 },
+      n2: { x: 380, y: 240 },
+    },
+  });
+  const zoomed = zoomAt(base, 1.5, 200, 240);
+  const started = beginNodeDrag(zoomed, 'n1', 300, 300, 1);
+  const moved = moveNodeDrag(started, 300 - 300, 300 + 150);
+  // Screen delta (-300, +150) at 1.5x zoom maps to world delta (-200, +100) -> (0, 340)
+  const expectedPinned = { x: 0, y: 340 };
+  assert.deepEqual(moved.positions.n1, expectedPinned);
+
+  const snapshotBefore = {
+    n1: { ...moved.positions.n1 },
+    n2: { ...moved.positions.n2 },
+  };
+  let sim = moved;
+  for (let i = 0; i < 15; i++) {
+    sim = stepGraphSimulation(sim, 16);
+    assert.deepEqual(sim.positions.n1, expectedPinned, `pinned node n1 must stay fixed at step ${i + 1}`);
+    const pinnedNode = sim.nodes.find((node) => node.id === 'n1')!;
+    assert.equal(pinnedNode.x, expectedPinned.x);
+    assert.equal(pinnedNode.y, expectedPinned.y);
+    assert.equal(sim.velocities.n1, undefined, 'pinned node must carry zero velocity');
+  }
+
+  // Input state must not be mutated and stepping must be deterministic
+  assert.deepEqual({ n1: moved.positions.n1, n2: moved.positions.n2 }, snapshotBefore);
+  assert.deepEqual(stepGraphSimulation(moved, 32).positions, stepGraphSimulation(moved, 32).positions);
+  assert.equal(stepGraphSimulation(moved, 0), moved);
+  assert.equal(stepGraphSimulation(moved, Number.NaN), moved);
+});
+
+test('connected neighbors follow a dragged node elastically without teleporting in a single step', () => {
+  const initial = createGraphCanvasState(TWO_NODES, ONE_REL, {
+    initialPositions: {
+      n1: { x: 200, y: 240 },
+      n2: { x: 380, y: 240 },
+    },
+  });
+
+  // Drag A (n1) 360px to the left while pinned
+  const dragged = moveNodeDrag(beginNodeDrag(initial, 'n1', 200, 240), -160, 240);
+  const targetA = dragged.positions.n1;
+  assert.deepEqual(targetA, { x: -160, y: 240 });
+  const distBeforeSteps = Math.hypot(
+    dragged.positions.n2.x - targetA.x,
+    dragged.positions.n2.y - targetA.y,
+  );
+
+  // One single 16ms step must initiate motion toward A without jumping all the way there
+  const oneStep = stepGraphSimulation(dragged, 16);
+  const movedAfterOneStep = Math.hypot(
+    oneStep.positions.n2.x - initial.positions.n2.x,
+    oneStep.positions.n2.y - initial.positions.n2.y,
+  );
+  assert.ok(movedAfterOneStep > 0.5, `neighbor B should start moving in 1 step (got ${movedAfterOneStep})`);
+  assert.ok(movedAfterOneStep < 40, `neighbor B must not teleport in 1 step (got ${movedAfterOneStep})`);
+  assert.ok(oneStep.positions.n2.x < initial.positions.n2.x, 'neighbor B must move left toward A');
+
+  // Additional steps while A remains pinned pull B noticeably closer to A
+  let sim = oneStep;
+  for (let i = 0; i < 24; i++) {
+    sim = stepGraphSimulation(sim, 16);
+  }
+  const distAfterSteps = Math.hypot(
+    sim.positions.n2.x - targetA.x,
+    sim.positions.n2.y - targetA.y,
+  );
+  const totalMovedB = Math.hypot(
+    sim.positions.n2.x - initial.positions.n2.x,
+    sim.positions.n2.y - initial.positions.n2.y,
+  );
+  assert.deepEqual(sim.positions.n1, targetA, 'A stays pinned throughout drag');
+  assert.ok(totalMovedB > 120, `neighbor B should visibly follow dragged A (moved=${totalMovedB})`);
+  assert.ok(distAfterSteps < distBeforeSteps - 120, 'edge length should contract elastically toward rest length');
+
+  // Edge geometries track both pinned A and moving B
+  const edge = computeEdgeGeometries(sim)[0];
+  assert.equal(edge.centerStartX, sim.positions.n1.x);
+  assert.equal(edge.centerStartY, sim.positions.n1.y);
+  assert.equal(edge.centerEndX, sim.positions.n2.x);
+  assert.equal(edge.centerEndY, sim.positions.n2.y);
+});
+
+test('unconnected isolated nodes are not yanked across the canvas when a distant cluster is dragged', () => {
+  const threeNodes: GraphNode[] = [
+    ...TWO_NODES,
+    { id: 'n3', labels: ['Topic'], properties: { name: 'Isolated' } },
+  ];
+  const initial = createGraphCanvasState(threeNodes, ONE_REL, {
+    initialPositions: {
+      n1: { x: 200, y: 240 },
+      n2: { x: 380, y: 240 },
+      n3: { x: 1100, y: 820 },
+    },
+  });
+
+  // Drag A far left and step repeatedly while pinned, then release and step more
+  let sim = moveNodeDrag(beginNodeDrag(initial, 'n1', 200, 240), -180, 120);
+  for (let i = 0; i < 30; i++) {
+    sim = stepGraphSimulation(sim, 16);
+  }
+  sim = endNodeDrag(sim);
+  for (let i = 0; i < 30; i++) {
+    sim = stepGraphSimulation(sim, 16);
+  }
+
+  const movedB = Math.hypot(
+    sim.positions.n2.x - initial.positions.n2.x,
+    sim.positions.n2.y - initial.positions.n2.y,
+  );
+  const movedC = Math.hypot(
+    sim.positions.n3.x - initial.positions.n3.x,
+    sim.positions.n3.y - initial.positions.n3.y,
+  );
+
+  assert.ok(movedB > 120, `connected neighbor B must follow significantly (movedB=${movedB})`);
+  assert.ok(movedC < 0.5, `isolated node C must not be yanked (movedC=${movedC})`);
+  assert.ok(movedC < movedB * 0.01, `isolated C displacement (${movedC}) must be negligible vs B (${movedB})`);
+});
+
+test('releasing a dragged node unpins it, damps kinetic energy to rest, and stabilizes positions', () => {
+  const initial = createGraphCanvasState(TWO_NODES, ONE_REL, {
+    initialPositions: {
+      n1: { x: 200, y: 240 },
+      n2: { x: 380, y: 240 },
+    },
+  });
+
+  // Drag A far away and take a few steps so spring tension and velocity are active on release
+  let sim = moveNodeDrag(beginNodeDrag(initial, 'n1', 200, 240), -180, 240);
+  for (let i = 0; i < 4; i++) {
+    sim = stepGraphSimulation(sim, 16);
+  }
+  const posAAtRelease = { ...sim.positions.n1 };
+  sim = endNodeDrag(sim);
+  assert.equal(sim.drag, null);
+  assert.equal(isGraphSimulationActive(sim), true, 'simulation must stay active after release');
+
+  // Take a few post-release steps to capture peak release motion, then verify damping reduces energy/speed
+  sim = stepGraphSimulation(sim, 32);
+  const energyEarly = getGraphKineticEnergy(sim);
+  const speedEarly = getGraphMaxSpeed(sim);
+  assert.ok(energyEarly > 10, `expected non-trivial kinetic energy right after release (got ${energyEarly})`);
+  assert.ok(speedEarly > 10, `expected non-trivial speed right after release (got ${speedEarly})`);
+
+  // Unpinned A should recoil toward B during settle
+  const movedAAfterRelease = Math.hypot(
+    sim.positions.n1.x - posAAtRelease.x,
+    sim.positions.n1.y - posAAtRelease.y,
+  );
+  assert.ok(movedAAfterRelease > 1, `unpinned A should move during settle (moved=${movedAAfterRelease})`);
+
+  // Step through settle until at rest
+  for (let i = 0; i < 180; i++) {
+    sim = stepGraphSimulation(sim, 16);
+    if (i === 25) {
+      assert.ok(
+        getGraphKineticEnergy(sim) < energyEarly,
+        'kinetic energy must decay as post-release settle damps',
+      );
+      assert.ok(
+        getGraphMaxSpeed(sim) < speedEarly,
+        'max speed must decay as post-release settle damps',
+      );
+    }
+  }
+
+  assert.equal(isGraphSimulationActive(sim), false, 'simulation must reach rest after sufficient steps');
+  assert.equal(getGraphMaxSpeed(sim), 0);
+  assert.equal(getGraphKineticEnergy(sim), 0);
+
+  // Additional steps after rest must leave positions stable within a tiny epsilon
+  const settledPositions = structuredClone(sim.positions);
+  let afterRest = sim;
+  for (let i = 0; i < 10; i++) {
+    afterRest = stepGraphSimulation(afterRest, 16);
+  }
+  for (const node of afterRest.nodes) {
+    const drift = Math.hypot(
+      afterRest.positions[node.id].x - settledPositions[node.id].x,
+      afterRest.positions[node.id].y - settledPositions[node.id].y,
+    );
+    assert.ok(drift <= 0.01, `node ${node.id} drifted after settle (drift=${drift})`);
+  }
+});
+
+test('relayoutGraphCanvas resets velocities and stops active simulation motion', () => {
+  const initial = createGraphCanvasState(TWO_NODES, ONE_REL, {
+    initialPositions: {
+      n1: { x: 200, y: 240 },
+      n2: { x: 380, y: 240 },
+    },
+  });
+  let moving = moveNodeDrag(beginNodeDrag(initial, 'n1', 200, 240), -180, 240);
+  moving = stepGraphSimulation(moving, 48);
+  moving = endNodeDrag(moving);
+  assert.equal(isGraphSimulationActive(moving), true);
+  assert.ok(getGraphMaxSpeed(moving) > 0);
+
+  const relaid = relayoutGraphCanvas(moving, { seed: 9 });
+  assert.equal(relaid.drag, null);
+  assert.equal(relaid.simulationAlpha, 0);
+  assert.equal(isGraphSimulationActive(relaid), false);
+  assert.equal(getGraphMaxSpeed(relaid), 0);
+  assert.equal(getGraphKineticEnergy(relaid), 0);
 });
