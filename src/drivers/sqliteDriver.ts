@@ -808,18 +808,69 @@ export class SqliteDriver implements RelationalDriver {
       const viewChecks: string[] = [];
       if (diff.renameColumns?.length || diff.dropColumns?.length || diff.renameTableTo) {
         const viewSchemas = targetSchema === 'temp' ? ['temp'] : [targetSchema, 'temp'];
+        const validViews: Array<{ name: string; sql: string }> = [];
         for (const vSch of viewSchemas) {
           const qVSch = quoteIdent(vSch, 'sqlite');
           const viewRows = this.assertOpen().exec(
-            `SELECT name FROM ${qVSch}.sqlite_master WHERE type = 'view'`,
+            `SELECT name, sql FROM ${qVSch}.sqlite_master WHERE type = 'view'`,
           )[0]?.values ?? [];
           for (const row of viewRows) {
-            const checkSql = `EXPLAIN SELECT * FROM ${qVSch}.${quoteIdent(String(row[0]), 'sqlite')};`;
+            const vName = String(row[0] ?? '');
+            const vSql = String(row[1] ?? '');
+            const checkSql = `EXPLAIN SELECT * FROM ${qVSch}.${quoteIdent(vName, 'sqlite')};`;
             try {
               this.assertOpen().exec(checkSql);
               viewChecks.push(checkSql);
+              validViews.push({ name: vName, sql: vSql });
             } catch {
               // Ignore pre-existing broken views so they do not block unrelated rebuilds.
+            }
+          }
+        }
+        const directDepViews = validViews.filter((v) => sqliteSqlReferencesTable(v.sql, table));
+        const depNames = new Set<string>(directDepViews.map((v) => v.name.toLowerCase()));
+        const indirectDepViews: Array<{ name: string; sql: string }> = [];
+        let addedDep = true;
+        while (addedDep) {
+          addedDep = false;
+          for (const v of validViews) {
+            const vLower = v.name.toLowerCase();
+            if (depNames.has(vLower)) continue;
+            if (Array.from(depNames).some((dep) => sqliteSqlReferencesTable(v.sql, dep))) {
+              depNames.add(vLower);
+              indirectDepViews.push(v);
+              addedDep = true;
+            }
+          }
+        }
+        const droppedLower = new Set((diff.dropColumns ?? []).map((c) => c.toLowerCase()));
+        if (droppedLower.size > 0) {
+          for (const v of [...directDepViews, ...indirectDepViews]) {
+            if (sqliteSqlHasDoubleQuotedIdent(v.sql, droppedLower)) {
+              throw new Error(
+                `Cannot drop column during a SQLite table rebuild while dependent view "${v.name}" references it with a double-quoted identifier.`,
+              );
+            }
+          }
+        }
+        const renamedLower = new Set(
+          (diff.renameColumns ?? [])
+            .filter((r) => !droppedLower.has(r.from.toLowerCase()) && r.from.toLowerCase() !== r.to.toLowerCase())
+            .map((r) => r.from.toLowerCase()),
+        );
+        if (renamedLower.size > 0) {
+          for (const v of indirectDepViews) {
+            if (sqliteSqlHasDoubleQuotedIdent(v.sql, renamedLower)) {
+              throw new Error(
+                `Cannot rename column during a SQLite table rebuild while dependent view "${v.name}" references it through another view.`,
+              );
+            }
+          }
+          for (const v of directDepViews) {
+            if (sqliteViewHasSubqueryOrCte(v.sql) && sqliteSqlHasDoubleQuotedIdent(v.sql, renamedLower)) {
+              throw new Error(
+                `Cannot rename column during a SQLite table rebuild while dependent view "${v.name}" uses a CTE or subquery with a double-quoted reference.`,
+              );
             }
           }
         }
@@ -988,6 +1039,26 @@ function sqliteSqlReferencesTable(sql: string, tableName: string): boolean {
     prev3 = prev2;
     prev2 = prev1;
     prev1 = upper;
+  }
+  return false;
+}
+
+function sqliteSqlHasDoubleQuotedIdent(sql: string, namesLower: ReadonlySet<string>): boolean {
+  const tokenRe = /--[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]/g;
+  for (const match of sql.matchAll(tokenRe)) {
+    const text = match[0];
+    if (text.startsWith('"') && namesLower.has(unquoteSqliteIdent(text).toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sqliteViewHasSubqueryOrCte(sql: string): boolean {
+  const tokens = safeSqliteSchemaTokens(sql);
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] === 'WITH') return true;
+    if ((tokens[i] === 'FROM' || tokens[i] === 'JOIN') && tokens[i + 1] === '(') return true;
   }
   return false;
 }
@@ -1245,6 +1316,13 @@ export function buildSqliteTableRebuildDdl(
     rowidAlias = ['rowid', '_rowid_', 'oid'].find((alias) => !usedColNames.has(alias));
   }
 
+  const nativeRenameStmts = Array.from(renameMap.entries())
+    .filter(([from, to]) => !dropSet.has(from) && from !== to)
+    .map(
+      ([from, to]) =>
+        `ALTER TABLE ${qOrig} RENAME COLUMN ${quoteIdent(from, 'sqlite')} TO ${quoteIdent(to, 'sqlite')};`,
+    );
+
   const copyPairs = nextCols;
   const targetColList = [
     ...(rowidAlias ? [rowidAlias] : []),
@@ -1252,12 +1330,13 @@ export function buildSqliteTableRebuildDdl(
   ].join(', ');
   const sourceColList = [
     ...(rowidAlias ? [rowidAlias] : []),
-    ...copyPairs.map((c) => quoteIdent(c.oldName, 'sqlite')),
+    ...copyPairs.map((c) => quoteIdent(c.spec.name, 'sqlite')),
   ].join(', ');
 
   const stmts: string[] = [
     'PRAGMA foreign_keys = OFF;',
     'BEGIN TRANSACTION;',
+    ...(nativeRenameStmts.length > 0 ? ['PRAGMA legacy_alter_table = OFF;', ...nativeRenameStmts] : []),
     createTemp,
     `INSERT INTO ${qTemp} (${targetColList}) SELECT ${sourceColList} FROM ${qOrig};`,
   ];
