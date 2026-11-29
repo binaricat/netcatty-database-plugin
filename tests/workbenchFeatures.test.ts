@@ -1,14 +1,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SqliteDriver, parseSqliteCheckConstraints } from '../src/drivers/sqliteDriver';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SqliteDriver, buildSqliteTableRebuildDdl, parseSqliteCheckConstraints } from '../src/drivers/sqliteDriver';
 import { ClickHouseDriver } from '../src/drivers/clickhouseDriver';
 import { CassandraDriver } from '../src/drivers/cassandraDriver';
 import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
-import type { RelationalDriver } from '../src/drivers/types';
+import { MssqlDriver } from '../src/drivers/mssqlDriver';
+import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDialect';
+import type { ColumnStructure, RelationalDriver } from '../src/drivers/types';
 import { executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
 import { executeTableImport } from '../src/ui/tableImport';
 import { createModalBridge, makeDefaultConnection } from '../src/ui/sessionManager';
 import { importCsv, importJson, importXlsx, exportXlsx } from '../src/sql/exportImport';
+import { splitSqlStatements } from '../src/sql/splitter';
+import type { ActiveSession, ObjectDefTabState } from '../src/ui/types';
+
+function ensureDomShims(): void {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.HTMLElement === 'undefined') g.HTMLElement = class {};
+  if (typeof g.MutationObserver === 'undefined') {
+    g.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  }
+  if (typeof g.customElements === 'undefined') {
+    const reg = new Map<string, unknown>();
+    g.customElements = {
+      define(name: string, ctor: unknown) { reg.set(name, ctor); },
+      get(name: string) { return reg.get(name); },
+    };
+  }
+}
 
 async function sqlite() {
   const driver = new SqliteDriver();
@@ -44,7 +65,7 @@ test('imports real CSV, JSON, NDJSON, XLSX and SQL rows through the table driver
   } finally { await driver.close(); }
 });
 
-test('multi-database execution switches back to the original target within the batch and restores after failure', async () => {
+test('multi-database execution skips unnecessary switches when already on target and restores after failure', async () => {
   let current = 'original';
   const calls: string[] = [];
   const driver = {
@@ -56,8 +77,17 @@ test('multi-database execution switches back to the original target within the b
       return { results: [{ sql, rows: [[current]] }], totalExecutionMs: 1 };
     },
   } as unknown as RelationalDriver;
+  // Starting on the current database should not reconnect/switch at all.
+  await executeMultiDatabaseQuery(driver, 'SELECT 1', ['original'], 'original');
+  assert.deepEqual(calls, ['query:original']);
+  calls.length = 0;
+
+  await executeMultiDatabaseQuery(driver, 'SELECT 1', ['original', 'other'], 'original');
+  assert.deepEqual(calls, ['query:original', 'use:other', 'query:other', 'use:original']);
+  calls.length = 0;
+
   const result = await executeMultiDatabaseQuery(driver, 'SELECT 1', ['other', 'original'], 'original');
-  assert.deepEqual(calls, ['use:other', 'query:other', 'use:original', 'query:original', 'use:original']);
+  assert.deepEqual(calls, ['use:other', 'query:other', 'use:original', 'query:original']);
   assert.equal(result.results[0].sql, '[other] SELECT 1');
   await assert.rejects(executeMultiDatabaseQuery(driver, 'bad', ['other', 'bad'], 'original'), /query failed/);
   assert.equal(current, 'original');
@@ -238,15 +268,60 @@ test('catalog routines, views and CQL triggers query backend metadata instead of
     const queries: string[] = [];
     t.mock.method(driver, 'query', async (sql: string) => {
       queries.push(sql);
-      return { results: [{ rows: [['backend_function', 'FUNCTION', 'INT', 'backend_definition', '(x INT)']] }], totalExecutionMs: 0 } as never;
+      if (/information_schema\.parameters/i.test(sql)) {
+        return {
+          results: [{ rows: [['backend_function_spec', 'IN', 'x', 'INT64']] }],
+          totalExecutionMs: 0,
+        } as never;
+      }
+      if (/information_schema\.views/i.test(sql)) {
+        return {
+          results: [{ rows: [['active_orders', 'SELECT id FROM orders']] }],
+          totalExecutionMs: 0,
+        } as never;
+      }
+      if (engine === 'prestosql') {
+        return {
+          results: [{
+            rows: [
+              ['abs', 'bigint', 'bigint'],
+              ['other.schema.fn', 'bigint', 'bigint'],
+              ['project.schema.backend_function', 'bigint', 'bigint'],
+            ],
+          }],
+          totalExecutionMs: 0,
+        } as never;
+      }
+      if (engine === 'trino') {
+        return {
+          results: [{ rows: [['backend_function', 'bigint', 'bigint']] }],
+          totalExecutionMs: 0,
+        } as never;
+      }
+      return {
+        results: [{ rows: [['backend_function', 'FUNCTION', 'INT', 'backend_definition', engine === 'snowflake' ? '(x INT)' : 'backend_function_spec']] }],
+        totalExecutionMs: 0,
+      } as never;
     });
     const routines = await driver.listRoutines('project', 'schema');
+    assert.equal(routines.length, 1);
     assert.equal(routines[0].name, 'backend_function');
     assert.ok(queries[0].includes(engine === 'trino' || engine === 'prestosql' ? 'SHOW FUNCTIONS' : 'information_schema') || queries[0].includes('INFORMATION_SCHEMA'));
+    if (engine === 'prestosql') {
+      assert.match(queries[0], /SHOW FUNCTIONS LIKE 'project\.schema\.%' ESCAPE '\\'/);
+      assert.equal(routines[0].database, 'project');
+      assert.equal(routines[0].schema, 'schema');
+    }
+    if (engine === 'bigquery' || engine === 'databricks') {
+      assert.ok(queries.some((q) => /information_schema\.parameters/i.test(q)));
+      assert.equal(routines[0].arguments, 'IN x INT64');
+    }
     if (engine === 'snowflake' || engine === 'databricks') {
       const views = await driver.listViews('project', 'schema');
-      assert.equal(views[0].name, 'backend_function');
-      assert.match(queries[1], /information_schema.views/);
+      assert.equal(views[0].name, 'active_orders');
+      assert.ok(queries.some((q) => /information_schema\.views/i.test(q)));
+      assert.match(views[0].definition!, /^CREATE OR REPLACE VIEW /);
+      assert.match(views[0].definition!, /SELECT id FROM orders;/);
     }
   }
   const cql = new CassandraDriver();
@@ -258,4 +333,381 @@ test('catalog routines, views and CQL triggers query backend metadata instead of
   const triggers = await cql.listTriggers('app');
   assert.match(sql, /system_schema.triggers/);
   assert.match(triggers[0].definition!, /CREATE TRIGGER "real_trigger" ON "app"\."items" USING 'org.example.Trigger'/);
+});
+
+test('structure designer preserves unchanged column attributes on MySQL and SQL Server', async () => {
+  ensureDomShims();
+  const { buildColumnAlterSpec } = await import('../src/ui/components/StructureDesignerTab');
+  const orig: ColumnStructure = {
+    name: 'amount',
+    dataType: 'INT',
+    nullable: false,
+    defaultValue: '7',
+    isPrimaryKey: false,
+    isAutoIncrement: false,
+    unique: false,
+    comment: 'keep me',
+  };
+  const mysqlAlt = buildColumnAlterSpec('mysql', orig, {
+    name: 'amount',
+    dataType: 'BIGINT',
+    nullable: false,
+    unique: false,
+    defaultValue: '7',
+    comment: 'keep me',
+  });
+  assert.ok(mysqlAlt);
+  const mysqlDdl = buildAlterTableDdl('mysql', 'shop', 'shop', 'orders', { alterColumns: [mysqlAlt] }).join('\n');
+  assert.match(mysqlDdl, /MODIFY COLUMN `amount` BIGINT NOT NULL DEFAULT 7 COMMENT 'keep me';/);
+
+  const mssqlOrig: ColumnStructure = { ...orig, comment: null };
+  const mssqlAlt = buildColumnAlterSpec('mssql', mssqlOrig, {
+    name: 'amount',
+    dataType: 'BIGINT',
+    nullable: false,
+    unique: false,
+    defaultValue: '7',
+    comment: '',
+  });
+  assert.ok(mssqlAlt);
+  const mssqlDriver = new MssqlDriver();
+  const mssqlDdl = mssqlDriver.generateAlterTableDdl('app', 'dbo', 'orders', { alterColumns: [mssqlAlt] });
+  assert.deepEqual(mssqlDdl, ['ALTER TABLE [app].[dbo].[orders] ALTER COLUMN [amount] BIGINT NOT NULL;']);
+
+  // Changing only defaultValue on SQL Server replaces the default in one T-SQL batch through live MssqlDriver.
+  const mssqlDefaultAlt = buildColumnAlterSpec('mssql', mssqlOrig, {
+    name: 'amount',
+    dataType: 'INT',
+    nullable: false,
+    unique: false,
+    defaultValue: '42',
+    comment: '',
+  });
+  assert.ok(mssqlDefaultAlt);
+  const defaultStmts = mssqlDriver.generateAlterTableDdl('app', 'dbo', 'orders', { alterColumns: [mssqlDefaultAlt] });
+  assert.equal(defaultStmts.length, 2);
+  assert.match(defaultStmts[0], /DECLARE @ndb_default sysname/);
+  assert.match(defaultStmts[0], /\[app\]\.sys\.default_constraints/);
+  assert.match(defaultStmts[0], /IF @ndb_default IS NOT NULL EXEC/);
+  // Must remain a single T-SQL batch so @ndb_default stays in scope when MssqlDriver splits statements.
+  assert.equal(splitSqlStatements(defaultStmts[0], 'mssql').length, 1);
+  assert.equal(defaultStmts[1], 'ALTER TABLE [app].[dbo].[orders] ADD DEFAULT 42 FOR [amount];');
+});
+
+test('SQLite detects generated columns without GENERATED keyword and refuses lossy rebuilds', async () => {
+  const driver = await sqlite();
+  try {
+    await driver.query('CREATE TABLE gen_t (a INT, b INT AS (a + 1)); INSERT INTO gen_t (a) VALUES (10);');
+    const structure = await driver.getTableStructure('main', 'main', 'gen_t');
+    assert.equal(structure.hasGeneratedColumns, true);
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'gen_t', { addCheckConstraints: [{ expression: 'a > 0' }] }, structure),
+      /generated columns/i,
+    );
+    // Even if a caller omits hasGeneratedColumns, live table_xinfo and DDL guard still block rebuild.
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'gen_t', { addCheckConstraints: [{ expression: 'a > 0' }] }, { ...structure, hasGeneratedColumns: undefined }),
+      /generated columns/i,
+    );
+    assert.deepEqual((await driver.query('SELECT a, b FROM gen_t')).results[0].rows, [[10, 11]]);
+  } finally { await driver.close(); }
+});
+
+test('SQLite rebuild preserves untyped columns, rowids, AUTOINCREMENT sequence, and nullable composite PKs', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. Untyped column in non-STRICT table must not become explicit ANY (which has numeric affinity).
+    await driver.query("CREATE TABLE untyped (a); INSERT INTO untyped VALUES ('001');");
+    const untypedStruct = await driver.getTableStructure('main', 'main', 'untyped');
+    assert.equal(untypedStruct.columns[0].dataType, 'ANY');
+    assert.equal(untypedStruct.columns[0].declaredDataType, '');
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'untyped', {
+      addCheckConstraints: [{ name: 'non_empty', expression: "a <> ''" }],
+    }, untypedStruct));
+    assert.deepEqual((await driver.query('SELECT a, typeof(a) FROM untyped')).results[0].rows, [['001', 'text']]);
+
+    // 2. Rowids preserved for tables without INTEGER PRIMARY KEY.
+    await driver.query("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('first'), ('dropme'), ('third'); DELETE FROM notes WHERE rowid = 2;");
+    const notesStruct = await driver.getTableStructure('main', 'main', 'notes');
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'notes', {
+      addCheckConstraints: [{ expression: 'length(body) > 0' }],
+    }, notesStruct));
+    assert.deepEqual((await driver.query('SELECT rowid, body FROM notes ORDER BY rowid')).results[0].rows, [[1, 'first'], [3, 'third']]);
+
+    // 3. AUTOINCREMENT sqlite_sequence high-water mark preserved even after deleting highest ID (or all rows).
+    await driver.query("CREATE TABLE tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT); INSERT INTO tickets (title) VALUES ('a'), ('b'), ('c'); DELETE FROM tickets WHERE id = 3;");
+    const ticketsStruct = await driver.getTableStructure('main', 'main', 'tickets');
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'tickets', {
+      addCheckConstraints: [{ expression: "title <> ''" }],
+    }, ticketsStruct));
+    await driver.query("INSERT INTO tickets (title) VALUES ('d')");
+    assert.deepEqual((await driver.query('SELECT id, title FROM tickets ORDER BY id')).results[0].rows, [[1, 'a'], [2, 'b'], [4, 'd']]);
+
+    await driver.query('DELETE FROM tickets');
+    const emptyStruct = await driver.getTableStructure('main', 'main', 'tickets');
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'tickets', {
+      addCheckConstraints: [{ name: 'title_len', expression: 'length(title) < 100' }],
+    }, emptyStruct));
+    await driver.query("INSERT INTO tickets (title) VALUES ('e')");
+    assert.deepEqual((await driver.query('SELECT id, title FROM tickets')).results[0].rows, [[5, 'e']]);
+
+    // 4. Nullable composite primary-key columns remain nullable across rebuild.
+    await driver.query("CREATE TABLE comp (a INT, b INT, val TEXT, PRIMARY KEY (a, b)); INSERT INTO comp VALUES (1, NULL, 'ok');");
+    const compStruct = await driver.getTableStructure('main', 'main', 'comp');
+    assert.equal(compStruct.columns[0].nullable, true);
+    assert.equal(compStruct.columns[1].nullable, true);
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'comp', {
+      addCheckConstraints: [{ expression: "val <> ''" }],
+    }, compStruct));
+    assert.deepEqual((await driver.query('SELECT a, b, val FROM comp')).results[0].rows, [[1, null, 'ok']]);
+  } finally { await driver.close(); }
+});
+
+test('SQLite attached-schema rebuild checks aux foreign keys and qualifies recreated indexes and triggers', async () => {
+  const driver = await sqlite();
+  try {
+    await driver.query(`
+      ATTACH DATABASE ':memory:' AS aux;
+      CREATE TABLE main.items (id INTEGER PRIMARY KEY, val INT);
+      CREATE TABLE aux.audit (v INT);
+      CREATE TABLE aux.parent (id INTEGER PRIMARY KEY, label TEXT);
+      CREATE TABLE aux.child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id));
+      INSERT INTO aux.parent VALUES (1, 'p1');
+      INSERT INTO aux.child VALUES (1, 1);
+      CREATE TABLE aux.items (id INTEGER PRIMARY KEY, code TEXT UNIQUE, val INT);
+      CREATE INDEX aux.idx_aux_val ON items(val) WHERE val > 0;
+      CREATE TRIGGER aux.tr_aux_ins AFTER INSERT ON items BEGIN INSERT INTO audit VALUES (new.val); END;
+      INSERT INTO aux.items VALUES (1, 'c1', 10);
+    `);
+
+    // 1. Foreign key violation in attached aux schema must roll back instead of committing.
+    const auxParentStruct = await driver.getTableStructure('main', 'aux', 'parent');
+    const badRename = driver.generateAlterTableDdl('main', 'aux', 'parent', {
+      renameTableTo: 'renamed_parent',
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, auxParentStruct);
+    assert.ok(badRename.some((s) => /PRAGMA "aux"\.foreign_key_check/i.test(s)));
+    await assert.rejects(driver.applyBatchMutations(badRename), /foreign key/i);
+    assert.equal(driver.inTransaction, false);
+    assert.deepEqual((await driver.query('SELECT id, label FROM aux.parent')).results[0].rows, [[1, 'p1']]);
+
+    // 2. Rebuilding aux.items must recreate existing index, autoindex, trigger, and added index in aux (not main).
+    const auxItemsStruct = await driver.getTableStructure('main', 'aux', 'items');
+    const rebuildAux = driver.generateAlterTableDdl('main', 'aux', 'items', {
+      addCheckConstraints: [{ expression: 'val >= 0' }],
+      addIndexes: [{ name: 'idx_aux_added', columns: ['val'] }],
+    }, auxItemsStruct);
+    await driver.applyBatchMutations(rebuildAux);
+
+    const mainObjects = (await driver.query("SELECT type, name FROM main.sqlite_master WHERE type IN ('index', 'trigger')")).results[0].rows;
+    assert.deepEqual(mainObjects, []);
+    const auxIndexes = (await driver.query("SELECT name FROM aux.sqlite_master WHERE type = 'index' AND tbl_name = 'items' ORDER BY name")).results[0].rows.map((r) => r[0]);
+    assert.ok(auxIndexes.includes('idx_aux_val'));
+    assert.ok(auxIndexes.includes('idx_aux_added'));
+    const auxTriggers = (await driver.query("SELECT name FROM aux.sqlite_master WHERE type = 'trigger' AND tbl_name = 'items'")).results[0].rows.map((r) => r[0]);
+    assert.deepEqual(auxTriggers, ['tr_aux_ins']);
+
+    await driver.query("INSERT INTO aux.items VALUES (2, 'c2', 20)");
+    assert.deepEqual((await driver.query('SELECT v FROM aux.audit')).results[0].rows, [[10], [20]]);
+  } finally { await driver.close(); }
+});
+
+test('SQLite rebuild preserves implicit FK references, refuses DEFERRABLE FKs, protects partial/expression unique indexes, avoids CHECK name collisions, and rejects unclosed transactions', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. Implicit referenced columns (REFERENCES parent) rebuild cleanly.
+    await driver.query('CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child_imp (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent); INSERT INTO parent VALUES (1); INSERT INTO child_imp VALUES (1, 1);');
+    const impStruct = await driver.getTableStructure('main', 'main', 'child_imp');
+    assert.deepEqual(impStruct.foreignKeys[0].referencedColumns, []);
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'child_imp', {
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, impStruct));
+    await assert.rejects(driver.query('INSERT INTO child_imp VALUES (2, 999)'), /FOREIGN KEY/);
+
+    // 2. DEFERRABLE foreign keys refuse rebuild instead of silently dropping deferrability.
+    await driver.query('CREATE TABLE child_def (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);');
+    const defStruct = await driver.getTableStructure('main', 'main', 'child_def');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'child_def', { addCheckConstraints: [{ expression: 'id > 0' }] }, defStruct),
+      /deferrable/i,
+    );
+
+    // 3. Partial and expression unique indexes are NOT represented by column.unique and cannot be dropped by clearing unique.
+    await driver.query(`
+      CREATE TABLE idx_t (a TEXT, b TEXT);
+      CREATE UNIQUE INDEX uq_a_partial ON idx_t(a) WHERE a IS NOT NULL;
+      CREATE UNIQUE INDEX uq_a_expr ON idx_t(a, lower(b));
+    `);
+    const idxStruct = await driver.getTableStructure('main', 'main', 'idx_t');
+    assert.equal(idxStruct.columns[0].unique, false);
+    const rebuildKeep = buildSqliteTableRebuildDdl('main', 'main', 'idx_t', idxStruct, {
+      alterColumns: [{ name: 'a', unique: false }],
+    });
+    await driver.applyBatchMutations(rebuildKeep);
+    const remainingIdx = (await driver.getTableStructure('main', 'main', 'idx_t')).indexes.map((i) => i.name).sort();
+    assert.deepEqual(remainingIdx, ['uq_a_expr', 'uq_a_partial']);
+
+    // 4. Anonymous CHECK names never collide with explicit constraint names.
+    await driver.query('CREATE TABLE chk_t (a INT CHECK (a > 0), b INT CONSTRAINT check_1 CHECK (b > 0));');
+    const chkStruct = await driver.getTableStructure('main', 'main', 'chk_t');
+    assert.equal(chkStruct.checkConstraints.length, 2);
+    assert.notEqual(chkStruct.checkConstraints[0].name, chkStruct.checkConstraints[1].name);
+    const anonName = chkStruct.checkConstraints.find((c) => c.expression === 'a > 0')!.name;
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'chk_t', {
+      dropCheckConstraints: [anonName],
+    }, chkStruct));
+    // Dropping anonymous a > 0 must keep explicit check_1 (b > 0).
+    await driver.query('INSERT INTO chk_t VALUES (-5, 1)');
+    await assert.rejects(driver.query('INSERT INTO chk_t VALUES (1, -1)'), /CHECK/);
+
+    // 5. applyBatchMutations must reject scripts that leave a transaction open and roll them back.
+    await driver.query('CREATE TABLE tx_t (id INT);');
+    await assert.rejects(
+      driver.applyBatchMutations(['BEGIN;', 'INSERT INTO tx_t VALUES (1);']),
+      /transaction/i,
+    );
+    assert.equal(driver.inTransaction, false);
+    assert.deepEqual((await driver.query('SELECT * FROM tx_t')).results[0].rows, []);
+  } finally { await driver.close(); }
+});
+
+test('SQLite splitter does not treat an identifier named end as a trigger closing END', async () => {
+  const sql = `
+    CREATE TABLE items (id INT);
+    CREATE TABLE audit (end INT);
+    CREATE TRIGGER tr_end AFTER INSERT ON items BEGIN
+      INSERT INTO audit (end) VALUES (new.id);
+      UPDATE audit SET end = new.id + 1 WHERE end = new.id;
+    END;
+    INSERT INTO items VALUES (10);
+  `;
+  const parts = splitSqlStatements(sql, 'sqlite');
+  assert.equal(parts.length, 4);
+  assert.match(parts[2].sql, /CREATE TRIGGER tr_end[\s\S]*UPDATE audit SET end = new\.id \+ 1[\s\S]*END$/);
+
+  const driver = await sqlite();
+  try {
+    await driver.query(sql);
+    assert.deepEqual((await driver.query('SELECT end FROM audit')).results[0].rows, [[11]]);
+    // Also verify the trigger replays cleanly through a table rebuild.
+    const struct = await driver.getTableStructure('main', 'main', 'items');
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'items', {
+      addCheckConstraints: [{ expression: 'id > 0' }],
+    }, struct));
+    await driver.query('INSERT INTO items VALUES (20)');
+    assert.deepEqual((await driver.query('SELECT end FROM audit ORDER BY end')).results[0].rows, [[11], [21]]);
+  } finally { await driver.close(); }
+});
+
+test('PostgreSQL CREATE TABLE IF NOT EXISTS guards COMMENT ON so existing tables are not overwritten', () => {
+  const ddl = buildCreateTableDdl('postgres', 'app', 'public', {
+    name: 'items',
+    ifNotExists: true,
+    comment: 'Table $ndb$ comment',
+    columns: [
+      { name: 'id', dataType: 'BIGINT', isPrimaryKey: true },
+      { name: 'title', dataType: 'TEXT', comment: "Item's title" },
+    ],
+  });
+  assert.match(ddl, /^DO \$ndb_1\$/);
+  assert.match(ddl, /IF to_regclass\('"public"\."items"'\) IS NULL THEN/);
+  assert.match(ddl, /COMMENT ON TABLE "public"\."items" IS 'Table \$ndb\$ comment';/);
+  assert.match(ddl, /COMMENT ON COLUMN "public"\."items"\."title" IS 'Item''s title';/);
+  assert.equal(splitSqlStatements(ddl, 'postgres').length, 1);
+
+  // Without comments, plain CREATE TABLE IF NOT EXISTS is emitted.
+  const plain = buildCreateTableDdl('postgres', 'app', 'public', {
+    name: 'items',
+    ifNotExists: true,
+    columns: [{ name: 'id', dataType: 'BIGINT', isPrimaryKey: true }],
+  });
+  assert.match(plain, /^CREATE TABLE IF NOT EXISTS "public"\."items"/);
+});
+
+test('ObjectDefTab treats body-only views as read-only and hides Execute for HTTP SQL routines with unknown signatures', async (t) => {
+  ensureDomShims();
+  const { ObjectDefTab } = await import('../src/ui/components/ObjectDefTab');
+  // When parameter metadata query fails, BigQuery/Databricks leave arguments undefined.
+  const bq = new HttpSqlDriver('bigquery');
+  t.mock.method(bq as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: { accountId: 'proj' } }));
+  t.mock.method(bq, 'query', async (sql: string) => {
+    if (/INFORMATION_SCHEMA\.PARAMETERS/i.test(sql)) throw new Error('Access Denied');
+    return { results: [{ rows: [['calc', 'FUNCTION', 'INT64', 'CREATE FUNCTION proj.ds.calc(x INT64) AS (x)', 'calc']] }], totalExecutionMs: 0 } as never;
+  });
+  const routines = await bq.listRoutines('proj', 'ds');
+  assert.equal(routines[0].arguments, undefined);
+
+  const bqSession = {
+    connectionId: 'c-bq',
+    connection: { id: 'c-bq', name: 'BQ', engine: 'bigquery', readOnly: false } as ActiveSession['connection'],
+    family: 'http_sql',
+  } as ActiveSession;
+
+  const unknownSigTab: ObjectDefTabState = {
+    id: 'def-bq-1',
+    connectionId: 'c-bq',
+    kind: 'objectDef',
+    title: 'calc (function)',
+    objectKind: 'function',
+    database: 'proj',
+    schema: 'ds',
+    name: 'calc',
+    arguments: undefined,
+    definition: 'CREATE FUNCTION proj.ds.calc(x INT64) AS (x);',
+  };
+  const unknownHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: unknownSigTab,
+      session: bqSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(unknownHtml, />Execute</);
+
+  const knownHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: { ...unknownSigTab, arguments: 'IN x INT64' },
+      session: bqSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.match(knownHtml, /Execute/);
+
+  // Body-only view definition is read-only (no Edit Source button).
+  const bodyOnlyViewTab: ObjectDefTabState = {
+    id: 'def-v-1',
+    connectionId: 'c-bq',
+    kind: 'objectDef',
+    title: 'v_orders (view)',
+    objectKind: 'view',
+    database: 'proj',
+    schema: 'ds',
+    name: 'v_orders',
+    definition: 'SELECT id, total FROM orders',
+  };
+  const bodyOnlyHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: bodyOnlyViewTab,
+      session: bqSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(bodyOnlyHtml, /Edit Source/);
+
+  const ddlViewHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: { ...bodyOnlyViewTab, definition: 'CREATE OR REPLACE VIEW "proj"."ds"."v_orders" AS\nSELECT id, total FROM orders;' },
+      session: bqSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.match(ddlViewHtml, /Edit Source/);
 });
