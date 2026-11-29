@@ -94,6 +94,10 @@ function quoteString(text: string, dialect: SqlDialect): string {
   return "'" + text.replaceAll("'", "''") + "'";
 }
 
+function quoteMssqlUnicodeString(text: string): string {
+  return `N'${text.replaceAll("'", "''")}'`;
+}
+
 function buildWhereClause(
   keyValues: Record<string, CellValue>,
   dialect: SqlDialect,
@@ -213,8 +217,10 @@ function formatColumnDef(col: CreateColumnSpec, dialect: SqlDialect, inlinePk: b
   if (col.isAutoIncrement && dialect === 'mssql') {
     parts.push('IDENTITY(1,1)');
   }
-  if (col.nullable === false && !inlinePk) {
+  if (col.nullable === false && (!inlinePk || (dialect === 'sqlite' && !/^INTEGER$/i.test(dataType)))) {
     parts.push('NOT NULL');
+  } else if (col.nullable === true && !inlinePk && dialect === 'mssql') {
+    parts.push('NULL');
   }
   if (col.unique && !inlinePk) {
     parts.push('UNIQUE');
@@ -282,7 +288,7 @@ export function buildCreateTableDdl(
     ...spec.columns.filter((column) => column.comment).map((column) => `COMMENT ON COLUMN ${qTable}.${quoteIdent(column.name, dialect)} IS ${quoteString(column.comment!, dialect)};`),
   ] : [];
   if (spec.ifNotExists && dialect === 'mssql') {
-    return `IF OBJECT_ID(${quoteString(qTable, dialect)}, 'U') IS NULL\n${ddl}`;
+    return `IF OBJECT_ID(${quoteMssqlUnicodeString(qTable)}, N'U') IS NULL\n${ddl}`;
   }
   if (spec.ifNotExists && dialect === 'postgres' && comments.length > 0) {
     const plainCreate = `CREATE TABLE ${qTable} (\n${lines.join(',\n')}\n)${suffix};`;
@@ -327,7 +333,7 @@ export function buildAlterTableDdl(
     if (dialect === 'mysql') {
       stmts.push(`RENAME TABLE ${qCurrent()} TO ${qualifiedTableName(db, schema, diff.renameTableTo, dialect)};`);
     } else if (dialect === 'mssql') {
-      stmts.push(`EXEC sp_rename ${quoteString(qCurrent(), dialect)}, ${quoteString(diff.renameTableTo, dialect)};`);
+      stmts.push(`EXEC sp_rename ${quoteMssqlUnicodeString(qCurrent())}, ${quoteMssqlUnicodeString(diff.renameTableTo)};`);
     } else {
       stmts.push(`ALTER TABLE ${qCurrent()} RENAME TO ${quoteIdent(diff.renameTableTo, dialect)};`);
     }
@@ -345,7 +351,7 @@ export function buildAlterTableDdl(
 
   for (const ren of diff.renameColumns ?? []) {
     if (dialect === 'mssql') {
-      stmts.push(`EXEC sp_rename ${quoteString(`${qCurrent()}.${quoteIdent(ren.from, dialect)}`, dialect)}, ${quoteString(ren.to, dialect)}, 'COLUMN';`);
+      stmts.push(`EXEC sp_rename ${quoteMssqlUnicodeString(`${qCurrent()}.${quoteIdent(ren.from, dialect)}`)}, ${quoteMssqlUnicodeString(ren.to)}, N'COLUMN';`);
       continue;
     }
     stmts.push(
@@ -417,13 +423,16 @@ export function buildAlterTableDdl(
       if (alt.dataType) stmts.push(`ALTER TABLE ${qCurrent()} ALTER COLUMN ${qCol} ${alt.dataType}${alt.nullable === false ? ' NOT NULL' : alt.nullable === true ? ' NULL' : ''};`);
       else if (alt.nullable !== undefined) throw new Error('SQL Server nullability changes require the current column data type.');
       if (alt.defaultValue !== undefined) {
-        const objectName = quoteString(qCurrent(), dialect);
+        const objectName = quoteMssqlUnicodeString(qCurrent());
+        const colName = quoteMssqlUnicodeString(alt.name);
+        const dropPrefix = quoteMssqlUnicodeString(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT `);
         const sysPrefix = db ? `${quoteIdent(db, dialect)}.` : '';
-        // Keep DECLARE/SELECT/IF in one T-SQL batch (no internal semicolons) so statement splitters keep @ndb_default in scope.
-        stmts.push(`DECLARE @ndb_default sysname
+        // Keep DECLARE/SELECT/SET/IF in one T-SQL batch (no internal semicolons) so statement splitters keep variables in scope.
+        stmts.push(`DECLARE @ndb_default sysname, @ndb_drop_sql nvarchar(max)
 SELECT @ndb_default = dc.name FROM ${sysPrefix}sys.default_constraints dc JOIN ${sysPrefix}sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
-WHERE dc.parent_object_id = OBJECT_ID(${objectName}) AND c.name = ${quoteString(alt.name, dialect)}
-IF @ndb_default IS NOT NULL EXEC(${quoteString(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT `, dialect)} + QUOTENAME(@ndb_default));`);
+WHERE dc.parent_object_id = OBJECT_ID(${objectName}) AND c.name = ${colName}
+SET @ndb_drop_sql = ${dropPrefix} + QUOTENAME(@ndb_default)
+IF @ndb_default IS NOT NULL EXEC(@ndb_drop_sql);`);
         if (alt.defaultValue !== null && alt.defaultValue !== '') stmts.push(`ALTER TABLE ${qCurrent()} ADD DEFAULT ${alt.defaultValue} FOR ${qCol};`);
       }
       if (alt.unique) stmts.push(`ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${quoteIdent(`uq_${currentTable}_${alt.name}`, dialect)} UNIQUE (${qCol});`);
