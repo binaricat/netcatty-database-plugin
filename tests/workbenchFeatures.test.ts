@@ -8,7 +8,8 @@ import { CassandraDriver } from '../src/drivers/cassandraDriver';
 import { HttpSqlDriver } from '../src/drivers/httpSqlDriver';
 import { MssqlDriver } from '../src/drivers/mssqlDriver';
 import { buildAlterTableDdl, buildCreateTableDdl } from '../src/drivers/sqlDialect';
-import type { ColumnStructure, RelationalDriver } from '../src/drivers/types';
+import type { ColumnStructure, RelationalDriver, SchemaSnapshot } from '../src/drivers/types';
+import { diffSchemas } from '../src/sql/schemaDiff';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from '../src/ui/multiDatabaseQuery';
 import {
   buildEngineDropObjectSql,
@@ -2131,4 +2132,389 @@ ORDER BY id`;
   assert.deepEqual(chDropCheckDdl, [
     'ALTER TABLE `analytics`.`orders` DROP CONSTRAINT IF EXISTS `chk_status`;',
   ]);
+});
+
+test('Round-6 SQLite rebuild safety: stale snapshot/preview rejection, duplicate CHECK names, quoted types, oversized UNIQUE index', async () => {
+  const driver = await sqlite();
+  try {
+    // 1. P1: Stale Structure Designer snapshot must be rejected instead of silently dropping newly added/populated columns.
+    await driver.query("CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO accounts VALUES (1, 'ada');");
+    const staleStruct = await driver.getTableStructure('main', 'main', 'accounts');
+    await driver.query('ALTER TABLE accounts ADD COLUMN balance INT; UPDATE accounts SET balance = 999 WHERE id = 1;');
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'accounts', {
+        addCheckConstraints: [{ name: 'chk_name', expression: "name <> ''" }],
+      }, staleStruct),
+      /changed|fresh preview/i,
+    );
+    assert.deepEqual((await driver.query('SELECT id, name, balance FROM accounts')).results[0].rows, [[1, 'ada', 999]]);
+
+    // Also reject applying a preview generated before another concurrent column addition.
+    const freshStruct = await driver.getTableStructure('main', 'main', 'accounts');
+    const previewStmts = driver.generateAlterTableDdl('main', 'main', 'accounts', {
+      addCheckConstraints: [{ name: 'chk_name', expression: "name <> ''" }],
+    }, freshStruct);
+    await driver.query("ALTER TABLE accounts ADD COLUMN note TEXT; UPDATE accounts SET note = 'keep' WHERE id = 1;");
+    await assert.rejects(driver.applyBatchMutations(previewStmts), /changed|fresh preview/i);
+    assert.deepEqual((await driver.query('SELECT id, name, balance, note FROM accounts')).results[0].rows, [[1, 'ada', 999, 'keep']]);
+
+    // After refreshing to a fresh snapshot, rebuild succeeds and preserves all columns and data.
+    const latestStruct = await driver.getTableStructure('main', 'main', 'accounts');
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'accounts', {
+      addCheckConstraints: [{ name: 'chk_name', expression: "name <> ''" }],
+    }, latestStruct));
+    assert.deepEqual((await driver.query('SELECT id, name, balance, note FROM accounts')).results[0].rows, [[1, 'ada', 999, 'keep']]);
+    await assert.rejects(driver.query("INSERT INTO accounts VALUES (2, '', 0, 'x')"), /CHECK/i);
+
+    // 2. P2 #3: Duplicate SQLite CHECK constraint names must not drop every matching constraint.
+    await driver.query(
+      'CREATE TABLE dup_chk (a INT, b INT, c INT, CONSTRAINT dup CHECK (a > 0), CONSTRAINT dup CHECK (b > 0), CONSTRAINT keep_me CHECK (c > 0));',
+    );
+    await driver.query('INSERT INTO dup_chk VALUES (1, 1, 1);');
+    const dupStruct = await driver.getTableStructure('main', 'main', 'dup_chk');
+    assert.equal(dupStruct.checkConstraints.length, 3);
+    assert.throws(
+      () => driver.generateAlterTableDdl('main', 'main', 'dup_chk', {
+        dropCheckConstraints: ['dup'],
+      }, dupStruct),
+      /share that name/i,
+    );
+    // Dropping a uniquely named CHECK on the same table still succeeds and preserves both duplicate-named CHECKs.
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'dup_chk', {
+      dropCheckConstraints: ['keep_me'],
+    }, dupStruct));
+    await assert.rejects(driver.query('INSERT INTO dup_chk VALUES (-1, 1, -5)'), /CHECK/i);
+    await assert.rejects(driver.query('INSERT INTO dup_chk VALUES (1, -1, -5)'), /CHECK/i);
+    await driver.query('INSERT INTO dup_chk VALUES (1, 1, -5)');
+
+    // StructureDesignerTab disables Drop controls for duplicate-named CHECK constraints while keeping unique ones enabled.
+    ensureDomShims();
+    const { StructureDesignerTab } = await import('../src/ui/components/StructureDesignerTab');
+    const dupHtml = renderToStaticMarkup(
+      React.createElement(StructureDesignerTab, {
+        tab: {
+          id: 'struct-dup',
+          connectionId: 'c-sqlite',
+          kind: 'structure',
+          title: 'dup_chk (Structure)',
+          database: 'main',
+          schema: 'main',
+          table: 'dup_chk',
+          structure: dupStruct,
+          triggers: [],
+          pendingDiff: {},
+          activeSubTab: 'checks',
+          loading: false,
+          applying: false,
+          dirty: false,
+        },
+        session: {
+          connectionId: 'c-sqlite',
+          connection: { id: 'c-sqlite', name: 'SQLite', engine: 'sqlite', readOnly: false } as ActiveSession['connection'],
+          family: 'sqlite',
+        } as ActiveSession,
+        t: (k) => k,
+        onUpdateTab: () => {},
+        onReload: () => {},
+        onPreviewAlter: () => {},
+        onApplyAlter: () => {},
+        onOpenData: () => {},
+      }),
+    );
+    const dropMatches = [...dupHtml.matchAll(/<button[^>]*>Drop<\/button>/g)].map((m) => m[0]);
+    assert.equal(dropMatches.length, 3);
+    assert.match(dropMatches[0], /disabled=""/);
+    assert.match(dropMatches[1], /disabled=""/);
+    assert.doesNotMatch(dropMatches[2], /disabled=/);
+
+    // 3. P2 #4: Preserve exact declared SQLite types and quoting during rebuilds (e.g. "INTEGER " PRIMARY KEY is NOT a rowid alias).
+    await driver.query('CREATE TABLE quoted_pk (id "INTEGER " PRIMARY KEY, tag "PRIMARY KEY", val TEXT);');
+    await driver.query("INSERT INTO quoted_pk (rowid, id, tag, val) VALUES (55, 20, 't', 'hello');");
+    const quotedStruct = await driver.getTableStructure('main', 'main', 'quoted_pk');
+    assert.equal(quotedStruct.columns[0].declaredDataType, 'INTEGER ');
+    assert.equal(quotedStruct.columns[0].nullable, true);
+    assert.equal(quotedStruct.columns[0].isAutoIncrement, false);
+    assert.equal(quotedStruct.columns[1].declaredDataType, 'PRIMARY KEY');
+    assert.equal(quotedStruct.columns[1].isPrimaryKey, false);
+
+    await driver.applyBatchMutations(driver.generateAlterTableDdl('main', 'main', 'quoted_pk', {
+      addCheckConstraints: [{ name: 'chk_val', expression: "val <> ''" }],
+    }, quotedStruct));
+    assert.deepEqual(
+      (await driver.query('SELECT rowid, id, tag, val FROM quoted_pk')).results[0].rows,
+      [[55, 20, 't', 'hello']],
+    );
+    const rebuiltQuotedStruct = await driver.getTableStructure('main', 'main', 'quoted_pk');
+    assert.equal(rebuiltQuotedStruct.columns[0].declaredDataType, 'INTEGER ');
+    assert.equal(rebuiltQuotedStruct.columns[1].declaredDataType, 'PRIMARY KEY');
+    assert.equal(rebuiltQuotedStruct.columns[1].isPrimaryKey, false);
+
+    // 4. P3 #9: Oversized (>8 KiB) UNIQUE index definition must not make getTableStructure throw.
+    await driver.query('CREATE TABLE big_idx_t (id INTEGER PRIMARY KEY, code TEXT);');
+    await driver.query(`CREATE UNIQUE INDEX idx_big_code ON big_idx_t(code /* ${'x'.repeat(9000)} */);`);
+    const bigStruct = await driver.getTableStructure('main', 'main', 'big_idx_t');
+    assert.equal(bigStruct.columns.length, 2);
+    assert.ok(bigStruct.indexes.some((idx) => idx.name === 'idx_big_code' && idx.unique));
+    assert.equal(bigStruct.columns[1].unique, false);
+  } finally {
+    await driver.close();
+  }
+});
+
+test('Round-6 Schema Diff manual rebuild, PostgreSQL Multi-DB, Databricks gating, ClickHouse CHECK arrays, Presto default namespace', async (t) => {
+  // 1. P2 #2: Schema Diff keeps reporting SQLite FK/CHECK/column-alter diffs and marks them as requiring manual rebuild.
+  const leftSqlite: SchemaSnapshot = {
+    dialect: 'sqlite',
+    database: 'main',
+    schema: 'main',
+    tables: [{
+      database: 'main',
+      schema: 'main',
+      table: 'orders',
+      columns: [
+        { name: 'id', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: true },
+        { name: 'amount', dataType: 'INT', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+      ],
+      indexes: [],
+      foreignKeys: [{
+        name: 'fk_old',
+        columns: ['id'],
+        referencedSchema: 'main',
+        referencedTable: 'legacy',
+        referencedColumns: ['id'],
+      }],
+      checkConstraints: [{ name: 'chk_old', expression: 'amount >= 0' }],
+      createDdl: '',
+    }],
+  };
+  const rightSqlite: SchemaSnapshot = {
+    dialect: 'sqlite',
+    database: 'main',
+    schema: 'main',
+    tables: [{
+      database: 'main',
+      schema: 'main',
+      table: 'orders',
+      columns: [
+        { name: 'id', dataType: 'INTEGER', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: true },
+        { name: 'amount', dataType: 'REAL', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+        { name: 'note', dataType: 'TEXT', nullable: true, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+      ],
+      indexes: [],
+      foreignKeys: [{
+        name: 'fk_new',
+        columns: ['id'],
+        referencedSchema: 'main',
+        referencedTable: 'customers',
+        referencedColumns: ['id'],
+      }],
+      checkConstraints: [{ name: 'chk_new', expression: 'amount > 0' }],
+      createDdl: '',
+    }],
+  };
+  const sqliteDiff = diffSchemas(leftSqlite, rightSqlite);
+  assert.equal(sqliteDiff.modifiedTables.length, 1);
+  assert.equal(sqliteDiff.modifiedTables[0].addedForeignKeys?.length, 1);
+  assert.equal(sqliteDiff.modifiedTables[0].droppedForeignKeys?.length, 1);
+  assert.equal(sqliteDiff.modifiedTables[0].addedCheckConstraints?.length, 1);
+  assert.equal(sqliteDiff.modifiedTables[0].droppedCheckConstraints?.length, 1);
+  const addColItem = sqliteDiff.items.find((i) => i.kind === 'column' && i.action === 'add');
+  assert.ok(addColItem && addColItem.sql.length === 1 && !addColItem.requiresManualRebuild);
+  for (const kind of ['foreign_key', 'check_constraint'] as const) {
+    for (const action of ['add', 'drop'] as const) {
+      const item = sqliteDiff.items.find((i) => i.kind === kind && i.action === action);
+      assert.ok(item, `expected ${action} ${kind} item`);
+      assert.equal(item.requiresManualRebuild, true);
+      assert.deepEqual(item.sql, []);
+      assert.match(item.summary, /requires manual rebuild/i);
+    }
+  }
+  const modColItem = sqliteDiff.items.find((i) => i.kind === 'column' && i.action === 'modify');
+  assert.ok(modColItem && modColItem.requiresManualRebuild === true && modColItem.sql.length === 0);
+  assert.equal(sqliteDiff.migrationStatements.length, 1);
+  assert.match(sqliteDiff.migrationSql, /ADD COLUMN "note" TEXT/);
+
+  // 2. P2 #5: PostgreSQL Multi-DB must not reconnect / call switchDatabase when no database switch was attempted.
+  const pgCalls: string[] = [];
+  let pgCurrent = 'appdb';
+  const pgDriver = {
+    family: 'postgres',
+    engine: 'postgres',
+    async switchDatabase(database: string) {
+      pgCurrent = database;
+      pgCalls.push(`use:${database}`);
+      return {} as never;
+    },
+    async query(sql: string, options: { database: string }) {
+      pgCalls.push(`query:${options.database}`);
+      if (sql.includes('FAIL')) throw new Error('syntax error');
+      return { results: [{ sql, rows: [[pgCurrent]] }], totalExecutionMs: 1 };
+    },
+  } as unknown as RelationalDriver;
+
+  await assert.rejects(
+    executeMultiDatabaseQuery(pgDriver, 'SELECT FAIL', ['appdb'], 'appdb'),
+    MultiDatabaseQueryError,
+  );
+  assert.deepEqual(pgCalls, ['query:appdb']);
+  pgCalls.length = 0;
+
+  await executeMultiDatabaseQuery(pgDriver, 'SELECT 1', ['appdb'], 'appdb');
+  assert.deepEqual(pgCalls, ['query:appdb']);
+  pgCalls.length = 0;
+
+  await assert.rejects(
+    executeMultiDatabaseQuery(pgDriver, 'SELECT FAIL', ['otherdb'], 'appdb'),
+    MultiDatabaseQueryError,
+  );
+  assert.deepEqual(pgCalls, ['use:otherdb', 'query:otherdb', 'use:appdb']);
+  pgCalls.length = 0;
+
+  await executeMultiDatabaseQuery(pgDriver, 'SELECT 1', ['otherdb', 'appdb'], 'appdb');
+  assert.deepEqual(pgCalls, ['use:otherdb', 'query:otherdb', 'use:appdb', 'query:appdb']);
+
+  // 3. P2 #6: Databricks Execute is gated via canGenerateRoutineExecutionSql for ARRAY/MAP/STRUCT and non-scalar types.
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'databricks', kind: 'function', argumentsText: 'IN arr ARRAY<INT>' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'databricks', kind: 'function', argumentsText: 'IN m MAP<STRING, INT>' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'databricks', kind: 'function', argumentsText: 'IN s STRUCT<a: INT, b: STRING>' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'databricks', kind: 'function', argumentsText: 'IN v VARIANT' }), false);
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'databricks', kind: 'function', argumentsText: 'IN d DATE' }), false);
+  assert.equal(
+    canGenerateRoutineExecutionSql({
+      family: 'http_sql',
+      engine: 'databricks',
+      kind: 'function',
+      argumentsText: 'IN x INT, IN n DECIMAL(10, 2), IN tag STRING, IN ok BOOLEAN',
+    }),
+    true,
+  );
+  assert.equal(canGenerateRoutineExecutionSql({ family: 'http_sql', engine: 'databricks', kind: 'function', argumentsText: '' }), true);
+
+  ensureDomShims();
+  const { ObjectDefTab } = await import('../src/ui/components/ObjectDefTab');
+  const dbxArrayHtml = renderToStaticMarkup(
+    React.createElement(ObjectDefTab, {
+      tab: {
+        id: 'def-dbx-arr',
+        connectionId: 'c-dbx',
+        kind: 'objectDef',
+        objectKind: 'function',
+        title: 'sum_array',
+        database: 'main',
+        schema: 'analytics',
+        name: 'sum_array',
+        arguments: 'IN arr ARRAY<INT>',
+        definition: 'CREATE FUNCTION sum_array(arr ARRAY<INT>) RETURNS INT RETURN aggregate(arr, 0, (acc, x) -> acc + x)',
+      },
+      session: {
+        connectionId: 'c-dbx',
+        connection: { id: 'c-dbx', name: 'Databricks', engine: 'databricks', readOnly: false } as ActiveSession['connection'],
+        family: 'http_sql',
+      } as ActiveSession,
+      t: (k) => k,
+      onOpenInQuery: () => {},
+      onCopyDdl: () => {},
+    }),
+  );
+  assert.doesNotMatch(dbxArrayHtml, />Execute</);
+
+  // 4. P2 #7: ClickHouse CHECK parser preserves commas inside [1, 2] array literals.
+  const chArrayDdl = `CREATE TABLE analytics.flags_tbl
+(
+    \`id\` UInt64,
+    \`flags\` Array(Int32),
+    \`amount\` Int32,
+    CONSTRAINT c_flags CHECK flags = [1, 2],
+    CONSTRAINT c_nested CHECK has([[1, 2], [3, 4]], flags),
+    CONSTRAINT c_amount CHECK amount > 0
+)
+ENGINE = MergeTree
+ORDER BY id`;
+  assert.deepEqual(parseClickHouseCheckConstraints(chArrayDdl), [
+    { name: 'c_flags', expression: 'flags = [1, 2]' },
+    { name: 'c_nested', expression: 'has([[1, 2], [3, 4]], flags)' },
+    { name: 'c_amount', expression: 'amount > 0' },
+  ]);
+
+  // 5. P2 #8: Presto SHOW FUNCTIONS lists unqualified routines in the server's default namespace while excluding built-ins and temporary functions.
+  const prestoDefault = new HttpSqlDriver('prestosql');
+  t.mock.method(prestoDefault as unknown as { requireConnected(): object }, 'requireConnected', () => ({ config: {} }));
+  const prestoQueries: string[] = [];
+  t.mock.method(prestoDefault, 'query', async (sql: string) => {
+    prestoQueries.push(sql);
+    return {
+      results: [{
+        columns: [
+          { name: 'Function', type: 'varchar' },
+          { name: 'Return Type', type: 'varchar' },
+          { name: 'Argument Types', type: 'varchar' },
+          { name: 'Function Type', type: 'varchar' },
+          { name: 'Deterministic', type: 'boolean' },
+          { name: 'Description', type: 'varchar' },
+          { name: 'Variable Arity', type: 'boolean' },
+          { name: 'Built In', type: 'boolean' },
+          { name: 'Temporary', type: 'boolean' },
+        ],
+        rows: [
+          ['abs', 'bigint', 'bigint', 'scalar', true, 'absolute value', false, true, false],
+          ['session_tmp', 'bigint', 'bigint', 'scalar', true, '', false, false, true],
+          ['default_udf', 'bigint', 'bigint', 'scalar', true, 'user fn in default ns', false, false, false],
+          ['other.schema.fn', 'bigint', 'bigint', 'scalar', true, '', false, false, false],
+          ['presto.default.qual_udf', 'varchar', '', 'scalar', true, '', false, false, false],
+        ],
+        rowCount: 5,
+        affectedRows: 0,
+        executionMs: 0,
+        sql,
+      }],
+      totalExecutionMs: 0,
+    };
+  });
+  const defaultNsRoutines = await prestoDefault.listRoutines('presto', 'default');
+  assert.equal(prestoQueries[0], 'SHOW FUNCTIONS');
+  assert.deepEqual(
+    defaultNsRoutines.map((r) => ({ name: r.name, database: r.database, schema: r.schema, args: r.arguments })),
+    [
+      { name: 'default_udf', database: 'presto', schema: 'default', args: 'bigint' },
+      { name: 'qual_udf', database: 'presto', schema: 'default', args: '' },
+    ],
+  );
+
+  // Configured custom default namespace via config.namespace also preserves unqualified non-builtin non-temporary rows.
+  const prestoCustom = new HttpSqlDriver('prestosql');
+  t.mock.method(prestoCustom as unknown as { requireConnected(): object }, 'requireConnected', () => ({
+    config: { namespace: 'mysql.default' },
+  }));
+  const customQueries: string[] = [];
+  t.mock.method(prestoCustom, 'query', async (sql: string) => {
+    customQueries.push(sql);
+    return {
+      results: [{
+        columns: [
+          { name: 'Function', type: 'varchar' },
+          { name: 'Return Type', type: 'varchar' },
+          { name: 'Argument Types', type: 'varchar' },
+          { name: 'Function Type', type: 'varchar' },
+          { name: 'Deterministic', type: 'boolean' },
+          { name: 'Description', type: 'varchar' },
+          { name: 'Variable Arity', type: 'boolean' },
+          { name: 'Built In', type: 'boolean' },
+          { name: 'Temporary', type: 'boolean' },
+        ],
+        rows: [
+          ['lower', 'varchar', 'varchar', 'scalar', true, '', false, true, false],
+          ['temp_calc', 'int', 'int', 'scalar', true, '', false, false, true],
+          ['custom_udf', 'double', 'double', 'scalar', true, '', false, false, false],
+        ],
+        rowCount: 3,
+        affectedRows: 0,
+        executionMs: 0,
+        sql,
+      }],
+      totalExecutionMs: 0,
+    };
+  });
+  const customRoutines = await prestoCustom.listRoutines('mysql', 'default');
+  assert.equal(customQueries[0], 'SHOW FUNCTIONS');
+  assert.deepEqual(customRoutines.map((r) => r.name), ['custom_udf']);
 });
