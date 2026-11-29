@@ -63,8 +63,44 @@ function isCompleteRoutineCreateDdl(definition: string | undefined): boolean {
   );
 }
 
+function collapseWhitespaceOutsideQuotes(text: string): string {
+  let out = '';
+  let inQuote: "'" | '"' | '`' | ']' | null = null;
+  let pendingSpace = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuote) {
+      out += ch;
+      if (ch === inQuote) {
+        if (text[i + 1] === inQuote) {
+          out += text[++i];
+        } else {
+          inQuote = null;
+        }
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (out.length > 0) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      out += ' ';
+      pendingSpace = false;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      inQuote = ch;
+    } else if (ch === '[') {
+      inQuote = ']';
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function normalizeCheckExpression(expression: string): string {
-  let normalized = expression.replace(/\s+/g, ' ').trim();
+  let normalized = collapseWhitespaceOutsideQuotes(expression);
   const checkMatch = normalized.match(/^CHECK\s*\(([\s\S]*)\)$/i);
   if (checkMatch) normalized = checkMatch[1].trim();
   while (normalized.startsWith('(') && normalized.endsWith(')')) {
@@ -82,6 +118,10 @@ function normalizeCheckExpression(expression: string): string {
       }
       if (ch === "'" || ch === '"' || ch === '`') {
         inQuote = ch;
+        continue;
+      }
+      if (ch === '[') {
+        inQuote = ']';
         continue;
       }
       if (ch === '(') depth++;
@@ -263,9 +303,23 @@ export function diffSchemas(
   const dialect = leftSchema.dialect ?? rightSchema.dialect;
   const targetDb = leftSchema.database;
   const targetSchema = leftSchema.schema;
+  const leftEngine = resolveSnapshotEngine(leftSchema);
+  const rightEngine = resolveSnapshotEngine(rightSchema);
+  const targetEngine = leftEngine ?? rightEngine;
   const sameNamespace =
     (leftSchema.database || '') === (rightSchema.database || '') &&
     (leftSchema.schema || '') === (rightSchema.schema || '');
+  const remapForeignKeyReferencedSchema = (
+    fk: ForeignKeyStructure,
+    sourceTableSchema: string,
+  ): string | undefined => {
+    const effectiveSourceSchema = sourceTableSchema || rightSchema.schema;
+    const effectiveTargetSchema = targetSchema || leftSchema.schema;
+    if (!sameNamespace && effectiveTargetSchema && fk.referencedSchema === effectiveSourceSchema) {
+      return effectiveTargetSchema;
+    }
+    return fk.referencedSchema;
+  };
   const leftMap = new Map(leftSchema.tables.map((t) => [t.table, t]));
   const rightMap = new Map(rightSchema.tables.map((t) => [t.table, t]));
 
@@ -279,6 +333,10 @@ export function diffSchemas(
   for (const [name, rightTable] of rightMap) {
     if (!leftMap.has(name)) {
       addedTables.push(name);
+      const pkCols = rightTable.columns
+        .filter((c) => c.isPrimaryKey)
+        .sort((a, b) => (a.primaryKeyOrdinal ?? 0) - (b.primaryKeyOrdinal ?? 0))
+        .map((c) => c.name);
       const built =
         sameNamespace && rightTable.createDdl && rightTable.createDdl.trim().length > 0
           ? {
@@ -290,6 +348,7 @@ export function diffSchemas(
             }
           : tryBuildCreateTableDdl(dialect, targetDb, targetSchema, {
               name: rightTable.table,
+              ...(pkCols.length > 0 ? { primaryKey: pkCols } : {}),
               columns: rightTable.columns.map((c) => ({
                 name: c.name,
                 dataType: c.dataType,
@@ -302,14 +361,15 @@ export function diffSchemas(
               foreignKeys: rightTable.foreignKeys.map((fk) => ({
                 name: fk.name,
                 columns: fk.columns,
-                referencedSchema:
-                  !sameNamespace && fk.referencedSchema === rightTable.schema && targetSchema
-                    ? targetSchema
-                    : fk.referencedSchema,
+                referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema),
                 referencedTable: fk.referencedTable,
                 referencedColumns: fk.referencedColumns,
                 onDelete: fk.onDelete,
                 onUpdate: fk.onUpdate,
+              })),
+              checkConstraints: (rightTable.checkConstraints ?? []).map((chk) => ({
+                name: chk.name,
+                expression: chk.expression,
               })),
             });
       migrationStatements.push(...built.sql);
@@ -599,7 +659,7 @@ export function diffSchemas(
             addForeignKeys: [{
               name: fk.name,
               columns: fk.columns,
-              referencedSchema: fk.referencedSchema,
+              referencedSchema: remapForeignKeyReferencedSchema(fk, rightTable.schema),
               referencedTable: fk.referencedTable,
               referencedColumns: fk.referencedColumns,
               onDelete: fk.onDelete,
@@ -724,7 +784,18 @@ export function diffSchemas(
         });
       } else {
         const stmts = rv.isMaterialized
-          ? [buildDropObjectSql(dialect, targetDb || lv.database, targetSchema || lv.schema, vName, 'materialized_view', false), createStmt]
+          ? [
+              buildEngineDropObjectSql({
+                dialect,
+                engine: targetEngine,
+                db: targetDb || lv.database,
+                schema: targetSchema || lv.schema,
+                name: vName,
+                kind: 'materialized_view',
+                cascade: false,
+              }),
+              createStmt,
+            ]
           : [createStmt];
         migrationStatements.push(...stmts);
         items.push({ id: `${kind}:modify:${vName}`, kind, action: 'modify', table: vName, name: vName, summary: `Update ${label} ${vName}`, sql: stmts });
@@ -734,7 +805,15 @@ export function diffSchemas(
   for (const [vName, lv] of leftViews) {
     if (!rightViews.has(vName)) {
       const kind = lv.isMaterialized ? 'materialized_view' : 'view';
-      const stmt = buildDropObjectSql(dialect, targetDb || lv.database, targetSchema || lv.schema, vName, kind, false);
+      const stmt = buildEngineDropObjectSql({
+        dialect,
+        engine: targetEngine,
+        db: targetDb || lv.database,
+        schema: targetSchema || lv.schema,
+        name: vName,
+        kind,
+        cascade: false,
+      });
       migrationStatements.push(stmt);
       items.push({ id: `${kind}:drop:${vName}`, kind, action: 'drop', table: vName, name: vName, summary: `Drop ${lv.isMaterialized ? 'materialized view' : 'view'} ${vName}`, sql: [stmt] });
     }
@@ -742,9 +821,6 @@ export function diffSchemas(
   }
 
   // Diff Routines (Functions & Procedures)
-  const leftEngine = resolveSnapshotEngine(leftSchema);
-  const rightEngine = resolveSnapshotEngine(rightSchema);
-  const targetEngine = leftEngine ?? rightEngine;
   const routineKeyEngine = targetEngine;
   if (unavailableSet.has('routines')) {
     skippedMetadata.push('routines');
