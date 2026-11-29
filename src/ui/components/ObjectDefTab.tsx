@@ -67,8 +67,14 @@ export function ObjectDefTab({
   const routineKind = tab.objectKind === 'procedure' ? 'procedure' : 'function';
   const isViewLike = tab.objectKind === 'view' || tab.objectKind === 'materialized_view';
   const strippedDefHead = tab.definition.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '').trim();
-  const isBodyOnlyView = isViewLike && !/^(?:CREATE|ALTER)\b/i.test(strippedDefHead);
-  const canEditSource = !readOnly && !isBodyOnlyView;
+  const isRoutineDdl =
+    /^(?:CREATE|ALTER)\s+(?:(?:OR\s+(?:REPLACE|ALTER)|DEFINER\s*=\s*\S+|TEMP(?:ORARY)?|TRANSIENT|SECURE|EXTERNAL|AGGREGATE|TABLE|SCALAR)\s+)*(?:FUNCTION|PROCEDURE|PROC)\b/i.test(
+      strippedDefHead,
+    );
+  const isBodyOnlyDef =
+    (isViewLike && !/^(?:CREATE|ALTER)\b/i.test(strippedDefHead)) ||
+    (isRoutine && !isRoutineDdl);
+  const canEditSource = !readOnly && !isBodyOnlyDef;
   const parsedParams = useMemo(
     () => (isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined)
       ? parseRoutineParameters(tab.arguments, dialect)

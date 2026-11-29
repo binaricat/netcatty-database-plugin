@@ -141,6 +141,35 @@ const ImportWizardDrawer = lazy(() => import('./components/AuxDrawers').then((m)
 const SqlParameterDrawer = lazy(() => import('./components/AuxDrawers').then((m) => ({ default: m.SqlParameterDrawer })));
 const SqlPreviewDrawer = lazy(() => import('./components/AuxDrawers').then((m) => ({ default: m.SqlPreviewDrawer })));
 
+export function matchesObjectDefTab(
+  item: Pick<
+    ObjectDefTabState,
+    'connectionId' | 'objectKind' | 'database' | 'schema' | 'name' | 'arguments' | 'tableName'
+  >,
+  connectionId: string,
+  obj: Pick<
+    ObjectDefTabState,
+    'objectKind' | 'database' | 'schema' | 'name' | 'arguments' | 'tableName'
+  >,
+): boolean {
+  if (
+    item.connectionId !== connectionId ||
+    item.objectKind !== obj.objectKind ||
+    item.database !== obj.database ||
+    item.schema !== obj.schema ||
+    item.name !== obj.name
+  ) {
+    return false;
+  }
+  if (obj.objectKind === 'function' || obj.objectKind === 'procedure') {
+    return item.arguments === obj.arguments;
+  }
+  if (obj.objectKind === 'trigger') {
+    return (item.tableName ?? '') === (obj.tableName ?? '');
+  }
+  return true;
+}
+
 function isSqliteExportableDriver(
   drv: unknown,
 ): drv is RelationalDriver & {
@@ -678,11 +707,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     ) => {
       const existing = tabsRef.current.find(
         (item): item is ObjectDefTabState =>
-          item.kind === 'objectDef' &&
-          item.connectionId === connectionId &&
-          item.objectKind === obj.objectKind &&
-          item.schema === obj.schema &&
-          item.name === obj.name,
+          item.kind === 'objectDef' && matchesObjectDefTab(item, connectionId, obj),
       );
       if (existing) {
         activeTabIdRef.current = existing.id;

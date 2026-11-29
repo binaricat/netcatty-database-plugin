@@ -1150,9 +1150,13 @@ export class CassandraDriver implements RelationalDriver {
     name: string,
     kind: DropObjectKind,
     cascade = false,
+    tableName?: string,
   ): Promise<void> {
+    if (kind === 'trigger' && !tableName) {
+      throw new Error('Dropping a Cassandra trigger requires the owning table name.');
+    }
     await this.executeSingle(
-      buildDropObjectSql('cql', db || this.activeKeyspace, schema || db || this.activeKeyspace, name, kind, cascade),
+      buildDropObjectSql('cql', db || this.activeKeyspace, schema || db || this.activeKeyspace, name, kind, cascade, tableName),
     );
   }
 
