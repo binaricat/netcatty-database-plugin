@@ -9,9 +9,83 @@
 import React, { useState } from 'react';
 import { PluginCodeEditor, type PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
-import type { AddForeignKeySpec, CreateColumnSpec, TableStructureDiff } from '../../drivers/types';
+import type {
+  AddForeignKeySpec,
+  ColumnStructure,
+  CreateColumnSpec,
+  EngineFamily,
+  TableStructureDiff,
+} from '../../drivers/types';
 import { engineToMonacoLanguage } from '../sessionManager';
 import type { ActiveSession, StructureDesignerTabState } from '../types';
+
+export function buildColumnAlterSpec(
+  family: EngineFamily,
+  orig: ColumnStructure,
+  draft: {
+    name: string;
+    dataType: string;
+    nullable: boolean;
+    unique: boolean;
+    defaultValue: string | null;
+    comment: string;
+  },
+): NonNullable<TableStructureDiff['alterColumns']>[number] | null {
+  const nextType = draft.dataType.trim();
+  const nextComment = draft.comment.trim();
+  const origDef = orig.defaultValue ?? null;
+  const origComment = orig.comment ?? '';
+  const typeChanged = nextType !== orig.dataType;
+  const nullableChanged = draft.nullable !== orig.nullable;
+  const uniqueChanged = draft.unique !== Boolean(orig.unique);
+  const defaultChanged = draft.defaultValue !== origDef;
+  const commentChanged = nextComment !== origComment;
+  if (!typeChanged && !nullableChanged && !uniqueChanged && !defaultChanged && !commentChanged) {
+    return null;
+  }
+  const nextName = draft.name.trim() || orig.name;
+  if (family === 'mysql') {
+    // MySQL MODIFY COLUMN replaces the full column definition; preserve unchanged attributes.
+    return {
+      name: nextName,
+      dataType: nextType,
+      nullable: draft.nullable,
+      defaultValue: draft.defaultValue,
+      isAutoIncrement: orig.isAutoIncrement || undefined,
+      unique: uniqueChanged ? draft.unique : undefined,
+      comment: nextComment || undefined,
+    };
+  }
+  if (family === 'mssql') {
+    // SQL Server ALTER COLUMN requires both type and nullability whenever either changes.
+    return {
+      name: nextName,
+      dataType: typeChanged || nullableChanged ? nextType : undefined,
+      nullable: typeChanged || nullableChanged ? draft.nullable : undefined,
+      unique: uniqueChanged ? draft.unique : undefined,
+      defaultValue: defaultChanged ? draft.defaultValue : undefined,
+      comment: commentChanged ? nextComment : undefined,
+    };
+  }
+  if (family === 'clickhouse') {
+    return {
+      name: nextName,
+      dataType: typeChanged || nullableChanged ? nextType : undefined,
+      nullable: nullableChanged ? draft.nullable : undefined,
+      unique: uniqueChanged ? draft.unique : undefined,
+      defaultValue: defaultChanged ? draft.defaultValue : undefined,
+      comment: commentChanged ? nextComment : undefined,
+    };
+  }
+  return {
+    name: nextName,
+    dataType: typeChanged ? nextType : undefined,
+    nullable: nullableChanged ? draft.nullable : undefined,
+    unique: uniqueChanged ? draft.unique : undefined,
+    defaultValue: defaultChanged ? draft.defaultValue : undefined,
+    comment: commentChanged ? nextComment : undefined,
+  };
+}
 
 export interface StructureDesignerTabProps {
   tab: StructureDesignerTabState;
@@ -141,29 +215,24 @@ export function StructureDesignerTab({
   };
 
   const handleSaveColumnEdit = (origName: string) => {
+    const prevRename = (diff.renameColumns ?? []).find((r) => r.from === origName)?.to;
     const nextRenames = (diff.renameColumns ?? []).filter((r) => r.from !== origName);
     if (editRename.trim() && editRename.trim() !== origName) {
       nextRenames.push({ from: origName, to: editRename.trim() });
     }
-    const nextAlters = (diff.alterColumns ?? []).filter((a) => a.name !== origName);
+    const nextAlters = (diff.alterColumns ?? []).filter((a) => a.name !== origName && a.name !== prevRename);
     const orig = structure?.columns.find((c) => c.name === origName);
     const nextDef = editDefault.trim() ? editDefault.trim() : null;
-    if (
-      orig &&
-      (editType.trim() !== orig.dataType ||
-        editNullable !== orig.nullable ||
-        editUnique !== Boolean(orig.unique) ||
-        (orig.defaultValue ?? null) !== nextDef ||
-        (orig.comment ?? '') !== editComment.trim())
-    ) {
-      nextAlters.push({
+    if (orig) {
+      const altSpec = buildColumnAlterSpec(session.family, orig, {
         name: editRename.trim() || origName,
         dataType: editType.trim(),
-        nullable: editNullable !== orig.nullable ? editNullable : undefined,
-        unique: editUnique !== Boolean(orig.unique) ? editUnique : undefined,
-        defaultValue: nextDef !== (orig.defaultValue ?? null) ? nextDef : undefined,
-        comment: editComment.trim() !== (orig.comment ?? '') ? editComment.trim() : undefined,
+        nullable: editNullable,
+        unique: editUnique,
+        defaultValue: nextDef,
+        comment: editComment.trim(),
       });
+      if (altSpec) nextAlters.push(altSpec);
     }
     updateDiff({
       ...diff,
@@ -491,7 +560,7 @@ export function StructureDesignerTab({
                             onChange={(e) => setEditDefault(e.currentTarget.value)}
                           />
                         ) : (
-                          (altered !== undefined ? altered.defaultValue : col.defaultValue) ?? '—'
+                          (altered?.defaultValue !== undefined ? altered.defaultValue : col.defaultValue) ?? '—'
                         )}
                       </td>
                       <td className="ndb-muted">
@@ -553,7 +622,7 @@ export function StructureDesignerTab({
                                   setEditType(altered?.dataType ?? col.dataType);
                                   setEditNullable(altered?.nullable ?? col.nullable);
                                   setEditUnique(Boolean(altered?.unique ?? col.unique));
-                                  setEditDefault((altered !== undefined ? altered.defaultValue : col.defaultValue) ?? '');
+                                  setEditDefault((altered?.defaultValue !== undefined ? altered.defaultValue : col.defaultValue) ?? '');
                                   setEditComment(altered?.comment ?? col.comment ?? '');
                                 }}
                               >

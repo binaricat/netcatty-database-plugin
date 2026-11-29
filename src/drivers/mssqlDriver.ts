@@ -15,6 +15,7 @@
  */
 
 import {
+  buildAlterTableDdl,
   buildBatchMutations,
   buildCreateTableDdl,
   buildDropObjectSql,
@@ -37,7 +38,6 @@ import {
   type ColumnStructure,
   type ConnectionConfig,
   type ConnectionInfo,
-  type CreateColumnSpec,
   type CreateTableSpec,
   type DatabaseEngineId,
   type DatabaseInfo,
@@ -1360,108 +1360,6 @@ function splitTsqlBatches(sql: string): string[] {
   return out.length > 0 ? out : [sql];
 }
 
-function formatMssqlColumnDef(col: CreateColumnSpec): string {
-  const parts: string[] = [quoteIdent(col.name, 'mssql'), col.dataType];
-  if (col.isAutoIncrement) parts.push('IDENTITY(1,1)');
-  if (col.nullable === false) parts.push('NOT NULL');
-  else if (col.nullable === true) parts.push('NULL');
-  if (col.unique) parts.push('UNIQUE');
-  if (col.defaultValue !== undefined && col.defaultValue !== null && col.defaultValue !== '') {
-    parts.push(`DEFAULT ${col.defaultValue}`);
-  }
-  return parts.join(' ');
-}
-
-function buildMssqlAlterTableDdl(
-  db: string,
-  schema: string,
-  table: string,
-  diff: TableStructureDiff,
-): string[] {
-  const stmts: string[] = [];
-  const targetSchema = schema || 'dbo';
-  let currentTable = table;
-  const qCurrent = () => qualifiedTableName(db, targetSchema, currentTable, 'mssql');
-
-  if (diff.renameTableTo && diff.renameTableTo !== table) {
-    stmts.push(
-      `EXEC sp_rename N'${escSql(targetSchema)}.${escSql(currentTable)}', N'${escSql(diff.renameTableTo)}';`,
-    );
-    currentTable = diff.renameTableTo;
-  }
-
-  for (const col of diff.addColumns ?? []) {
-    stmts.push(`ALTER TABLE ${qCurrent()} ADD ${formatMssqlColumnDef(col)};`);
-  }
-
-  for (const ren of diff.renameColumns ?? []) {
-    stmts.push(
-      `EXEC sp_rename N'${escSql(targetSchema)}.${escSql(currentTable)}.${escSql(ren.from)}', N'${escSql(ren.to)}', N'COLUMN';`,
-    );
-  }
-
-  for (const alt of diff.alterColumns ?? []) {
-    const qCol = quoteIdent(alt.name, 'mssql');
-    if (alt.dataType || alt.nullable !== undefined) {
-      const dt = alt.dataType ?? 'NVARCHAR(255)';
-      const nullability = alt.nullable === false ? ' NOT NULL' : ' NULL';
-      stmts.push(`ALTER TABLE ${qCurrent()} ALTER COLUMN ${qCol} ${dt}${nullability};`);
-    }
-    if (alt.defaultValue !== undefined && alt.defaultValue !== null && alt.defaultValue !== '') {
-      const dfName = quoteIdent(`DF_${currentTable}_${alt.name}`, 'mssql');
-      stmts.push(`ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${dfName} DEFAULT ${alt.defaultValue} FOR ${qCol};`);
-    }
-    if (alt.unique === true) {
-      const uqName = quoteIdent(`UQ_${currentTable}_${alt.name}`, 'mssql');
-      stmts.push(`ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${uqName} UNIQUE (${qCol});`);
-    }
-  }
-
-  for (const colName of diff.dropColumns ?? []) {
-    stmts.push(`ALTER TABLE ${qCurrent()} DROP COLUMN ${quoteIdent(colName, 'mssql')};`);
-  }
-
-  for (const fkName of diff.dropForeignKeys ?? []) {
-    stmts.push(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT ${quoteIdent(fkName, 'mssql')};`);
-  }
-
-  for (const fk of diff.addForeignKeys ?? []) {
-    const constraintName =
-      fk.name || `FK_${currentTable}_${fk.columns.join('_')}_${fk.referencedTable}`;
-    const srcCols = fk.columns.map((c) => quoteIdent(c, 'mssql')).join(', ');
-    const refTbl = qualifiedTableName(db, fk.referencedSchema ?? targetSchema, fk.referencedTable, 'mssql');
-    const refCols = fk.referencedColumns.map((c) => quoteIdent(c, 'mssql')).join(', ');
-    let stmt = `ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${quoteIdent(constraintName, 'mssql')} FOREIGN KEY (${srcCols}) REFERENCES ${refTbl} (${refCols})`;
-    if (fk.onDelete && fk.onDelete !== 'NO ACTION') stmt += ` ON DELETE ${fk.onDelete}`;
-    if (fk.onUpdate && fk.onUpdate !== 'NO ACTION') stmt += ` ON UPDATE ${fk.onUpdate}`;
-    stmts.push(`${stmt};`);
-  }
-
-  for (const chkName of diff.dropCheckConstraints ?? []) {
-    stmts.push(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT ${quoteIdent(chkName, 'mssql')};`);
-  }
-
-  for (const chk of diff.addCheckConstraints ?? []) {
-    const name = chk.name || `CK_${currentTable}_${stmts.length + 1}`;
-    const expr = /^\s*CHECK\s*\(/i.test(chk.expression)
-      ? chk.expression.trim()
-      : `CHECK (${chk.expression.trim()})`;
-    stmts.push(`ALTER TABLE ${qCurrent()} ADD CONSTRAINT ${quoteIdent(name, 'mssql')} ${expr};`);
-  }
-
-  for (const idx of diff.addIndexes ?? []) {
-    const uniqueKw = idx.unique ? 'UNIQUE ' : '';
-    const cols = idx.columns.map((c) => quoteIdent(c, 'mssql')).join(', ');
-    stmts.push(`CREATE ${uniqueKw}INDEX ${quoteIdent(idx.name, 'mssql')} ON ${qCurrent()} (${cols});`);
-  }
-
-  for (const idxName of diff.dropIndexes ?? []) {
-    stmts.push(`DROP INDEX ${quoteIdent(idxName, 'mssql')} ON ${qCurrent()};`);
-  }
-
-  return stmts;
-}
-
 function enrichMssqlExplainNode(node: ExplainNode): void {
   const detail = node.detail ?? '';
   if (/\bTable Scan\b/i.test(detail)) {
@@ -2412,7 +2310,7 @@ export class MssqlDriver implements RelationalDriver {
   }
 
   generateAlterTableDdl(db: string, schema: string, table: string, diff: TableStructureDiff): string[] {
-    return buildMssqlAlterTableDdl(db || this._currentDatabase, schema || 'dbo', table, diff);
+    return buildAlterTableDdl('mssql', db || this._currentDatabase, schema || 'dbo', table, diff);
   }
 
   generateCreateTableDdl(db: string, schema: string, spec: CreateTableSpec): string {

@@ -197,7 +197,9 @@ function formatColumnDef(col: CreateColumnSpec, dialect: SqlDialect, inlinePk: b
       dataType = 'INTEGER';
     }
   }
-  parts.push(dataType);
+  if (dataType) {
+    parts.push(dataType);
+  }
 
   if (inlinePk) {
     parts.push('PRIMARY KEY');
@@ -251,9 +253,10 @@ export function buildCreateTableDdl(
     const fkCols = fk.columns.map((c) => quoteIdent(c, dialect)).join(', ');
     const refTable = dialect === 'sqlite' ? quoteIdent(fk.referencedTable, dialect)
       : qualifiedTableName(db, fk.referencedSchema ?? schema, fk.referencedTable, dialect);
-    const refCols = fk.referencedColumns.map((c) => quoteIdent(c, dialect)).join(', ');
+    const refCols = fk.referencedColumns.filter(Boolean).map((c) => quoteIdent(c, dialect)).join(', ');
+    const refColsSql = refCols ? ` (${refCols})` : '';
     const constraintPrefix = fk.name ? `CONSTRAINT ${quoteIdent(fk.name, dialect)} ` : '';
-    let fkLine = `  ${constraintPrefix}FOREIGN KEY (${fkCols}) REFERENCES ${refTable} (${refCols})`;
+    let fkLine = `  ${constraintPrefix}FOREIGN KEY (${fkCols}) REFERENCES ${refTable}${refColsSql}`;
     if (fk.onDelete) fkLine += ` ON DELETE ${fk.onDelete}`;
     if (fk.onUpdate) fkLine += ` ON UPDATE ${fk.onUpdate}`;
     lines.push(fkLine);
@@ -278,8 +281,18 @@ export function buildCreateTableDdl(
     ...(spec.comment !== undefined ? [`COMMENT ON TABLE ${qTable} IS ${quoteString(spec.comment, dialect)};`] : []),
     ...spec.columns.filter((column) => column.comment).map((column) => `COMMENT ON COLUMN ${qTable}.${quoteIdent(column.name, dialect)} IS ${quoteString(column.comment!, dialect)};`),
   ] : [];
-  return spec.ifNotExists && dialect === 'mssql'
-    ? `IF OBJECT_ID(${quoteString(qTable, dialect)}, 'U') IS NULL\n${ddl}` : [ddl, ...comments].join('\n');
+  if (spec.ifNotExists && dialect === 'mssql') {
+    return `IF OBJECT_ID(${quoteString(qTable, dialect)}, 'U') IS NULL\n${ddl}`;
+  }
+  if (spec.ifNotExists && dialect === 'postgres' && comments.length > 0) {
+    const plainCreate = `CREATE TABLE ${qTable} (\n${lines.join(',\n')}\n)${suffix};`;
+    const body = `BEGIN\n  IF to_regclass(${quoteString(qTable, dialect)}) IS NULL THEN\n${[plainCreate, ...comments].join('\n')}\n  END IF;\nEND`;
+    let tag = '$ndb$';
+    let suffixIdx = 1;
+    while (body.includes(tag)) tag = `$ndb_${suffixIdx++}$`;
+    return `DO ${tag}\n${body}\n${tag};`;
+  }
+  return [ddl, ...comments].join('\n');
 }
 
 export function buildAlterTableDdl(
@@ -405,9 +418,11 @@ export function buildAlterTableDdl(
       else if (alt.nullable !== undefined) throw new Error('SQL Server nullability changes require the current column data type.');
       if (alt.defaultValue !== undefined) {
         const objectName = quoteString(qCurrent(), dialect);
-        stmts.push(`DECLARE @ndb_default sysname;
-SELECT @ndb_default = dc.name FROM sys.default_constraints dc JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
-WHERE dc.parent_object_id = OBJECT_ID(${objectName}) AND c.name = ${quoteString(alt.name, dialect)};
+        const sysPrefix = db ? `${quoteIdent(db, dialect)}.` : '';
+        // Keep DECLARE/SELECT/IF in one T-SQL batch (no internal semicolons) so statement splitters keep @ndb_default in scope.
+        stmts.push(`DECLARE @ndb_default sysname
+SELECT @ndb_default = dc.name FROM ${sysPrefix}sys.default_constraints dc JOIN ${sysPrefix}sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
+WHERE dc.parent_object_id = OBJECT_ID(${objectName}) AND c.name = ${quoteString(alt.name, dialect)}
 IF @ndb_default IS NOT NULL EXEC(${quoteString(`ALTER TABLE ${qCurrent()} DROP CONSTRAINT `, dialect)} + QUOTENAME(@ndb_default));`);
         if (alt.defaultValue !== null && alt.defaultValue !== '') stmts.push(`ALTER TABLE ${qCurrent()} ADD DEFAULT ${alt.defaultValue} FOR ${qCol};`);
       }
