@@ -5,8 +5,8 @@
  * 100% pure TypeScript — zero Node imports.
  */
 
-import { qualifiedTableName, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
-import type { SqlDialect } from '../drivers/types';
+import { buildDropObjectSql, qualifiedTableName, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
+import type { DropObjectKind, SqlDialect } from '../drivers/types';
 
 export interface ParsedRoutineParam {
   name: string;
@@ -259,6 +259,155 @@ export function formatSnowflakeRoutineDropSignature(rawArgs: string | undefined)
     argTypes.push(body);
   }
   return `(${argTypes.join(', ')})`;
+}
+
+const TRINO_DROP_ARG_TYPE_RE = /^[A-Za-z][A-Za-z0-9_(),\s]*$/;
+
+/**
+ * Format and validate a parenthesized argument-type signature for Trino / PrestoSQL
+ * `DROP FUNCTION` from `SHOW FUNCTIONS` `Argument Types` (which is `""` for 0-arg functions).
+ * Returns `null` when the signature is missing or cannot be validated safely.
+ */
+export function formatTrinoRoutineDropSignature(rawArgs: string | undefined): string | null {
+  if (rawArgs === undefined) return null;
+  let inner = rawArgs.trim();
+  if (inner.startsWith('(') && inner.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === '(') depth++;
+      else if (inner[i] === ')') {
+        depth--;
+        if (depth === 0 && i < inner.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (depth !== 0) return null;
+    if (wrapsWhole) inner = inner.slice(1, -1).trim();
+  }
+  if (!inner) return '()';
+
+  const segments: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      if (depth === 0) return null;
+      depth--;
+    } else if (ch === ',' && depth === 0) {
+      segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (depth !== 0) return null;
+  segments.push(current.trim());
+
+  const validated: string[] = [];
+  for (const seg of segments) {
+    if (!seg || !TRINO_DROP_ARG_TYPE_RE.test(seg)) return null;
+    validated.push(seg);
+  }
+  return `(${validated.join(', ')})`;
+}
+
+/** Determine whether the UI should expose Drop Object for this routine entry. */
+export function canDropRoutineObject(
+  engine: string | undefined,
+  routine: { kind: 'function' | 'procedure'; arguments?: string } | null | undefined,
+): boolean {
+  if (engine === 'snowflake') {
+    return formatSnowflakeRoutineDropSignature(routine?.arguments) !== null;
+  }
+  if (engine === 'trino' || engine === 'prestosql') {
+    return formatTrinoRoutineDropSignature(routine?.arguments) !== null;
+  }
+  return true;
+}
+
+/**
+ * Shared engine-aware DROP DDL builder used by both confirmation previews and
+ * driver execution so preview SQL and executed SQL never drift.
+ */
+export function buildEngineDropObjectSql(opts: {
+  dialect: SqlDialect;
+  engine?: string;
+  db: string;
+  schema: string;
+  name: string;
+  kind: DropObjectKind;
+  cascade?: boolean;
+  tableName?: string;
+  routineSignature?: string;
+}): string {
+  const { dialect, engine, db, schema, name, kind, cascade = false, tableName, routineSignature } = opts;
+  const isRoutineKind =
+    kind === 'function' || kind === 'table_function' || kind === 'procedure' || kind === 'routine';
+
+  if (engine === 'bigquery' || engine === 'databricks') {
+    const qName = [db, schema, name]
+      .filter(Boolean)
+      .map((part) => quoteIdent(part, 'mysql'))
+      .join('.');
+    const qSimple = quoteIdent(name, 'mysql');
+    switch (kind) {
+      case 'table':
+        return `DROP TABLE IF EXISTS ${qName};`;
+      case 'view':
+        return `DROP VIEW IF EXISTS ${qName};`;
+      case 'materialized_view':
+        return `DROP MATERIALIZED VIEW IF EXISTS ${qName};`;
+      case 'table_function':
+        return `DROP TABLE FUNCTION IF EXISTS ${qName};`;
+      case 'function':
+      case 'routine':
+        return `DROP FUNCTION IF EXISTS ${qName};`;
+      case 'procedure':
+        return `DROP PROCEDURE IF EXISTS ${qName};`;
+      case 'database':
+        return `DROP DATABASE IF EXISTS ${qSimple};`;
+      case 'schema': {
+        const qSchema = db && db !== name ? `${quoteIdent(db, 'mysql')}.${qSimple}` : qSimple;
+        return `DROP SCHEMA IF EXISTS ${qSchema};`;
+      }
+      case 'index':
+        return `DROP INDEX IF EXISTS ${qName};`;
+      case 'trigger':
+        return `DROP TRIGGER IF EXISTS ${qName};`;
+      case 'sequence':
+        return `DROP SEQUENCE IF EXISTS ${qName};`;
+      case 'event':
+        return `DROP EVENT IF EXISTS ${qName};`;
+      case 'extension':
+        return `DROP EXTENSION IF EXISTS ${qSimple};`;
+      case 'synonym':
+        return `DROP SYNONYM IF EXISTS ${qName};`;
+      case 'custom_type':
+        return `DROP TYPE IF EXISTS ${qName};`;
+    }
+  }
+
+  let formattedSig: string | undefined;
+  if (engine === 'snowflake' && isRoutineKind) {
+    const sig = formatSnowflakeRoutineDropSignature(routineSignature);
+    if (!sig) {
+      throw new Error('Dropping a Snowflake routine requires a valid parenthesized argument-type signature.');
+    }
+    formattedSig = sig;
+  } else if ((engine === 'trino' || engine === 'prestosql') && isRoutineKind) {
+    const sig = formatTrinoRoutineDropSignature(routineSignature);
+    if (!sig) {
+      throw new Error('Dropping a Trino/PrestoSQL routine requires a valid argument-type signature.');
+    }
+    formattedSig = sig;
+  }
+
+  return buildDropObjectSql(dialect, db, schema, name, kind, cascade, tableName, formattedSig);
 }
 
 function quoteSnowflakeString(text: string): string {

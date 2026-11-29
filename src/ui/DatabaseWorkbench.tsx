@@ -43,8 +43,8 @@ import {
   type TableStructure,
   type TableStructureDiff,
 } from '../drivers/types';
-import { buildDropObjectSql, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
-import { formatSnowflakeRoutineDropSignature } from '../sql/routineSql';
+import { quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
+import { buildEngineDropObjectSql } from '../sql/routineSql';
 import { classifySqlRisk } from '../sql/riskClassifier';
 import { formatSql } from '../sql/formatter';
 import { extractSqlParameters } from '../sql/parameters';
@@ -3365,31 +3365,26 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   notify('warning', t('Read-only connection: write operation blocked'));
                   return;
                 }
-                let formattedSig: string | undefined;
-                if (
-                  sess.connection.engine === 'snowflake' &&
-                  (kind === 'function' || kind === 'procedure' || kind === 'routine')
-                ) {
-                  const sig = formatSnowflakeRoutineDropSignature(routineSignature);
-                  if (!sig) {
-                    notify('warning', t('Dropping this Snowflake routine requires a valid argument-type signature.'));
-                    return;
-                  }
-                  formattedSig = sig;
-                }
                 const dialect =
                   (sess.driver as RelationalDriver & { dialect?: SqlDialect }).dialect ??
                   engineToSqlDialect(sess.connection.engine);
-                const dropSql = buildDropObjectSql(
-                  dialect,
-                  database,
-                  schema,
-                  name,
-                  kind,
-                  false,
-                  tableName,
-                  formattedSig,
-                );
+                let dropSql: string;
+                try {
+                  dropSql = buildEngineDropObjectSql({
+                    dialect,
+                    engine: sess.connection.engine,
+                    db: database,
+                    schema,
+                    name,
+                    kind,
+                    cascade: false,
+                    tableName,
+                    routineSignature,
+                  });
+                } catch (err) {
+                  notify('warning', err instanceof Error ? err.message : String(err));
+                  return;
+                }
                 setDrawer({
                   kind: 'sqlPreview',
                   target: {

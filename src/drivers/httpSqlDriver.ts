@@ -33,7 +33,6 @@ import {
   buildAlterTableDdl,
   buildBatchMutations,
   buildCreateTableDdl,
-  buildDropObjectSql,
   buildTruncateTableSql,
   qualifiedTableName,
   quoteIdent,
@@ -79,7 +78,7 @@ import {
   type ViewSummary,
 } from './types';
 import { parseSqliteExplainQueryPlan } from '../sql/explainParser';
-import { formatSnowflakeRoutineDropSignature } from '../sql/routineSql';
+import { buildEngineDropObjectSql } from '../sql/routineSql';
 import { diffSchemas as runSchemaDiff, generateSqlDump } from '../sql/schemaDiff';
 import { splitSqlStatements, type SplitSqlOptions } from '../sql/splitter';
 
@@ -4286,25 +4285,26 @@ UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, a
     tableName?: string,
     routineSignature?: string,
   ): Promise<void> {
-    let formattedSig: string | undefined;
-    if (this._engine === 'snowflake' && (kind === 'function' || kind === 'procedure' || kind === 'routine')) {
-      const sig = formatSnowflakeRoutineDropSignature(routineSignature);
-      if (!sig) {
-        throw new Error('Dropping a Snowflake routine requires a valid parenthesized argument-type signature.');
-      }
-      formattedSig = sig;
-    }
+    const resolvedSchema = this.resolveSchema(schema);
+    const resolvedDb =
+      (this._engine === 'bigquery' || this._engine === 'databricks') &&
+      !db &&
+      !this.activeDatabase &&
+      !this.config?.database
+        ? ''
+        : this.resolveDb(db, schema);
     await this.query(
-      buildDropObjectSql(
-        this.dialect,
-        this.resolveDb(db, schema),
-        this.resolveSchema(schema),
+      buildEngineDropObjectSql({
+        dialect: this.dialect,
+        engine: this._engine,
+        db: resolvedDb,
+        schema: resolvedSchema,
         name,
         kind,
         cascade,
         tableName,
-        formattedSig,
-      ),
+        routineSignature,
+      }),
     );
   }
 

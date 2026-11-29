@@ -900,6 +900,7 @@ export type DropObjectKind =
   | 'trigger'
   | 'routine'
   | 'function'
+  | 'table_function'
   | 'procedure'
   | 'sequence'
   | 'event'

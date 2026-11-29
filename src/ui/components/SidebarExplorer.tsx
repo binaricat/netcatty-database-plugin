@@ -11,7 +11,7 @@
 import React, { useMemo, useState } from 'react';
 import { Icon } from '../../Icon';
 import type { DropObjectKind, RoutineSummary, TriggerSummary } from '../../drivers/types';
-import { formatSnowflakeRoutineDropSignature } from '../../sql/routineSql';
+import { canDropRoutineObject } from '../../sql/routineSql';
 import { schemaCacheKey } from '../sessionManager';
 import type {
   ActiveSession,
@@ -479,12 +479,15 @@ export function SidebarExplorer({
     const isRoutine = kind === 'routine';
     const routineItem = isRoutine ? (item as RoutineSummary) : null;
     const triggerItem = isRoutine ? null : (item as TriggerSummary);
-    const dropKind: DropObjectKind = isRoutine ? routineItem!.kind : 'trigger';
+    const dropKind: DropObjectKind = isRoutine
+      ? (engine === 'bigquery' &&
+          routineItem!.kind === 'function' &&
+          /^TABLE\b/i.test((routineItem!.returnType ?? '').trim())
+          ? 'table_function'
+          : routineItem!.kind)
+      : 'trigger';
     const def = item.definition || `-- ${dropKind.toUpperCase()} ${item.name}`;
-    const canDrop =
-      !isRoutine ||
-      engine !== 'snowflake' ||
-      formatSnowflakeRoutineDropSignature(routineItem?.arguments) !== null;
+    const canDrop = !isRoutine || canDropRoutineObject(engine, routineItem);
     onOpenContextMenu(e.clientX, e.clientY, [
       {
         id: 'view-def',

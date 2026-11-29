@@ -579,6 +579,8 @@ export function buildDropObjectSql(
       return `DROP TRIGGER IF EXISTS ${qName}${cascadeSql};`;
     case 'procedure':
       return `DROP PROCEDURE IF EXISTS ${qName}${sigSql}${cascadeSql};`;
+    case 'table_function':
+      return `DROP TABLE FUNCTION IF EXISTS ${qName}${sigSql}${cascadeSql};`;
     case 'function':
     case 'routine':
       return `DROP FUNCTION IF EXISTS ${qName}${sigSql}${cascadeSql};`;
