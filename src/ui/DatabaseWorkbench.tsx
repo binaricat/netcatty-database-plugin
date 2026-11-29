@@ -68,6 +68,11 @@ import {
   type ModalBridge,
 } from './sessionManager';
 import { WorkbenchStorage } from './storage';
+import {
+  SYNTHETIC_GRAPH_CONNECTION_ID,
+  SYNTHETIC_GRAPH_DEFAULT_CYPHER,
+  createSyntheticGraphFixtureSession,
+} from './syntheticGraphFixture';
 import type {
   ActiveSession,
   BiAnalyticsTabState,
@@ -390,6 +395,10 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     (connectionId: string) => {
       const sess = sessionsRef.current[connectionId];
       if (!sess) return;
+      if (connectionId === SYNTHETIC_GRAPH_CONNECTION_ID) {
+        notify('info', t('Synthetic graph fixture is read-only.'));
+        return;
+      }
       const nextRo = !sess.connection.readOnly;
       const updatedConn: SavedConnection = { ...sess.connection, readOnly: nextRo, updatedAt: Date.now() };
       updateSession(connectionId, (cur) => ({ ...cur, connection: updatedConn }));
@@ -1846,6 +1855,18 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     await handleSaveConnection(conn, undefined, true);
   }, [connectTo, handleSaveConnection]);
 
+  // Ephemeral in-memory Synthetic Graph Fixture (no live server, not persisted to saved connections)
+  const handleOpenSyntheticGraph = useCallback(() => {
+    let session = sessionsRef.current[SYNTHETIC_GRAPH_CONNECTION_ID];
+    if (!session) {
+      session = createSyntheticGraphFixtureSession();
+      sessionsRef.current = { ...sessionsRef.current, [session.connectionId]: session };
+      setSessions((prev) => ({ ...prev, [session!.connectionId]: session! }));
+    }
+    setActiveConnectionId(session.connectionId);
+    openGraphTab(session.connectionId, SYNTHETIC_GRAPH_DEFAULT_CYPHER);
+  }, [openGraphTab]);
+
   // Save SQLite file back via `ui.writeFileHandle` (in-place) or `ui.saveFile` (Save As) (P0-10)
   const handleSaveSqliteFile = useCallback(
     async (connectionId: string, forceSaveAs = false) => {
@@ -2276,6 +2297,20 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
       activeTabIdRef.current = fallback;
       return fallback;
     });
+    if (
+      closing?.connectionId === SYNTHETIC_GRAPH_CONNECTION_ID &&
+      !next.some((item) => item.connectionId === SYNTHETIC_GRAPH_CONNECTION_ID)
+    ) {
+      const syntheticSess = sessionsRef.current[SYNTHETIC_GRAPH_CONNECTION_ID];
+      if (syntheticSess) {
+        void syntheticSess.driver.close().catch(() => {});
+        const nextSessions = { ...sessionsRef.current };
+        delete nextSessions[SYNTHETIC_GRAPH_CONNECTION_ID];
+        sessionsRef.current = nextSessions;
+        setSessions(nextSessions);
+        setActiveConnectionId((cur) => (cur === SYNTHETIC_GRAPH_CONNECTION_ID ? null : cur));
+      }
+    }
   }, []);
 
   const togglePinTab = useCallback((tabId: string) => {
@@ -2467,6 +2502,15 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         onSelect: () => void handleQuickOpenSqliteFile(),
       },
       {
+        id: 'act:synthetic-graph',
+        group: 'action',
+        title: t('Open Synthetic Graph'),
+        subtitle: t('Explore an in-memory property graph fixture without a live server'),
+        badge: t('Synthetic Fixture'),
+        icon: 'sparkles',
+        onSelect: () => handleOpenSyntheticGraph(),
+      },
+      {
         id: 'act:ai',
         group: 'action',
         title: t('AI Assistant'),
@@ -2642,6 +2686,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     connectTo,
     handleExportConnections,
     handleImportConnections,
+    handleOpenSyntheticGraph,
     handleQuickOpenSqliteFile,
     openAiAssistant,
     openBiTab,
@@ -3497,6 +3542,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     }}
                     onOpenSqliteFile={() => void handleQuickOpenSqliteFile()}
                     onLaunchSampleSqlite={() => void handleLaunchSampleSqlite()}
+                    onOpenSyntheticGraph={handleOpenSyntheticGraph}
                     onImportConnections={() => void handleImportConnections()}
                     onExportConnections={() => void handleExportConnections()}
                     onConnect={(conn) => void connectTo(conn)}

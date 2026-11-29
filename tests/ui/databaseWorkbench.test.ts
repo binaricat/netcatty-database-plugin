@@ -477,6 +477,7 @@ test('DatabaseWorkbench & ConnectionModalView render full-bleed chrome, ⌘K tri
   assert.match(wbHtml, /data-plugin-widget="split-pane"/);
   assert.match(wbHtml, /Open Local SQLite File/);
   assert.match(wbHtml, /Launch Sample SQLite/);
+  assert.match(wbHtml, /Open Synthetic Graph/);
   assert.match(wbHtml, /⌘K/);
 
   const modalHtml = renderToStaticMarkup(
@@ -951,7 +952,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
   assert.match(paramHtml, /Bind SQL Parameters/);
   assert.match(paramHtml, /:cid/);
 
-  // 10. Neo4j Graph Workbench Tab (host-rendered PluginErCanvas + label chips + node inspector)
+  // 10. Neo4j Graph Workbench Tab (interactive HTML GraphResultCanvas + label chips + node inspector)
   const graphTab: GraphWorkbenchTabState = {
     id: 't-graph',
     connectionId: conn.id,
@@ -1000,6 +1001,13 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
   assert.match(graphHtml, /:Person \(42\)/);
   assert.match(graphHtml, /-\[:KNOWS\]-&gt;/);
   assert.match(graphHtml, /Expand Neighbors/);
+  assert.match(graphHtml, /aria-label="Graph result canvas"/);
+  assert.match(graphHtml, /Alice \(:Person #1\)/);
+  assert.match(graphHtml, /Bob \(:Person #2\)/);
+  assert.match(graphHtml, /Drag nodes to arrange/);
+  assert.equal(graphHtml.includes('data-plugin-widget="er-canvas"'), false, 'Graph view must use GraphResultCanvas, not er-canvas');
+  assert.equal(/<svg\b/i.test(graphHtml), false, 'Graph view must not emit inline <svg>');
+  assert.equal(/<canvas\b/i.test(graphHtml), false, 'Graph view must not emit inline <canvas>');
 
   // 11. Search & Vector Workbench Tab (Elasticsearch / Qdrant)
   const searchTab: SearchWorkbenchTabState = {

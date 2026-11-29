@@ -1,0 +1,364 @@
+/**
+ * Honest in-memory synthetic property-graph fixture for exploring and testing
+ * the shared GraphResultCanvas through the real GraphWorkbenchTab without a
+ * live graph database server.
+ *
+ * The canonical dataset uses the engine-agnostic GraphCanvasInputNode /
+ * GraphCanvasInputEdge shape and adapts it to GraphDriver only at the
+ * workbench session boundary. Never persisted to saved connections and never
+ * performs network I/O or writes.
+ */
+
+import type {
+  ByteStreamTransport,
+  CellValue,
+  ConnectionConfig,
+  ConnectionInfo,
+  DatabaseInfo,
+  GraphDriver,
+  GraphNode,
+  GraphQueryResult,
+  GraphRelationship,
+  GraphSchemaSummary,
+  TestConnectionResult,
+} from '../drivers/types';
+import type { GraphCanvasInputEdge, GraphCanvasInputNode } from './graphCanvasModel';
+import { makeDefaultConnection } from './sessionManager';
+import type { ActiveSession, SavedConnection } from './types';
+
+export const SYNTHETIC_GRAPH_CONNECTION_ID = 'fixture-synthetic-graph';
+export const SYNTHETIC_GRAPH_DATABASE = 'synthetic';
+export const SYNTHETIC_GRAPH_DEFAULT_CYPHER =
+  'MATCH (n) OPTIONAL MATCH (n)-[r]->(m) RETURN n, r, m LIMIT 50';
+
+export const SYNTHETIC_GRAPH_NODES: readonly GraphCanvasInputNode[] = [
+  {
+    id: '1',
+    labels: ['Person'],
+    properties: { name: 'Alice Chen', role: 'Graph Architect', team: 'Core' },
+  },
+  {
+    id: '2',
+    labels: ['Person'],
+    properties: { name: 'Bob Patel', role: 'Staff Engineer', team: 'Platform' },
+  },
+  {
+    id: '3',
+    labels: ['Person'],
+    properties: { name: 'Carol Diaz', role: 'Data Lead', team: 'Analytics' },
+  },
+  {
+    id: '4',
+    labels: ['Company'],
+    properties: { name: 'Acme Labs', industry: 'Infrastructure', founded: 2019 },
+  },
+  {
+    id: '5',
+    labels: ['Project'],
+    properties: { title: 'Apollo Graph', status: 'Active', quarter: 'Q4' },
+  },
+  {
+    id: '6',
+    labels: ['Topic'],
+    properties: { name: 'Property Graphs', category: 'Database' },
+  },
+];
+
+export const SYNTHETIC_GRAPH_EDGES: readonly GraphCanvasInputEdge[] = [
+  { id: '101', type: 'KNOWS', startNodeId: '1', endNodeId: '2', properties: { since: 2022 } },
+  { id: '102', type: 'MENTORS', startNodeId: '2', endNodeId: '1', properties: { topic: 'Layout' } },
+  { id: '103', type: 'WORKS_AT', startNodeId: '1', endNodeId: '4', properties: { role: 'Principal' } },
+  { id: '104', type: 'WORKS_AT', startNodeId: '2', endNodeId: '4', properties: { role: 'Staff' } },
+  { id: '105', type: 'LEADS', startNodeId: '1', endNodeId: '5', properties: { primary: true } },
+  { id: '106', type: 'CONTRIBUTES', startNodeId: '3', endNodeId: '5', properties: { commits: 142 } },
+  { id: '107', type: 'SPONSORS', startNodeId: '4', endNodeId: '5', properties: { budget: 'Tier-1' } },
+  { id: '108', type: 'USES', startNodeId: '5', endNodeId: '6', properties: { version: 5 } },
+];
+
+export interface SyntheticGraphFixtureDriver extends GraphDriver {
+  readonly isSyntheticFixture: true;
+}
+
+export function isSyntheticGraphFixtureDriver(
+  driver: unknown,
+): driver is SyntheticGraphFixtureDriver {
+  return (
+    typeof driver === 'object' &&
+    driver !== null &&
+    'isSyntheticFixture' in driver &&
+    (driver as { isSyntheticFixture?: unknown }).isSyntheticFixture === true
+  );
+}
+
+function toGraphNode(node: GraphCanvasInputNode): GraphNode {
+  return {
+    id: node.id,
+    labels: [...(node.labels ?? [])],
+    properties: { ...(node.properties ?? {}) },
+  };
+}
+
+function toGraphRelationship(edge: GraphCanvasInputEdge): GraphRelationship {
+  return {
+    id: edge.id,
+    type: edge.type ?? 'RELATED_TO',
+    startNodeId: edge.startNodeId,
+    endNodeId: edge.endNodeId,
+    properties: { ...(edge.properties ?? {}) },
+  };
+}
+
+function buildFixtureSchemaSummary(
+  nodes: readonly GraphCanvasInputNode[],
+  edges: readonly GraphCanvasInputEdge[],
+): GraphSchemaSummary {
+  const labelCounts = new Map<string, number>();
+  const propKeys = new Set<string>();
+  for (const node of nodes) {
+    for (const label of node.labels ?? []) {
+      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    }
+    for (const key of Object.keys(node.properties ?? {})) {
+      propKeys.add(key);
+    }
+  }
+  const relTypes = new Set<string>();
+  for (const edge of edges) {
+    if (edge.type) relTypes.add(edge.type);
+    for (const key of Object.keys(edge.properties ?? {})) {
+      propKeys.add(key);
+    }
+  }
+  return {
+    database: SYNTHETIC_GRAPH_DATABASE,
+    labels: Array.from(labelCounts.entries()).map(([label, count]) => ({ label, count })),
+    relationshipTypes: Array.from(relTypes),
+    propertyKeys: Array.from(propKeys).sort(),
+    indexes: [],
+    constraints: [],
+  };
+}
+
+function selectFixtureSubset(
+  cypher: string,
+  allNodes: readonly GraphCanvasInputNode[],
+  allEdges: readonly GraphCanvasInputEdge[],
+): { nodes: GraphCanvasInputNode[]; edges: GraphCanvasInputEdge[] } {
+  // Neighbor expansion generated by GraphWorkbenchTab.expandNodeNeighbors
+  const elementMatch = cypher.match(/elementId\(n\)\s*=\s*'([^']+)'/i);
+  const idMatch = cypher.match(/\bid\(n\)\s*=\s*(\d+)\b/i);
+  const focusId = elementMatch?.[1] ?? idMatch?.[1];
+  if (focusId) {
+    const incident = allEdges.filter(
+      (edge) => edge.startNodeId === focusId || edge.endNodeId === focusId,
+    );
+    const keepIds = new Set<string>([focusId]);
+    for (const edge of incident) {
+      keepIds.add(edge.startNodeId);
+      keepIds.add(edge.endNodeId);
+    }
+    const subsetNodes = allNodes.filter((node) => keepIds.has(node.id));
+    if (subsetNodes.length > 0) {
+      return { nodes: subsetNodes, edges: incident };
+    }
+  }
+
+  // Relationship-type chip filter: MATCH (a)-[r:`REL_TYPE`]->(b)
+  const relTypeMatch = cypher.match(/-\[r:`([^`]+)`\]->|-\[r:([A-Za-z_][A-Za-z0-9_]*)\]->/);
+  const relType = relTypeMatch?.[1] ?? relTypeMatch?.[2];
+  if (relType) {
+    const matchingEdges = allEdges.filter((edge) => edge.type === relType);
+    const keepIds = new Set<string>();
+    for (const edge of matchingEdges) {
+      keepIds.add(edge.startNodeId);
+      keepIds.add(edge.endNodeId);
+    }
+    return {
+      nodes: allNodes.filter((node) => keepIds.has(node.id)),
+      edges: matchingEdges,
+    };
+  }
+
+  // Label chip filter: MATCH (n:`Label`)
+  const labelMatch = cypher.match(/MATCH\s*\(\s*n:`([^`]+)`\s*\)|MATCH\s*\(\s*n:([A-Za-z_][A-Za-z0-9_]*)\s*\)/i);
+  const label = labelMatch?.[1] ?? labelMatch?.[2];
+  if (label) {
+    const seededIds = new Set(
+      allNodes.filter((node) => (node.labels ?? []).includes(label)).map((node) => node.id),
+    );
+    const touchedEdges = allEdges.filter(
+      (edge) => seededIds.has(edge.startNodeId) || seededIds.has(edge.endNodeId),
+    );
+    const keepIds = new Set<string>(seededIds);
+    for (const edge of touchedEdges) {
+      keepIds.add(edge.startNodeId);
+      keepIds.add(edge.endNodeId);
+    }
+    return {
+      nodes: allNodes.filter((node) => keepIds.has(node.id)),
+      edges: touchedEdges,
+    };
+  }
+
+  return { nodes: [...allNodes], edges: [...allEdges] };
+}
+
+function buildRowsForResult(
+  nodes: readonly GraphNode[],
+  relationships: readonly GraphRelationship[],
+): { columns: string[]; rows: CellValue[][] } {
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  if (relationships.length > 0) {
+    return {
+      columns: ['n', 'r', 'm'],
+      rows: relationships.map((rel) => [
+        (nodeById.get(rel.startNodeId) ?? { id: rel.startNodeId }) as unknown as CellValue,
+        rel as unknown as CellValue,
+        (nodeById.get(rel.endNodeId) ?? { id: rel.endNodeId }) as unknown as CellValue,
+      ]),
+    };
+  }
+  return {
+    columns: ['n'],
+    rows: nodes.map((node) => [node as unknown as CellValue]),
+  };
+}
+
+export function createSyntheticGraphFixtureDriver(
+  nodes: readonly GraphCanvasInputNode[] = SYNTHETIC_GRAPH_NODES,
+  edges: readonly GraphCanvasInputEdge[] = SYNTHETIC_GRAPH_EDGES,
+): SyntheticGraphFixtureDriver {
+  let open = true;
+  const schemaSummary = buildFixtureSchemaSummary(nodes, edges);
+
+  const buildInfo = (): ConnectionInfo => ({
+    engine: 'neo4j',
+    family: 'graph',
+    serverVersion: 'Synthetic in-memory fixture',
+    database: SYNTHETIC_GRAPH_DATABASE,
+    tlsActive: false,
+    latencyMs: 0,
+  });
+
+  return {
+    engine: 'neo4j',
+    family: 'graph',
+    isSyntheticFixture: true,
+    get connected() {
+      return open;
+    },
+    serverVersion: 'Synthetic in-memory fixture',
+    activeDatabase: SYNTHETIC_GRAPH_DATABASE,
+    transportProtocol: 'bolt',
+
+    async connect(_config: ConnectionConfig, _transport: ByteStreamTransport): Promise<ConnectionInfo> {
+      open = true;
+      return buildInfo();
+    },
+
+    async testConnection(): Promise<TestConnectionResult> {
+      return {
+        ok: open,
+        serverVersion: 'Synthetic in-memory fixture',
+        latencyMs: 0,
+        tlsActive: false,
+      };
+    },
+
+    async close(): Promise<void> {
+      open = false;
+    },
+
+    async listDatabases(): Promise<DatabaseInfo[]> {
+      return [{ name: SYNTHETIC_GRAPH_DATABASE }];
+    },
+
+    async switchDatabase(): Promise<ConnectionInfo> {
+      return buildInfo();
+    },
+
+    async getSchemaSummary(): Promise<GraphSchemaSummary> {
+      return {
+        database: schemaSummary.database,
+        labels: schemaSummary.labels.map((item) => ({ ...item })),
+        relationshipTypes: [...schemaSummary.relationshipTypes],
+        propertyKeys: [...schemaSummary.propertyKeys],
+        indexes: [],
+        constraints: [],
+      };
+    },
+
+    async executeCypher(cypher: string): Promise<GraphQueryResult> {
+      if (/\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP)\b/i.test(cypher)) {
+        throw new Error(
+          'Synthetic graph fixture is read-only. Connect to a live graph server to run write queries.',
+        );
+      }
+
+      const { nodes: selectedNodes, edges: selectedEdges } = selectFixtureSubset(
+        cypher,
+        nodes,
+        edges,
+      );
+      const resultNodes = selectedNodes.map(toGraphNode);
+      const resultRels = selectedEdges.map(toGraphRelationship);
+      const { columns, rows } = buildRowsForResult(resultNodes, resultRels);
+
+      return {
+        cypher,
+        columns,
+        rows,
+        nodes: resultNodes,
+        relationships: resultRels,
+        rowCount: rows.length,
+        executionMs: 1,
+        truncated: false,
+      };
+    },
+  };
+}
+
+export function createSyntheticGraphFixtureSession(
+  nodes: readonly GraphCanvasInputNode[] = SYNTHETIC_GRAPH_NODES,
+  edges: readonly GraphCanvasInputEdge[] = SYNTHETIC_GRAPH_EDGES,
+): ActiveSession {
+  const driver = createSyntheticGraphFixtureDriver(nodes, edges);
+  const baseConn = makeDefaultConnection('neo4j');
+  const connection: SavedConnection = {
+    ...baseConn,
+    id: SYNTHETIC_GRAPH_CONNECTION_ID,
+    name: 'Synthetic Graph (Fixture)',
+    host: 'in-memory',
+    port: 0,
+    database: SYNTHETIC_GRAPH_DATABASE,
+    username: '',
+    hasPassword: false,
+    readOnly: true,
+    tlsMode: 'disable',
+  };
+  const schemaSummary = buildFixtureSchemaSummary(nodes, edges);
+
+  return {
+    connectionId: connection.id,
+    connection,
+    driver,
+    family: 'graph',
+    info: {
+      engine: 'neo4j',
+      family: 'graph',
+      serverVersion: driver.serverVersion,
+      database: SYNTHETIC_GRAPH_DATABASE,
+      tlsActive: false,
+      latencyMs: 0,
+    },
+    databases: [{ name: SYNTHETIC_GRAPH_DATABASE }],
+    activeDatabase: SYNTHETIC_GRAPH_DATABASE,
+    schemas: [],
+    activeSchema: '',
+    objectsBySchema: {},
+    mongoCollectionsByDb: {},
+    graphSchemaByDb: {
+      [SYNTHETIC_GRAPH_DATABASE]: schemaSummary,
+    },
+  };
+}

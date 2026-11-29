@@ -1,7 +1,7 @@
 /**
  * Neo4j / Graph Database Specialist Workbench Tab:
  * - Cypher editor (`PluginCodeEditor`) with History & Snippets bar + clickable label/rel chips
- * - Visual Graph view powered by host-rendered `PluginErCanvas` (zero inline svg/canvas)
+ * - Visual Graph view powered by interactive HTML/CSS `GraphResultCanvas` (draggable nodes, live edges, zero inline svg/canvas)
  * - Visual Node / Relationship Create, Edit, Delete panel (parameterized Cypher CREATE/SET/DELETE)
  * - EXPLAIN / PROFILE Cypher Plan tree & raw JSON view
  * - Tabular view (`PluginDataGrid`) and structured JSON view
@@ -11,11 +11,8 @@ import React, { useMemo, useState } from 'react';
 import {
   PluginCodeEditor,
   PluginDataGrid,
-  PluginErCanvas,
   PluginSplitPane,
   type PluginDataGridColumn,
-  type PluginErRelation,
-  type PluginErTable,
   type PluginWorkbenchShortcut,
 } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
@@ -24,7 +21,9 @@ import type {
   GraphExplainPlanResult,
 } from '../../drivers/neo4jDriver';
 import type { GraphDriver, GraphNode, GraphQueryResult, GraphRelationship } from '../../drivers/types';
+import { buildNodeCardName } from '../graphCanvasModel';
 import type { GraphWorkbenchTabState } from '../types';
+import { GraphResultCanvas } from './GraphResultCanvas';
 
 export interface GraphWorkbenchTabProps {
   tab: GraphWorkbenchTabState;
@@ -40,6 +39,7 @@ export interface GraphWorkbenchTabProps {
 }
 
 type ExtendedGraphDriver = GraphDriver & {
+  readonly isSyntheticFixture?: boolean;
   explainCypher?: (
     cypher: string,
     mode?: 'EXPLAIN' | 'PROFILE',
@@ -106,33 +106,6 @@ function escapeCypherIdent(name: string): string {
   return '`' + name.replaceAll('`', '``') + '`';
 }
 
-function formatGraphValue(val: unknown): string {
-  if (val === null || val === undefined) return 'null';
-  if (typeof val === 'string') return val.length > 60 ? `${val.slice(0, 57)}...` : val;
-  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
-  try {
-    const s = JSON.stringify(val);
-    return s.length > 60 ? `${s.slice(0, 57)}...` : s;
-  } catch {
-    return String(val);
-  }
-}
-
-function buildNodeCardName(node: GraphNode): string {
-  const labelPrefix = node.labels.length > 0 ? `:${node.labels.join(':')}` : ':Node';
-  const titleProp =
-    node.properties.name ??
-    node.properties.title ??
-    node.properties.username ??
-    node.properties.id ??
-    node.properties.key;
-  if (titleProp !== undefined && titleProp !== null && String(titleProp).trim() !== '') {
-    const display = String(titleProp).slice(0, 28);
-    return `${display} (${labelPrefix} #${node.id})`;
-  }
-  return `${labelPrefix} #${node.id}`;
-}
-
 function CypherPlanBranch({ node, depth = 0 }: { node: CypherPlanNode; depth?: number }) {
   return (
     <div style={{ paddingLeft: `${depth * 18}px`, marginTop: '4px' }}>
@@ -166,7 +139,6 @@ export function GraphWorkbenchTab({
   onUpdateTab,
   onRunCypher,
   onRefreshSchema,
-  onExportSvg,
   onCopyText,
   onShortcut,
 }: GraphWorkbenchTabProps) {
@@ -326,12 +298,12 @@ export function GraphWorkbenchTab({
     }
   };
 
-  const { graphTables, graphRelations, nodeByCardName } = useMemo(() => {
+  const { filteredNodes, filteredRelationships } = useMemo(() => {
     const nodes = tab.result?.nodes ?? [];
     const rels = tab.result?.relationships ?? [];
     const q = nodeFilter.trim().toLowerCase();
 
-    const filteredNodes = q
+    const visibleNodes = q
       ? nodes.filter(
           (n) =>
             n.id.toLowerCase().includes(q) ||
@@ -340,52 +312,12 @@ export function GraphWorkbenchTab({
         )
       : nodes;
 
-    const cardNameById = new Map<string, string>();
-    const byCard = new Map<string, GraphNode>();
+    const visibleIds = new Set(visibleNodes.map((n) => n.id));
+    const visibleRels = rels.filter(
+      (r) => visibleIds.has(r.startNodeId) && visibleIds.has(r.endNodeId),
+    );
 
-    const tables: PluginErTable[] = filteredNodes.map((n) => {
-      const cardName = buildNodeCardName(n);
-      cardNameById.set(n.id, cardName);
-      byCard.set(cardName, n);
-      const propEntries = Object.entries(n.properties).slice(0, 12);
-      const columns = [
-        {
-          name: 'id',
-          type: n.id,
-          isPk: true,
-          isFk: false,
-          nullable: false,
-        },
-        ...propEntries.map(([k, v]) => ({
-          name: k,
-          type: formatGraphValue(v),
-          isPk: false,
-          isFk: false,
-          nullable: v === null || v === undefined,
-        })),
-      ];
-      return {
-        name: cardName,
-        schema: n.labels.join(', ') || 'Node',
-        columns,
-      };
-    });
-
-    const relations: PluginErRelation[] = [];
-    for (const r of rels) {
-      const fromTable = cardNameById.get(r.startNodeId);
-      const toTable = cardNameById.get(r.endNodeId);
-      if (!fromTable || !toTable) continue;
-      relations.push({
-        fromTable,
-        fromColumn: 'id',
-        toTable,
-        toColumn: 'id',
-        name: `:${r.type}`,
-      });
-    }
-
-    return { graphTables: tables, graphRelations: relations, nodeByCardName: byCard };
+    return { filteredNodes: visibleNodes, filteredRelationships: visibleRels };
   }, [tab.result, nodeFilter]);
 
   const selectedNode: GraphNode | null = useMemo(() => {
@@ -432,8 +364,13 @@ export function GraphWorkbenchTab({
       <div className="ndb-toolbar ndb-toolbar-wrap">
         <div className="ndb-toolbar-group">
           <span className="ndb-context-chip ndb-mono">
-            {`${tab.database || 'neo4j'} (${driver.transportProtocol.toUpperCase()})`}
+            {extDriver.isSyntheticFixture
+              ? `${tab.database || 'synthetic'} (SYNTHETIC)`
+              : `${tab.database || 'neo4j'} (${driver.transportProtocol.toUpperCase()})`}
           </span>
+          {extDriver.isSyntheticFixture && (
+            <span className="ndb-tag ndb-tag-warn">{t('Synthetic Fixture')}</span>
+          )}
           {readOnly && (
             <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>
           )}
@@ -865,21 +802,18 @@ export function GraphWorkbenchTab({
                   </span>
                 </div>
 
-                {graphTables.length > 0 ? (
-                  <div className="ndb-er-host">
-                    <PluginErCanvas
-                      tables={graphTables}
-                      relations={graphRelations}
-                      onTableClick={({ table }) => {
-                        const hit = nodeByCardName.get(table);
-                        onUpdateTab({ selectedNodeId: hit ? hit.id : null });
-                      }}
-                      onTableDoubleClick={({ table }) => {
-                        const hit = nodeByCardName.get(table);
+                {filteredNodes.length > 0 ? (
+                  <div className="ndb-graph-canvas-host">
+                    <GraphResultCanvas
+                      nodes={filteredNodes}
+                      relationships={filteredRelationships}
+                      selectedNodeId={tab.selectedNodeId}
+                      t={t}
+                      onSelectNode={(nodeId) => onUpdateTab({ selectedNodeId: nodeId })}
+                      onExpandNode={(node) => {
+                        const hit = tab.result?.nodes.find((item) => item.id === node.id);
                         if (hit) expandNodeNeighbors(hit);
                       }}
-                      onExportSvg={onExportSvg ? ({ svg }) => onExportSvg(svg) : undefined}
-                      onShortcut={onShortcut}
                     />
                   </div>
                 ) : (
@@ -1000,7 +934,7 @@ export function GraphWorkbenchTab({
         {tab.result && <span>{`${tab.result.executionMs} ms`}</span>}
         <span className="ndb-spacer" />
         <span className="ndb-muted">
-          {t('Click a label chip to browse · Double-click a node card to expand neighbors')}
+          {t('Drag nodes to arrange · Scroll to zoom · Double-click a node to expand neighbors')}
         </span>
       </div>
     </div>

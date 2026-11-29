@@ -17,6 +17,7 @@ export interface WelcomeViewProps {
   onNewConnection: () => void;
   onOpenSqliteFile: () => void;
   onLaunchSampleSqlite: () => void;
+  onOpenSyntheticGraph?: () => void;
   onImportConnections?: () => void;
   onExportConnections?: () => void;
   onConnect: (conn: SavedConnection) => void;
@@ -32,6 +33,7 @@ export function WelcomeView({
   onNewConnection,
   onOpenSqliteFile,
   onLaunchSampleSqlite,
+  onOpenSyntheticGraph,
   onImportConnections,
   onExportConnections,
   onConnect,
@@ -83,6 +85,19 @@ export function WelcomeView({
             </span>
             <Icon name="arrow-right" />
           </button>
+
+          {onOpenSyntheticGraph && (
+            <button type="button" className="ndb-quick-card" onClick={onOpenSyntheticGraph}>
+              <span className="ndb-quick-card-icon">
+                <Icon name="sparkles" />
+              </span>
+              <span className="ndb-quick-card-body">
+                <strong>{t('Open Synthetic Graph')}</strong>
+                <small>{t('Explore an in-memory property graph fixture without a live server')}</small>
+              </span>
+              <Icon name="arrow-right" />
+            </button>
+          )}
         </section>
 
         <section className="ndb-saved-grid-section">

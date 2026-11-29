@@ -159,6 +159,7 @@ export function isBiSupportedDriver(driver: AnyDatabaseDriver): driver is Relati
   return isRelationalDriver(driver) || isMongoDriver(driver);
 }
 
+/** True node/edge graph engines only (wire family `graph`). Search/vector engines stay on the search workbench even if their catalog category is `graph`. */
 export function isGraphDriver(driver: AnyDatabaseDriver): driver is GraphDriver {
   return driver.family === 'graph';
 }
