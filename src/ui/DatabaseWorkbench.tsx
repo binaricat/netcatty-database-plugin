@@ -100,7 +100,7 @@ import type {
   BiExportSvgDetail,
 } from '../bi/types';
 import { exportConnectionUri } from './uriParser';
-import { executeMultiDatabaseQuery } from './multiDatabaseQuery';
+import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from './multiDatabaseQuery';
 import type { CommandPaletteItem } from './components/CommandPalette';
 import { EngineIcon, EnvColorDot, resolveThemeVariant } from './components/EngineBadge';
 import { SidebarExplorer } from './components/SidebarExplorer';
@@ -3560,11 +3560,20 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                           messages: msgs,
                         });
                       } catch (err) {
+                        const completedMessages = err instanceof MultiDatabaseQueryError
+                          ? err.messages.map((text) => ({ time: Date.now(), level: 'success' as const, text }))
+                          : [];
+                        const completedResults = err instanceof MultiDatabaseQueryError ? err.results : undefined;
+                        if (completedMessages.length > 0 && classifySqlRisk(sql, activeTab.dialect).isWrite) {
+                          markSqliteDirty(activeSession.connectionId);
+                        }
                         updateTab<SqlQueryTabState>(activeTab.id, {
                           running: false,
+                          ...(completedResults && completedResults.length > 0 ? { results: completedResults } : {}),
                           activeResultTab: 'messages',
                           messages: [
                             ...msgs,
+                            ...completedMessages,
                             { time: Date.now(), level: 'error', text: err instanceof Error ? err.message : String(err), sql },
                           ],
                         });
