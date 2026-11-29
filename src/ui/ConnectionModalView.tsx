@@ -11,6 +11,10 @@ import { WorkbenchStorage } from './storage';
 import { ConnectionDrawer } from './components/ConnectionDrawer';
 import { resolveThemeVariant } from './components/EngineBadge';
 import type { SavedConnection } from './types';
+import {
+  canStandaloneModalConnect,
+  saveStandaloneModalConnection,
+} from './viewOpen';
 
 export function ConnectionModalView({
   context,
@@ -23,7 +27,12 @@ export function ConnectionModalView({
   const [theme, setTheme] = useState(context.environment.theme || 'dark');
   const [locale, setLocale] = useState(context.environment.locale || 'en');
   const [doneMessage, setDoneMessage] = useState<string | null>(null);
-  const canConnect = useSyncExternalStore(modalBridge.subscribe, modalBridge.hasSaveHandler, modalBridge.hasSaveHandler);
+  const hasBridgeHandler = useSyncExternalStore(
+    modalBridge.subscribe,
+    modalBridge.hasSaveHandler,
+    modalBridge.hasSaveHandler,
+  );
+  const canConnect = canStandaloneModalConnect(context.views, hasBridgeHandler);
 
   useEffect(() => {
     const sub = context.environment.onDidChange((ev) => {
@@ -41,19 +50,16 @@ export function ConnectionModalView({
     connectNow: boolean,
     sqliteBytes?: Uint8Array,
   ) => {
-    if (modalBridge.hasSaveHandler()) {
-      await modalBridge.requestSaveAndConnect(conn, password, connectNow, sqliteBytes);
-    } else {
-      if (connectNow) throw new Error(t('Open the Database workbench to connect. Saving is available here.'));
-      const existing = await storage.loadConnections();
-      let hasPassword = conn.hasPassword;
-      if (password !== undefined) {
-        hasPassword = await storage.savePassword(conn.id, password);
-      }
-      const saved = { ...conn, hasPassword };
-      await storage.saveConnections(existing.some((c) => c.id === conn.id)
-        ? existing.map((c) => c.id === conn.id ? saved : c) : [...existing, saved]);
-    }
+    await saveStandaloneModalConnection({
+      context,
+      storage,
+      modalBridge,
+      t,
+      conn,
+      password,
+      connectNow,
+      sqliteBytes,
+    });
     setDoneMessage(`${conn.name} saved.`);
   };
 

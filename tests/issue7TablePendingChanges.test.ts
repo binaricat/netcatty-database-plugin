@@ -314,7 +314,7 @@ async function mountWorkbenchHarness(): Promise<WorkbenchHarness> {
 
   const VIEW = 'com.binaricat.netcatty-database.workbench';
   const instanceId = 'issue-7-test';
-  const receivers = new Map<string, (msg: unknown) => void>();
+  const receivers = new Map<string, Set<(msg: unknown) => void>>();
   const storageMap = new Map<string, unknown>();
   const secretsMap = new Map<string, string>();
   const envListeners = new Set<(env: { locale: string; theme: 'dark' | 'light' }) => void>();
@@ -430,10 +430,17 @@ async function mountWorkbenchHarness(): Promise<WorkbenchHarness> {
     },
     views: {
       onDidReceiveMessage(id: string, listener: (msg: unknown) => void) {
-        receivers.set(id, listener);
+        let set = receivers.get(id);
+        if (!set) {
+          set = new Set();
+          receivers.set(id, set);
+        }
+        set.add(listener);
         return {
           dispose() {
-            receivers.delete(id);
+            const current = receivers.get(id);
+            current?.delete(listener);
+            if (current && current.size === 0) receivers.delete(id);
           },
         };
       },
@@ -452,7 +459,12 @@ async function mountWorkbenchHarness(): Promise<WorkbenchHarness> {
     VIEW,
     () => React.createElement(DatabaseWorkbench, { context, modalBridge }),
   );
-  const receive = (msg: Record<string, unknown>) => receivers.get(VIEW)?.({ instanceId, ...msg });
+  const receive = (msg: Record<string, unknown>) => {
+    const payload = { instanceId, ...msg };
+    for (const listener of [...(receivers.get(VIEW) ?? [])]) {
+      listener(payload);
+    }
+  };
 
   const text = (node: RemoteNode | { children: RemoteNode[] } = tree): string => {
     if ('type' in node && node.type === 3) return node.data ?? '';

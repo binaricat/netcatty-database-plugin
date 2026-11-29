@@ -101,6 +101,11 @@ import type {
   BiExportSvgDetail,
 } from '../bi/types';
 import { exportConnectionUri } from './uriParser';
+import {
+  DATABASE_WORKBENCH_VIEW_ID,
+  parseWorkbenchActivateMessage,
+  takePendingSqliteBytes,
+} from './viewOpen';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from './multiDatabaseQuery';
 import type { CommandPaletteItem } from './components/CommandPalette';
 import { EngineIcon, EnvColorDot, resolveThemeVariant } from './components/EngineBadge';
@@ -1792,6 +1797,49 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     return () => modalBridge.setSaveHandler(null);
   }, [modalBridge, handleSaveConnection]);
 
+  const connectToRef = useRef(connectTo);
+  connectToRef.current = connectTo;
+
+  // Handle host-delivered view activation (`views.open({ viewId, params })`) for
+  // both freshly mounted and retained workbench instances without requiring modalBridge.
+  useEffect(() => {
+    if (!context.views || typeof context.views.onDidReceiveMessage !== 'function') {
+      return;
+    }
+    let disposed = false;
+    const sub = context.views.onDidReceiveMessage(DATABASE_WORKBENCH_VIEW_ID, (message) => {
+      const req = parseWorkbenchActivateMessage(message);
+      if (!req) return;
+      void (async () => {
+        const loaded = await storage.loadConnections();
+        if (disposed) return;
+        if (loaded.length > 0 || connectionsRef.current.length === 0) {
+          connectionsRef.current = loaded;
+          setConnections(loaded);
+        }
+        const target =
+          loaded.find((c) => c.id === req.connectionId) ??
+          connectionsRef.current.find((c) => c.id === req.connectionId);
+        if (!target) {
+          notify('warning', `Connection not found: ${req.connectionId}`);
+          return;
+        }
+        if (sessionsRef.current[target.id]) {
+          updateSession(target.id, (cur) => ({ ...cur, connection: target }));
+        }
+        const pendingBytes = takePendingSqliteBytes(req.connectionId);
+        if (pendingBytes) {
+          sqliteBytesRef.current.set(req.connectionId, pendingBytes);
+        }
+        await connectToRef.current(target, undefined, pendingBytes);
+      })();
+    });
+    return () => {
+      disposed = true;
+      sub.dispose();
+    };
+  }, [context.views, notify, storage, updateSession]);
+
   // Export & Import Connections JSON / DBeaver data-sources.json (P1-5)
   const handleExportConnections = useCallback(async () => {
     try {
@@ -2825,7 +2873,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             </span>
           )}
 
-          {/* Read-Only / Writable compact session control (DBX ReadOnlySessionControl style) */}
+          {/* Read-Only / Writable compact session control */}
           {activeSession && (
             <button
               type="button"
