@@ -695,7 +695,7 @@ export class SqliteDriver implements RelationalDriver {
         executionMs: Math.round(performance.now() - started),
       };
     } catch (err) {
-      if (!wasInTx) {
+      if (!wasInTx && this._inTransaction) {
         await this.rollbackTransaction().catch(() => {
           this._inTransaction = false;
         });
@@ -954,6 +954,19 @@ export class SqliteDriver implements RelationalDriver {
   }
 }
 
+interface LiveSqliteIndexState {
+  name: string;
+  unique: boolean;
+  partial: boolean;
+  definition: string | null;
+}
+
+interface LiveSqliteTriggerState {
+  scope: string;
+  name: string;
+  sql: string;
+}
+
 interface LiveSqliteTableState {
   visibleCols: Array<{
     name: string;
@@ -962,10 +975,17 @@ interface LiveSqliteTableState {
     defaultValue: string | null;
     pk: number;
   }>;
-  indexNames: string[];
+  indexes: LiveSqliteIndexState[];
+  triggers: LiveSqliteTriggerState[];
   hasGenerated: boolean;
   columnsKey: string;
   createSql: string;
+}
+
+function normalizeSqliteMasterSql(sql: string | null | undefined): string | null {
+  if (sql === null || sql === undefined) return null;
+  const trimmed = sql.trim().replace(/;+\s*$/, '');
+  return trimmed || null;
 }
 
 function readLiveSqliteTableState(db: Database, schema: string, table: string): LiveSqliteTableState {
@@ -986,18 +1006,51 @@ function readLiveSqliteTableState(db: Database, schema: string, table: string): 
       defaultValue: row[4] !== null && row[4] !== undefined ? String(row[4]) : null,
       pk: Number(row[5] ?? 0),
     }));
-  const indexNames = (db.exec(`PRAGMA ${qSchema}.index_list(${qTable})`)[0]?.values ?? [])
-    .map((row) => String(row[1] ?? ''))
-    .sort();
+  const indexSqlByName = new Map<string, string | null>(
+    (db.exec(
+      `SELECT name, sql FROM ${qSchema}.sqlite_master WHERE type = 'index' AND LOWER(tbl_name) = LOWER('${escTable}')`,
+    )[0]?.values ?? []).map((row) => [
+      String(row[0] ?? '').toLowerCase(),
+      normalizeSqliteMasterSql(row[1] !== null && row[1] !== undefined ? String(row[1]) : null),
+    ]),
+  );
+  const indexes: LiveSqliteIndexState[] = (db.exec(`PRAGMA ${qSchema}.index_list(${qTable})`)[0]?.values ?? [])
+    .map((row) => {
+      const idxName = String(row[1] ?? '');
+      return {
+        name: idxName,
+        unique: Number(row[2] ?? 0) === 1,
+        partial: Number(row[4] ?? 0) === 1,
+        definition: indexSqlByName.get(idxName.toLowerCase()) ?? null,
+      };
+    })
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const readTriggersForScope = (scope: string): LiveSqliteTriggerState[] => {
+    const qScope = quoteIdent(scope, 'sqlite');
+    return (db.exec(
+      `SELECT name, sql FROM ${qScope}.sqlite_master WHERE type = 'trigger' AND LOWER(tbl_name) = LOWER('${escTable}')`,
+    )[0]?.values ?? [])
+      .map((row) => ({
+        scope,
+        name: String(row[0] ?? ''),
+        sql: normalizeSqliteMasterSql(row[1] !== null && row[1] !== undefined ? String(row[1]) : null) ?? '',
+      }))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  };
+  const triggers: LiveSqliteTriggerState[] = [
+    ...readTriggersForScope(schema),
+    ...(schema === 'temp' ? [] : readTriggersForScope('temp')),
+  ];
   const rawDdl = db.exec(
     `SELECT sql FROM ${qSchema}.sqlite_master WHERE type = 'table' AND name = '${escTable}'`,
   )[0]?.values[0]?.[0];
   const createSql = rawDdl ? `${String(rawDdl).trim()};` : '';
   return {
     visibleCols,
-    indexNames,
+    indexes,
+    triggers,
     hasGenerated,
-    columnsKey: JSON.stringify({ visibleCols, indexNames }),
+    columnsKey: JSON.stringify({ visibleCols, indexes, triggers }),
     createSql,
   };
 }
@@ -1019,12 +1072,19 @@ function sqliteSnapshotMatchesLiveTable(snapshot: TableStructure, live: LiveSqli
       if (liveCol.declaredType.trim().toLowerCase() !== snapType.trim().toLowerCase()) return false;
     }
   }
-  const snapIndexNames = snapshot.indexes.map((idx) => idx.name).sort();
-  if (
-    snapIndexNames.length !== live.indexNames.length ||
-    snapIndexNames.some((name, i) => name !== live.indexNames[i])
-  ) {
+  const snapIndexes = [...snapshot.indexes].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (snapIndexes.length !== live.indexes.length) {
     return false;
+  }
+  for (let i = 0; i < live.indexes.length; i++) {
+    const snapIdx = snapIndexes[i];
+    const liveIdx = live.indexes[i];
+    if (snapIdx.name !== liveIdx.name) return false;
+    if (Boolean(snapIdx.unique) !== liveIdx.unique) return false;
+    if (Boolean(snapIdx.partial) !== liveIdx.partial) return false;
+    if (snapIdx.definition !== undefined) {
+      if (normalizeSqliteMasterSql(snapIdx.definition) !== liveIdx.definition) return false;
+    }
   }
   if (snapshot.createDdl && live.createSql) {
     const normSnapDdl = snapshot.createDdl.trim().endsWith(';')
@@ -1033,6 +1093,82 @@ function sqliteSnapshotMatchesLiveTable(snapshot: TableStructure, live: LiveSqli
     if (normSnapDdl !== live.createSql) return false;
   }
   return true;
+}
+
+const SQLITE_LITERAL_DEFAULT_RE =
+  /^(?:[+-]?\s*(?:0x[0-9a-f]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)|'(?:[^']|'')*'|"(?:[^"]|"")*"|x'(?:[0-9a-f]{2})*'|NULL|TRUE|FALSE|CURRENT_TIME|CURRENT_DATE|CURRENT_TIMESTAMP)$/i;
+
+function isWrappedInOuterParens(expr: string): boolean {
+  if (!expr.startsWith('(') || !expr.endsWith(')')) return false;
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inBracket = false;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (inSingle) {
+      if (ch === "'" && expr[i + 1] === "'") i++;
+      else if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"' && expr[i + 1] === '"') i++;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === '`' && expr[i + 1] === '`') i++;
+      else if (ch === '`') inBacktick = false;
+      continue;
+    }
+    if (inBracket) {
+      if (ch === ']') inBracket = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '`') {
+      inBacktick = true;
+      continue;
+    }
+    if (ch === '[') {
+      inBracket = true;
+      continue;
+    }
+    if (ch === '-' && expr[i + 1] === '-') {
+      while (i < expr.length && expr[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && expr[i + 1] === '*') {
+      const end = expr.indexOf('*/', i + 2);
+      if (end < 0) return false;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0 && i < expr.length - 1) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function formatSqliteDefaultValue(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined || raw === null) return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  if (SQLITE_LITERAL_DEFAULT_RE.test(trimmed) || isWrappedInOuterParens(trimmed)) {
+    return trimmed;
+  }
+  return `(${trimmed})`;
 }
 
 const SAFE_UNQUOTED_SQLITE_TYPE_RE =
@@ -1390,7 +1526,9 @@ export function buildSqliteTableRebuildDdl(
           name: nextName,
           dataType,
           nullable: alt?.nullable ?? c.nullable,
-          defaultValue: alt?.defaultValue !== undefined ? alt.defaultValue : c.defaultValue,
+          defaultValue: formatSqliteDefaultValue(
+            alt?.defaultValue !== undefined ? alt.defaultValue : c.defaultValue,
+          ),
           isPrimaryKey: c.isPrimaryKey,
           isAutoIncrement,
           unique: alt?.unique,
@@ -1398,7 +1536,10 @@ export function buildSqliteTableRebuildDdl(
       };
     });
 
-  const addedCols = (diff.addColumns ?? []).map((c) => ({ oldName: null as string | null, spec: c }));
+  const addedCols = (diff.addColumns ?? []).map((c) => ({
+    oldName: null as string | null,
+    spec: { ...c, defaultValue: formatSqliteDefaultValue(c.defaultValue) },
+  }));
   const allCols = [...nextCols, ...addedCols];
   const tempTable = `__netcatty_rebuild_${table}`;
   const finalName = diff.renameTableTo || table;
