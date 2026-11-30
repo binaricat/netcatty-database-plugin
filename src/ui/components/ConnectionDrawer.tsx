@@ -16,6 +16,7 @@ import { Icon } from '../../Icon';
 import { driverById, drivers, type DriverId } from '../../driverRegistry';
 import type { TestConnectionResult, TlsMode } from '../../drivers/types';
 import { makeDefaultConnection, testSavedConnection } from '../sessionManager';
+import { SQLITE_FILE_FILTERS, deriveSqliteConnectionName, tryBindSqliteFileHandle } from '../sqliteFileStore';
 import {
   isLiveSupportedEngine,
   type EnvColor,
@@ -219,19 +220,21 @@ export function ConnectionDrawer({
     try {
       const res = await context.ui.openFile({
         title: t('Open Local SQLite File'),
-        filters: [{ name: 'SQLite Database', extensions: ['sqlite', 'sqlite3', 'db', 's3db'] }],
+        filters: SQLITE_FILE_FILTERS,
         readAs: 'bytes',
       });
       if (res.cancelled) return;
       const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(0);
+      const bindingToken = await tryBindSqliteFileHandle(context.ui, res.handleId);
       setSqliteBytes(bytes);
       setDraft((prev) => ({
         ...prev,
         sqliteMode: 'file',
         sqliteFileName: res.name,
         sqliteFileHandleId: res.handleId,
+        sqliteFileBindingToken: bindingToken ?? prev.sqliteFileBindingToken,
         database: res.name,
-        name: prev.name === 'Sample SQLite' || !prev.name ? res.name.replace(/\.(sqlite3?|db|s3db)$/i, '') : prev.name,
+        name: prev.name === 'Sample SQLite' || !prev.name ? deriveSqliteConnectionName(res.name) : prev.name,
       }));
       setTestResult(null);
     } catch (err) {
@@ -561,9 +564,19 @@ export function ConnectionDrawer({
                 <span>{t('SQLite Source')}</span>
                 <select
                   value={draft.sqliteMode}
-                  onChange={(e) =>
-                    setDraft({ ...draft, sqliteMode: e.currentTarget.value as SavedConnection['sqliteMode'] })
-                  }
+                  onChange={(e) => {
+                    const nextMode = e.currentTarget.value as SavedConnection['sqliteMode'];
+                    if (nextMode !== 'file' && draft.sqliteFileBindingToken) {
+                      void context.ui.revokeFileBinding?.(draft.sqliteFileBindingToken).catch(() => {});
+                    }
+                    setDraft({
+                      ...draft,
+                      sqliteMode: nextMode,
+                      ...(nextMode !== 'file'
+                        ? { sqliteFileName: undefined, sqliteFileHandleId: undefined, sqliteFileBindingToken: undefined }
+                        : {}),
+                    });
+                  }}
                 >
                   <option value="demo">{t('Sample Shop Database (In-Memory)')}</option>
                   <option value="memory">{t('Empty In-Memory Database')}</option>

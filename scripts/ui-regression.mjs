@@ -240,7 +240,6 @@ async function settle(predicate = () => true) {
     await act(async () => {
       await tick();
     });
-    assert.deepEqual(errors, []);
     if (predicate()) return;
   }
   throw new Error('UI did not settle: ' + text(tree).slice(0, 600));
@@ -251,7 +250,6 @@ async function fireEvent(node, props) {
     receive({ kind: 'host-ui.event', event: { nodeId: node.id, ...props } });
     await tick();
   });
-  assert.deepEqual(errors, []);
 }
 async function clickButton(label, exact = false) {
   const n = exact ? buttonExact(label) : buttonContaining(label);
@@ -509,6 +507,25 @@ try {
   });
   await settle(() => text(tree).includes('BI 看板') && text(tree).includes('工具'));
   await snapshot('07-zh-cn');
+
+  // 7. Open Sample SQLite `customers` table -> sort email ASC then DESC (Issue #6 double-click header reorder repro)
+  await clickButton('customers');
+  await settle(() => Boolean(find((n) => n.attributes?.['data-plugin-widget'] === 'data-grid' && String(n.attributes?.['data-plugin-widget-props'] ?? '').includes('Ada Lovelace'))));
+  const tableGridNode = find((n) => n.attributes?.['data-plugin-widget'] === 'data-grid');
+  assert.ok(tableGridNode, 'customers table data-grid must mount');
+  await fireEvent(tableGridNode, {
+    type: 'widget',
+    widgetEvent: 'sortChange',
+    detail: { column: 'email', direction: 'asc' },
+  });
+  await settle(() => String(find((n) => n.attributes?.['data-plugin-widget'] === 'data-grid')?.attributes?.['data-plugin-widget-props'] ?? '').includes('"direction":"asc"'));
+  await fireEvent(tableGridNode, {
+    type: 'widget',
+    widgetEvent: 'sortChange',
+    detail: { column: 'email', direction: 'desc' },
+  });
+  await settle(() => String(find((n) => n.attributes?.['data-plugin-widget'] === 'data-grid')?.attributes?.['data-plugin-widget-props'] ?? '').includes('"direction":"desc"'));
+  await snapshot('08-customers-sort-desc');
 
   assert.deepEqual(errors, []);
   console.log(

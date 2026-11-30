@@ -132,6 +132,8 @@ export interface SavedConnection {
   sqliteMode: 'demo' | 'file' | 'memory';
   sqliteFileName?: string;
   sqliteFileHandleId?: string;
+  /** Host-owned opaque token linking a user-selected SQLite file across restarts. */
+  sqliteFileBindingToken?: string;
   sshTunnel: SavedSshTunnelConfig;
   createdAt: number;
   updatedAt: number;

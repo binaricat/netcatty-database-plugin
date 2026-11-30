@@ -12,7 +12,7 @@ export interface ExportedConnectionsBundle {
   format: 'netcatty-database-connections';
   version: 1;
   exportedAt: string;
-  connections: Array<Omit<SavedConnection, 'sqliteFileHandleId'>>;
+  connections: Array<Omit<SavedConnection, 'sqliteFileHandleId' | 'sqliteFileBindingToken'>>;
 }
 
 export function exportConnectionsJson(connections: readonly SavedConnection[]): string {
@@ -21,7 +21,7 @@ export function exportConnectionsJson(connections: readonly SavedConnection[]): 
     version: 1,
     exportedAt: new Date().toISOString(),
     connections: connections.map((c) => {
-      const { sqliteFileHandleId: _ignored, ...rest } = c;
+      const { sqliteFileHandleId: _ignored, sqliteFileBindingToken: _ignoredBinding, ...rest } = c;
       return {
         ...rest,
         hasPassword: false,

@@ -122,6 +122,7 @@ export function TableDataTab({
   const dialect = engineToSqlDialect(session.connection.engine);
 
   const distinctValues = useMemo(() => {
+    if (!distinctOpen) return [] as Array<{ value: CellValue; label: string; count: number }>;
     const colName = distinctCol || tab.columns[0]?.name || '';
     const idx = tab.columns.findIndex((c) => c.name === colName);
     if (idx < 0) return [] as Array<{ value: CellValue; label: string; count: number }>;
@@ -134,7 +135,7 @@ export function TableDataTab({
       else counts.set(label, { value: val, label, count: 1 });
     }
     return Array.from(counts.values()).sort((a, b) => b.count - a.count).slice(0, 40);
-  }, [distinctCol, tab.columns, tab.rows]);
+  }, [distinctOpen, distinctCol, tab.columns, tab.rows]);
 
   const handleApplyBulkEdit = () => {
     if (!isEditable || tab.selectedRowIndices.length === 0) return;
@@ -570,33 +571,35 @@ export function TableDataTab({
             <Icon name="chevron-down" />
           </button>
           <PluginPopover anchor={colsAnchorId} open={colsOpen} width={230} maxHeight={320} onClose={() => setColsOpen(false)}>
-            <div className="ndb-col-picker">
-              <div className="ndb-col-picker-head">
-                <strong>{t('Visible Columns')}</strong>
-                {hiddenSet.size > 0 && (
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                    onClick={() => onUpdateTab({ hiddenColumns: [] })}
-                  >
-                    {t('Show All')}
-                  </button>
-                )}
+            {colsOpen && (
+              <div className="ndb-col-picker">
+                <div className="ndb-col-picker-head">
+                  <strong>{t('Visible Columns')}</strong>
+                  {hiddenSet.size > 0 && (
+                    <button
+                      type="button"
+                      className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                      onClick={() => onUpdateTab({ hiddenColumns: [] })}
+                    >
+                      {t('Show All')}
+                    </button>
+                  )}
+                </div>
+                <div className="ndb-col-picker-list">
+                  {gridColumns.map((col, colIdx) => (
+                    <label key={`${colIdx}:${col.name}`} className="ndb-checkbox-row ndb-col-picker-item">
+                      <input
+                        type="checkbox"
+                        checked={!hiddenSet.has(col.name)}
+                        onChange={() => toggleColumnHidden(col.name)}
+                      />
+                      <span className="ndb-mono ndb-truncate">{col.name}</span>
+                      {col.primaryKey && <span className="ndb-badge-pk">PK</span>}
+                    </label>
+                  ))}
+                </div>
               </div>
-              <div className="ndb-col-picker-list">
-                {gridColumns.map((col) => (
-                  <label key={col.name} className="ndb-checkbox-row ndb-col-picker-item">
-                    <input
-                      type="checkbox"
-                      checked={!hiddenSet.has(col.name)}
-                      onChange={() => toggleColumnHidden(col.name)}
-                    />
-                    <span className="ndb-mono ndb-truncate">{col.name}</span>
-                    {col.primaryKey && <span className="ndb-badge-pk">PK</span>}
-                  </label>
-                ))}
-              </div>
-            </div>
+            )}
           </PluginPopover>
 
           {!readOnly && (
@@ -627,56 +630,58 @@ export function TableDataTab({
             <Icon name="chevron-down" />
           </button>
           <PluginPopover anchor={exportAnchorId} open={exportOpen} width={210} onClose={() => setExportOpen(false)}>
-            <div className="ndb-menu-list">
-              {(
-                [
-                  ['csv', t('Export CSV')],
-                  ['tsv', t('Export TSV')],
-                  ['json', t('Export JSON')],
-                  ['markdown', t('Export Markdown')],
-                  ['sql', t('Export SQL INSERT')],
-                  ['xlsx', t('Export XLSX')],
-                  ['copy-csv', t('Copy CSV to Clipboard')],
-                  ['copy-tsv', t('Copy TSV (Spreadsheet)')],
-                  ['copy-json', t('Copy JSON to Clipboard')],
-                ] as Array<[ExportFormat, string]>
-              ).map(([fmt, label]) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  className="ndb-menu-item"
-                  onClick={() => {
-                    setExportOpen(false);
-                    onExportData(fmt);
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-              {tab.columns.length > 0 && tab.rows.length > 0 && (
-                <button
-                  type="button"
-                  className="ndb-menu-item"
-                  onClick={() => {
-                    setExportOpen(false);
-                    const colIdx = Math.max(0, tab.columns.findIndex((c) => c.name === (distinctCol || tab.columns[0]?.name)));
-                    const colName = tab.columns[colIdx]?.name;
-                    const sourceRows =
-                      tab.selectedRowIndices.length > 0
-                        ? tab.selectedRowIndices.map((idx) => tab.rows[idx]).filter(Boolean)
-                        : tab.rows;
-                    const inSql = exportSqlInList(
-                      sourceRows.map((r) => r[colIdx]),
-                      dialect,
-                      colName,
-                    );
-                    onCopyText(inSql, 'SQL IN (...)');
-                  }}
-                >
-                  {t('Copy as SQL IN (...)')}
-                </button>
-              )}
-            </div>
+            {exportOpen && (
+              <div className="ndb-menu-list">
+                {(
+                  [
+                    ['csv', t('Export CSV')],
+                    ['tsv', t('Export TSV')],
+                    ['json', t('Export JSON')],
+                    ['markdown', t('Export Markdown')],
+                    ['sql', t('Export SQL INSERT')],
+                    ['xlsx', t('Export XLSX')],
+                    ['copy-csv', t('Copy CSV to Clipboard')],
+                    ['copy-tsv', t('Copy TSV (Spreadsheet)')],
+                    ['copy-json', t('Copy JSON to Clipboard')],
+                  ] as Array<[ExportFormat, string]>
+                ).map(([fmt, label]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    className="ndb-menu-item"
+                    onClick={() => {
+                      setExportOpen(false);
+                      onExportData(fmt);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+                {tab.columns.length > 0 && tab.rows.length > 0 && (
+                  <button
+                    type="button"
+                    className="ndb-menu-item"
+                    onClick={() => {
+                      setExportOpen(false);
+                      const colIdx = Math.max(0, tab.columns.findIndex((c) => c.name === (distinctCol || tab.columns[0]?.name)));
+                      const colName = tab.columns[colIdx]?.name;
+                      const sourceRows =
+                        tab.selectedRowIndices.length > 0
+                          ? tab.selectedRowIndices.map((idx) => tab.rows[idx]).filter(Boolean)
+                          : tab.rows;
+                      const inSql = exportSqlInList(
+                        sourceRows.map((r) => r[colIdx]),
+                        dialect,
+                        colName,
+                      );
+                      onCopyText(inSql, 'SQL IN (...)');
+                    }}
+                  >
+                    {t('Copy as SQL IN (...)')}
+                  </button>
+                )}
+              </div>
+            )}
           </PluginPopover>
 
           {/* Column Distinct-Value Quick Filter Popover */}
@@ -699,46 +704,48 @@ export function TableDataTab({
                 maxHeight={340}
                 onClose={() => setDistinctOpen(false)}
               >
-                <div className="ndb-col-picker">
-                  <div className="ndb-col-picker-head">
-                    <select
-                      className="ndb-mono ndb-select-sm"
-                      value={distinctCol || tab.columns[0]?.name || ''}
-                      onChange={(e) => setDistinctCol(e.currentTarget.value)}
-                    >
-                      {tab.columns.map((c) => (
-                        <option key={c.name} value={c.name}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="ndb-menu-list">
-                    {distinctValues.map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        className="ndb-menu-item"
-                        onClick={() => {
-                          const col = distinctCol || tab.columns[0]?.name || '';
-                          const where =
-                            item.value === null || item.value === undefined
-                              ? `${col} IS NULL`
-                              : typeof item.value === 'number'
-                                ? `${col} = ${item.value}`
-                                : `${col} = '${String(item.value).replaceAll("'", "''")}'`;
-                          setDistinctOpen(false);
-                          onUpdateTab({ whereClause: where, appliedWhere: where });
-                          onReload({ page: 1, whereClause: where });
-                        }}
+                {distinctOpen && (
+                  <div className="ndb-col-picker">
+                    <div className="ndb-col-picker-head">
+                      <select
+                        className="ndb-mono ndb-select-sm"
+                        value={distinctCol || tab.columns[0]?.name || ''}
+                        onChange={(e) => setDistinctCol(e.currentTarget.value)}
                       >
-                        <span className="ndb-truncate ndb-mono">{item.label}</span>
-                        <span className="ndb-spacer" />
-                        <span className="ndb-count-pill ndb-mono">{item.count}</span>
-                      </button>
-                    ))}
+                        {tab.columns.map((c) => (
+                          <option key={c.name} value={c.name}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="ndb-menu-list">
+                      {distinctValues.map((item, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          className="ndb-menu-item"
+                          onClick={() => {
+                            const col = distinctCol || tab.columns[0]?.name || '';
+                            const where =
+                              item.value === null || item.value === undefined
+                                ? `${col} IS NULL`
+                                : typeof item.value === 'number'
+                                  ? `${col} = ${item.value}`
+                                  : `${col} = '${String(item.value).replaceAll("'", "''")}'`;
+                            setDistinctOpen(false);
+                            onUpdateTab({ whereClause: where, appliedWhere: where });
+                            onReload({ page: 1, whereClause: where });
+                          }}
+                        >
+                          <span className="ndb-truncate ndb-mono">{item.label}</span>
+                          <span className="ndb-spacer" />
+                          <span className="ndb-count-pill ndb-mono">{item.count}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </PluginPopover>
             </>
           )}
