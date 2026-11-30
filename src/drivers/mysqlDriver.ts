@@ -1431,6 +1431,12 @@ export class MysqlDriver implements RelationalDriver {
       });
     }
 
+    const hasGeneratedColumns = columns.some((c) => {
+      if (!c.extra) return false;
+      const cleaned = c.extra.replace(/\bDEFAULT_GENERATED\b/gi, '');
+      return /\b(?:VIRTUAL|STORED|PERSISTENT)\s+GENERATED\b|\bGENERATED\b/i.test(cleaned);
+    });
+
     return {
       database: targetDb,
       schema: targetDb,
@@ -1443,6 +1449,7 @@ export class MysqlDriver implements RelationalDriver {
       createDdl,
       engine: tblMeta?.[1] ? String(tblMeta[1]) : undefined,
       comment: tblMeta?.[2] ? String(tblMeta[2]) : null,
+      hasGeneratedColumns: hasGeneratedColumns || undefined,
     };
   }
 
@@ -1595,13 +1602,15 @@ export class MysqlDriver implements RelationalDriver {
       const structure = await this.getTableStructure(targetDb, targetDb, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
       if (includeData) {
         const qTable = qualifiedTableName(targetDb, targetDb, table, 'mysql');
         const res = await this.query(`SELECT * FROM ${qTable}`, { maxRows: 50000 });
         columns = res.results[0]?.columns.map((c) => c.name) ?? columns;
         rows = res.results[0]?.rows ?? [];
+        truncated = Boolean(res.results[0]?.truncated) || rows.length >= 50000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({ structure, columns, rows, truncated, rowLimit: 50000 });
     }
     return generateSqlDump('mysql', targetDb, targetDb, dumpTables, includeData);
   }

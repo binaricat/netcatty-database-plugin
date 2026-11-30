@@ -9,9 +9,84 @@
 import React, { useState } from 'react';
 import { PluginCodeEditor, type PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
-import type { AddForeignKeySpec, CreateColumnSpec, TableStructureDiff } from '../../drivers/types';
+import type {
+  AddForeignKeySpec,
+  ColumnStructure,
+  CreateColumnSpec,
+  EngineFamily,
+  TableStructureDiff,
+} from '../../drivers/types';
 import { engineToMonacoLanguage } from '../sessionManager';
 import type { ActiveSession, StructureDesignerTabState } from '../types';
+
+export function buildColumnAlterSpec(
+  family: EngineFamily,
+  orig: ColumnStructure,
+  draft: {
+    name: string;
+    dataType: string;
+    nullable: boolean;
+    unique: boolean;
+    defaultValue: string | null;
+    comment: string;
+  },
+): NonNullable<TableStructureDiff['alterColumns']>[number] | null {
+  const supportsComment = family !== 'sqlite';
+  const nextType = draft.dataType.trim();
+  const nextComment = supportsComment ? draft.comment.trim() : '';
+  const origDef = orig.defaultValue ?? null;
+  const origComment = supportsComment ? (orig.comment ?? '') : '';
+  const typeChanged = nextType !== orig.dataType;
+  const nullableChanged = draft.nullable !== orig.nullable;
+  const uniqueChanged = draft.unique !== Boolean(orig.unique);
+  const defaultChanged = draft.defaultValue !== origDef;
+  const commentChanged = supportsComment && nextComment !== origComment;
+  if (!typeChanged && !nullableChanged && !uniqueChanged && !defaultChanged && !commentChanged) {
+    return null;
+  }
+  const nextName = draft.name.trim() || orig.name;
+  if (family === 'mysql') {
+    // MySQL MODIFY COLUMN replaces the full column definition; preserve unchanged attributes.
+    return {
+      name: nextName,
+      dataType: nextType,
+      nullable: draft.nullable,
+      defaultValue: draft.defaultValue,
+      isAutoIncrement: orig.isAutoIncrement || undefined,
+      unique: uniqueChanged ? draft.unique : undefined,
+      comment: nextComment || undefined,
+    };
+  }
+  if (family === 'mssql') {
+    // SQL Server ALTER COLUMN requires both type and nullability whenever either changes.
+    return {
+      name: nextName,
+      dataType: typeChanged || nullableChanged ? nextType : undefined,
+      nullable: typeChanged || nullableChanged ? draft.nullable : undefined,
+      unique: uniqueChanged ? draft.unique : undefined,
+      defaultValue: defaultChanged ? draft.defaultValue : undefined,
+      comment: commentChanged ? nextComment : undefined,
+    };
+  }
+  if (family === 'clickhouse') {
+    return {
+      name: nextName,
+      dataType: typeChanged || nullableChanged ? nextType : undefined,
+      nullable: typeChanged || nullableChanged ? draft.nullable : undefined,
+      unique: uniqueChanged ? draft.unique : undefined,
+      defaultValue: defaultChanged ? draft.defaultValue : undefined,
+      comment: commentChanged ? nextComment : undefined,
+    };
+  }
+  return {
+    name: nextName,
+    dataType: typeChanged ? nextType : undefined,
+    nullable: nullableChanged ? draft.nullable : undefined,
+    unique: uniqueChanged ? draft.unique : undefined,
+    defaultValue: defaultChanged ? draft.defaultValue : undefined,
+    comment: commentChanged ? nextComment : undefined,
+  };
+}
 
 export interface StructureDesignerTabProps {
   tab: StructureDesignerTabState;
@@ -120,7 +195,7 @@ export function StructureDesignerTab({
       unique: newColUnique || undefined,
       isAutoIncrement: newColAutoInc || undefined,
       defaultValue: newColDefault.trim() ? newColDefault.trim() : null,
-      comment: newColComment.trim() || undefined,
+      comment: session.family === 'sqlite' ? undefined : (newColComment.trim() || undefined),
     };
     updateDiff({
       ...diff,
@@ -141,29 +216,24 @@ export function StructureDesignerTab({
   };
 
   const handleSaveColumnEdit = (origName: string) => {
+    const prevRename = (diff.renameColumns ?? []).find((r) => r.from === origName)?.to;
     const nextRenames = (diff.renameColumns ?? []).filter((r) => r.from !== origName);
     if (editRename.trim() && editRename.trim() !== origName) {
       nextRenames.push({ from: origName, to: editRename.trim() });
     }
-    const nextAlters = (diff.alterColumns ?? []).filter((a) => a.name !== origName);
+    const nextAlters = (diff.alterColumns ?? []).filter((a) => a.name !== origName && a.name !== prevRename);
     const orig = structure?.columns.find((c) => c.name === origName);
     const nextDef = editDefault.trim() ? editDefault.trim() : null;
-    if (
-      orig &&
-      (editType.trim() !== orig.dataType ||
-        editNullable !== orig.nullable ||
-        editUnique !== Boolean(orig.unique) ||
-        (orig.defaultValue ?? null) !== nextDef ||
-        (orig.comment ?? '') !== editComment.trim())
-    ) {
-      nextAlters.push({
+    if (orig) {
+      const altSpec = buildColumnAlterSpec(session.family, orig, {
         name: editRename.trim() || origName,
         dataType: editType.trim(),
         nullable: editNullable,
-        unique: editUnique || undefined,
+        unique: editUnique,
         defaultValue: nextDef,
-        comment: editComment.trim() || undefined,
+        comment: editComment.trim(),
       });
+      if (altSpec) nextAlters.push(altSpec);
     }
     updateDiff({
       ...diff,
@@ -336,6 +406,8 @@ export function StructureDesignerTab({
                 <input
                   type="text"
                   className="ndb-input-compact"
+                  disabled={!['postgres', 'mysql', 'clickhouse'].includes(session.family)}
+                  title={!['postgres', 'mysql', 'clickhouse'].includes(session.family) ? t('Table comments are unsupported by this driver.') : undefined}
                   placeholder={structure.comment ?? t('Table comment...')}
                   value={tableCommentInput}
                   onChange={(e) => setTableCommentInput(e.currentTarget.value)}
@@ -489,7 +561,7 @@ export function StructureDesignerTab({
                             onChange={(e) => setEditDefault(e.currentTarget.value)}
                           />
                         ) : (
-                          (altered !== undefined ? altered.defaultValue : col.defaultValue) ?? '—'
+                          (altered?.defaultValue !== undefined ? altered.defaultValue : col.defaultValue) ?? '—'
                         )}
                       </td>
                       <td className="ndb-muted">
@@ -497,8 +569,9 @@ export function StructureDesignerTab({
                           <input
                             type="text"
                             className="ndb-input-xs"
-                            value={editComment}
-                            placeholder={t('Comment')}
+                            value={session.family === 'sqlite' ? '' : editComment}
+                            disabled={session.family === 'sqlite'}
+                            placeholder={session.family === 'sqlite' ? t('Unsupported in SQLite') : t('Comment')}
                             onChange={(e) => setEditComment(e.currentTarget.value)}
                           />
                         ) : (
@@ -551,7 +624,7 @@ export function StructureDesignerTab({
                                   setEditType(altered?.dataType ?? col.dataType);
                                   setEditNullable(altered?.nullable ?? col.nullable);
                                   setEditUnique(Boolean(altered?.unique ?? col.unique));
-                                  setEditDefault((altered !== undefined ? altered.defaultValue : col.defaultValue) ?? '');
+                                  setEditDefault((altered?.defaultValue !== undefined ? altered.defaultValue : col.defaultValue) ?? '');
                                   setEditComment(altered?.comment ?? col.comment ?? '');
                                 }}
                               >
@@ -639,8 +712,9 @@ export function StructureDesignerTab({
                   />
                   <input
                     type="text"
-                    placeholder={t('Comment')}
-                    value={newColComment}
+                    placeholder={session.family === 'sqlite' ? t('Unsupported in SQLite') : t('Comment')}
+                    disabled={session.family === 'sqlite'}
+                    value={session.family === 'sqlite' ? '' : newColComment}
                     onChange={(e) => setNewColComment(e.currentTarget.value)}
                   />
                   <label className="ndb-checkbox-row">
@@ -937,10 +1011,12 @@ export function StructureDesignerTab({
                 </tr>
               </thead>
               <tbody>
-                {(structure.checkConstraints ?? []).map((chk) => {
-                  const dropped = (diff.dropCheckConstraints ?? []).includes(chk.name);
+                {(structure.checkConstraints ?? []).map((chk, idx) => {
+                  const duplicateName =
+                    (structure.checkConstraints ?? []).filter((c) => c.name === chk.name).length > 1;
+                  const dropped = !duplicateName && (diff.dropCheckConstraints ?? []).includes(chk.name);
                   return (
-                    <tr key={chk.name} className={dropped ? 'is-dropped-row' : ''}>
+                    <tr key={`${chk.name}-${idx}`} className={dropped ? 'is-dropped-row' : ''}>
                       <td className="ndb-mono"><strong>{chk.name}</strong></td>
                       <td className="ndb-mono">{chk.expression}</td>
                       {!readOnly && (
@@ -948,6 +1024,12 @@ export function StructureDesignerTab({
                           <button
                             type="button"
                             className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                            disabled={duplicateName}
+                            title={
+                              duplicateName
+                                ? 'Multiple CHECK constraints share this name; edit the table DDL explicitly.'
+                                : undefined
+                            }
                             onClick={() => handleToggleDropCheck(chk.name)}
                           >
                             {dropped ? t('Undo') : 'Drop'}

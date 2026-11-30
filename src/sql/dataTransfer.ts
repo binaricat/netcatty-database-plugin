@@ -210,6 +210,8 @@ export function translateColumnType(
 }
 
 export interface TransferTablesOptions {
+  sourceConnectionId?: string;
+  targetConnectionId?: string;
   sourceDatabase?: string;
   sourceSchema?: string;
   targetDatabase?: string;
@@ -263,6 +265,32 @@ export async function transferTables(
 
   const results: TransferTableResult[] = [];
   let totalRowsCopied = 0;
+  const sameConnection =
+    sourceDriver === targetDriver ||
+    Boolean(
+      options?.sourceConnectionId &&
+      options?.targetConnectionId &&
+      options.sourceConnectionId === options.targetConnectionId,
+    );
+  const srcDialect = resolveDriverDialect(sourceDriver);
+  const tgtDialect = resolveDriverDialect(targetDriver);
+
+  if (sameConnection) {
+    for (const tableName of tables) {
+      const srcQualified = qualifiedTableName(srcDb, srcSchema, tableName, srcDialect).toLowerCase();
+      const tgtQualified = qualifiedTableName(tgtDb, tgtSchema, tableName, tgtDialect).toLowerCase();
+      if (srcQualified === tgtQualified) {
+        if (createTables && options?.dropTargetIfExists) {
+          throw new Error(
+            `Refusing to transfer "${tableName}" to the same table on the same connection with "Drop if exists" enabled: dropping the target would destroy the source table before reading its rows.`,
+          );
+        }
+        throw new Error(
+          `Refusing to transfer "${tableName}" onto itself on the same connection (${srcQualified}). Choose a different target connection, database, or schema.`,
+        );
+      }
+    }
+  }
 
   for (let tIdx = 0; tIdx < tables.length; tIdx++) {
     if (options?.signal?.aborted) throw new Error('Data transfer aborted');
@@ -279,9 +307,6 @@ export async function transferTables(
         totalRowsEstimate: 0,
         stage: 'ddl',
       });
-
-      const srcDialect = resolveDriverDialect(sourceDriver);
-      const tgtDialect = resolveDriverDialect(targetDriver);
 
       if (options?.dropTargetIfExists) {
         const dropSql = buildDropObjectSql(tgtDialect, tgtDb, tgtSchema, tableName, 'table', false);

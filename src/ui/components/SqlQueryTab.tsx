@@ -27,7 +27,7 @@ import {
   type BiExportSvgDetail,
 } from '../../bi/index';
 import { checkSqlSyntaxDiagnostics } from '../../sql/index';
-import { engineToMonacoLanguage, formatCellForClipboard } from '../sessionManager';
+import { engineToMonacoLanguage, formatCellForClipboard, isRelationalDriver } from '../sessionManager';
 import type { ActiveSession, ContextMenuItem, SqlQueryTabState } from '../types';
 import { BiChartControlsBar, BiChartView } from './BiChartView';
 
@@ -196,6 +196,10 @@ export function SqlQueryTab({
   const multiDbAnchorId = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
 
   const language = engineToMonacoLanguage(session.connection.engine);
+  const driver = isRelationalDriver(session.driver) ? session.driver : undefined;
+  const supportsTransactions = driver?.supportsTransactions !== false;
+  const supportsExplain = driver?.supportsExplain !== false;
+  const supportsCancel = driver?.supportsCancel !== false;
   const activeResult: QueryResultSet | null =
     typeof tab.activeResultTab === 'number' ? tab.results[tab.activeResultTab] ?? null : null;
 
@@ -355,7 +359,8 @@ export function SqlQueryTab({
           )}
 
           {tab.running && (
-            <button type="button" className="ndb-btn ndb-btn-danger ndb-btn-sm" onClick={onCancel}>
+            <button type="button" className="ndb-btn ndb-btn-danger ndb-btn-sm" onClick={onCancel}
+              disabled={!supportsCancel} title={!supportsCancel ? t('Query cancellation is unsupported by this driver.') : undefined}>
               <Icon name="square" />
               {t('Cancel')}
             </button>
@@ -375,7 +380,8 @@ export function SqlQueryTab({
           <button
             type="button"
             className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-            disabled={tab.running || !tab.sql.trim()}
+            disabled={!supportsExplain || tab.running || !tab.sql.trim()}
+            title={!supportsExplain ? t('Server execution plans are unsupported by this driver.') : undefined}
             onClick={() => onExplain(tab.selectedText.trim() || tab.sql, false)}
           >
             {t('Explain')}
@@ -399,12 +405,13 @@ export function SqlQueryTab({
             type="button"
             className={`ndb-btn ndb-btn-sm ${tab.txMode === 'manual' ? 'ndb-btn-amber' : 'ndb-btn-ghost'}`}
             onClick={onToggleTxMode}
-            title="Toggle Auto / Manual Transaction Mode"
+            disabled={!supportsTransactions || tab.running}
+            title={supportsTransactions ? t('Toggle Auto / Manual Transaction Mode') : t('Manual transactions are unsupported by this driver.')}
           >
             {tab.txMode === 'manual' ? t('Manual Tx') : t('Auto Tx')}
           </button>
 
-          {tab.txMode === 'manual' && (
+          {supportsTransactions && tab.txMode === 'manual' && (
             <>
               {!tab.inTransaction ? (
                 <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onBeginTx}>

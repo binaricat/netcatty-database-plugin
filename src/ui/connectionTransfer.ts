@@ -49,9 +49,7 @@ function mapDbeaverProvider(provider?: string, driver?: string): DriverId {
   if (key.includes('kingbase')) return 'kingbase';
   if (key.includes('opengauss')) return 'opengauss';
   if (key.includes('gaussdb')) return 'gaussdb';
-  if (key.includes('oracle')) return 'oracle';
   if (key.includes('sqlserver') || key.includes('mssql')) return 'sqlserver';
-  if (key.includes('duckdb')) return 'duckdb';
   return 'postgres';
 }
 
@@ -73,13 +71,8 @@ export function importConnectionsJson(rawJson: string): SavedConnection[] {
       if (!item || typeof item !== 'object') continue;
       const obj = item as Record<string, unknown>;
       const engine = (typeof obj.engine === 'string' ? obj.engine : 'postgres') as DriverId;
-      let validEngine: DriverId = 'postgres';
-      try {
-        driverById(engine);
-        validEngine = engine;
-      } catch {
-        validEngine = 'postgres';
-      }
+      const matchedProfile = driverById(engine) as ReturnType<typeof driverById> | undefined;
+      const validEngine: DriverId = matchedProfile ? matchedProfile.id : 'postgres';
       const base = makeDefaultConnection(validEngine);
       imported.push({
         ...base,

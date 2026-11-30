@@ -104,7 +104,12 @@ const find = (fn) => nodes().find(fn);
 const findAll = (fn) => nodes().filter(fn);
 const buttonContaining = (substr) => find((n) => n.element === 'button' && text(n).includes(substr));
 const buttonExact = (label) => find((n) => n.element === 'button' && text(n).trim() === label);
-const receive = (message) => receivers.get(VIEW)?.({ instanceId, ...message });
+const receive = (message) => {
+  const payload = { instanceId, ...message };
+  for (const listener of [...(receivers.get(VIEW) ?? [])]) {
+    listener(payload);
+  }
+};
 
 const context = {
   ui: {
@@ -186,10 +191,17 @@ const context = {
   },
   views: {
     onDidReceiveMessage(id, listener) {
-      receivers.set(id, listener);
+      let set = receivers.get(id);
+      if (!set) {
+        set = new Set();
+        receivers.set(id, set);
+      }
+      set.add(listener);
       return {
         dispose() {
-          receivers.delete(id);
+          const current = receivers.get(id);
+          current?.delete(listener);
+          if (current && current.size === 0) receivers.delete(id);
         },
       };
     },
@@ -262,6 +274,10 @@ try {
     await tick();
   });
   await settle(() => Boolean(buttonContaining('Launch Sample SQLite')));
+  assert.ok(
+    (receivers.get(VIEW)?.size ?? 0) >= 2,
+    'Expected at least two onDidReceiveMessage listeners for the workbench view',
+  );
   assert.ok(buttonContaining('New Connection'));
   assert.ok(buttonContaining('Open Local SQLite File'));
   assert.ok(buttonContaining('Open Synthetic Graph'));
@@ -280,7 +296,7 @@ try {
   await settle(() => findAll(isEngineTile).length === 24);
   assert.ok(text(tree).includes('PostgreSQL'));
   assert.ok(text(tree).includes('OceanBase'));
-  assert.ok(text(tree).includes('113'));
+  assert.ok(text(tree).includes('1–24 / 76'));
   await snapshot('02-connection-picker');
 
   // Switch engines (SQLite -> Back -> PostgreSQL) -> verify no duplicate Color Tag or Read-Only Mode nodes (#10)

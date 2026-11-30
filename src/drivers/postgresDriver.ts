@@ -16,11 +16,11 @@ import {
   buildAlterTableDdl,
   buildBatchMutations,
   buildCreateTableDdl,
-  buildDropObjectSql,
   buildTruncateTableSql,
   qualifiedTableName,
   quoteIdent,
 } from './sqlDialect';
+import { buildEngineDropObjectSql } from '../sql/routineSql';
 import { BufferedByteStream, concatBytes } from './streamBuffer';
 import {
   QueryError,
@@ -888,7 +888,7 @@ export class PostgresDriver implements RelationalDriver {
       database,
       kind: r[1] === 'p' ? 'procedure' : 'function',
       returnType: r[2] ? String(r[2]) : undefined,
-      arguments: r[3] ? String(r[3]) : undefined,
+      arguments: r[3] !== undefined && r[3] !== null ? String(r[3]) : undefined,
       language: r[4] ? String(r[4]) : undefined,
       definition: r[5] ? String(r[5]) : undefined,
     }));
@@ -1584,8 +1584,21 @@ export class PostgresDriver implements RelationalDriver {
     kind: DropObjectKind,
     cascade = false,
     tableName?: string,
+    routineSignature?: string,
   ): Promise<void> {
-    await this.query(buildDropObjectSql('postgres', db, schema, name, kind, cascade, tableName));
+    await this.query(
+      buildEngineDropObjectSql({
+        dialect: 'postgres',
+        engine: this.engine,
+        db,
+        schema,
+        name,
+        kind,
+        cascade,
+        tableName,
+        routineSignature,
+      }),
+    );
   }
 
   async truncateTable(db: string, schema: string, table: string, cascade = false): Promise<void> {
@@ -1604,13 +1617,15 @@ export class PostgresDriver implements RelationalDriver {
       const structure = await this.getTableStructure(db, schema, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
       if (includeData) {
         const qTable = qualifiedTableName(db, schema, table, 'postgres');
         const res = await this.query(`SELECT * FROM ${qTable}`, { maxRows: 50000 });
         columns = res.results[0]?.columns.map((c) => c.name) ?? columns;
         rows = res.results[0]?.rows ?? [];
+        truncated = Boolean(res.results[0]?.truncated) || rows.length >= 50000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({ structure, columns, rows, truncated, rowLimit: 50000 });
     }
     return generateSqlDump('postgres', db || this.config?.database || 'postgres', schema, dumpTables, includeData);
   }

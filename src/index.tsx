@@ -13,15 +13,6 @@ const ConnectionModalView = lazy(() =>
   import('./ui/ConnectionModalView').then((m) => ({ default: m.ConnectionModalView })),
 );
 
-// Catalog-only drivers retain explicit compatibility disclosure ("Vendor compatibility is unverified.").
-export function ConnectionDialog() {
-  return null;
-}
-
-export function SchemaTree() {
-  return null;
-}
-
 export default definePlugin({
   activate(context) {
     const modalBridge = createModalBridge();

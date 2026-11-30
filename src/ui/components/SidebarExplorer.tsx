@@ -11,6 +11,7 @@
 import React, { useMemo, useState } from 'react';
 import { Icon } from '../../Icon';
 import type { DropObjectKind, RoutineSummary, TriggerSummary } from '../../drivers/types';
+import { canDropRoutineObject, resolveRoutineDropKind } from '../../sql/routineSql';
 import { schemaCacheKey } from '../sessionManager';
 import type {
   ActiveSession,
@@ -109,6 +110,7 @@ export interface SidebarExplorerProps {
     name: string,
     kind: DropObjectKind,
     tableName?: string,
+    routineSignature?: string,
   ) => void;
   onEditConnection: (conn: SavedConnection) => void;
   onDuplicateConnection: (conn: SavedConnection) => void;
@@ -465,6 +467,7 @@ export function SidebarExplorer({
   const openRoutineOrTriggerMenu = (
     e: React.MouseEvent,
     connId: string,
+    engine: string,
     db: string,
     schema: string,
     item: RoutineSummary | TriggerSummary,
@@ -476,8 +479,11 @@ export function SidebarExplorer({
     const isRoutine = kind === 'routine';
     const routineItem = isRoutine ? (item as RoutineSummary) : null;
     const triggerItem = isRoutine ? null : (item as TriggerSummary);
-    const dropKind: DropObjectKind = isRoutine ? routineItem!.kind : 'trigger';
+    const dropKind: DropObjectKind = isRoutine
+      ? resolveRoutineDropKind(engine, routineItem!)
+      : 'trigger';
     const def = item.definition || `-- ${dropKind.toUpperCase()} ${item.name}`;
+    const canDrop = !isRoutine || canDropRoutineObject(engine, routineItem);
     onOpenContextMenu(e.clientX, e.clientY, [
       {
         id: 'view-def',
@@ -518,14 +524,27 @@ export function SidebarExplorer({
           ]
         : []),
       { id: 'copy-name', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(item.name, item.name) },
-      {
-        id: 'drop',
-        label: t('Drop Object'),
-        danger: true,
-        disabled: readOnly,
-        dividerBefore: true,
-        onSelect: () => onDropObject(connId, db, schema, item.name, dropKind, triggerItem?.tableName),
-      },
+      ...(canDrop
+        ? [
+            {
+              id: 'drop',
+              label: t('Drop Object'),
+              danger: true,
+              disabled: readOnly,
+              dividerBefore: true,
+              onSelect: () =>
+                onDropObject(
+                  connId,
+                  db,
+                  schema,
+                  item.name,
+                  dropKind,
+                  triggerItem?.tableName,
+                  routineItem?.arguments,
+                ),
+            },
+          ]
+        : []),
     ]);
   };
 
@@ -874,7 +893,7 @@ export function SidebarExplorer({
                           })
                         }
                         onContextMenu={(e) =>
-                          openRoutineOrTriggerMenu(e, connId, session.activeDatabase, sch.name, rt, 'routine', readOnly)
+                          openRoutineOrTriggerMenu(e, connId, session.connection.engine, session.activeDatabase, sch.name, rt, 'routine', readOnly)
                         }
                       >
                         <Icon name="file-code" />
@@ -918,7 +937,7 @@ export function SidebarExplorer({
                           })
                         }
                         onContextMenu={(e) =>
-                          openRoutineOrTriggerMenu(e, connId, session.activeDatabase, sch.name, rt, 'routine', readOnly)
+                          openRoutineOrTriggerMenu(e, connId, session.connection.engine, session.activeDatabase, sch.name, rt, 'routine', readOnly)
                         }
                       >
                         <Icon name="play" />
@@ -963,7 +982,7 @@ export function SidebarExplorer({
                           })
                         }
                         onContextMenu={(e) =>
-                          openRoutineOrTriggerMenu(e, connId, session.activeDatabase, sch.name, tr, 'trigger', readOnly)
+                          openRoutineOrTriggerMenu(e, connId, session.connection.engine, session.activeDatabase, sch.name, tr, 'trigger', readOnly)
                         }
                       >
                         <Icon name="sparkles" />

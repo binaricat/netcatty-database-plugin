@@ -413,6 +413,15 @@ export interface MongoWorkbenchTabState extends BaseTab {
   error?: string;
 }
 
+export interface SchemaDiffTargetScope {
+  leftConnectionId: string;
+  leftDatabase: string;
+  leftSchema: string;
+  rightConnectionId: string;
+  rightDatabase: string;
+  rightSchema: string;
+}
+
 export interface SchemaDiffTabState extends BaseTab {
   kind: 'diff';
   mode: 'diff' | 'dump' | 'restore' | 'transfer';
@@ -423,6 +432,7 @@ export interface SchemaDiffTabState extends BaseTab {
   rightDatabase: string;
   rightSchema: string;
   diffResult: SchemaDiffResult | null;
+  diffScope?: SchemaDiffTargetScope | null;
   selectedItemIds: string[];
   dumpSql: string;
   dumpTables: string[];

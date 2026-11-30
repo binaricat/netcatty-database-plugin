@@ -17,6 +17,7 @@ import {
   buildRoutineExecutionSql,
   buildSequenceAlterSql,
   buildTriggerToggleSql,
+  canGenerateRoutineExecutionSql,
   parseRoutineParameters,
 } from '../../sql/routineSql';
 import { engineToMonacoLanguage, engineToSqlDialect } from '../sessionManager';
@@ -63,45 +64,69 @@ export function ObjectDefTab({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const isRoutine = tab.objectKind === 'function' || tab.objectKind === 'procedure';
+  const routineKind = tab.objectKind === 'procedure' ? 'procedure' : 'function';
   const isViewLike = tab.objectKind === 'view' || tab.objectKind === 'materialized_view';
+  const strippedDefHead = tab.definition.replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*/g, '').trim();
+  const isRoutineDdl =
+    /^(?:CREATE|ALTER)\s+(?:(?:OR\s+(?:REPLACE|ALTER)|DEFINER\s*=\s*\S+|TEMP(?:ORARY)?|TRANSIENT|SECURE|EXTERNAL|AGGREGATE|TABLE|SCALAR)\s+)*(?:FUNCTION|PROCEDURE|PROC)\b/i.test(
+      strippedDefHead,
+    );
+  const isBodyOnlyDef =
+    (isViewLike && !/^(?:CREATE|ALTER)\b/i.test(strippedDefHead)) ||
+    (isRoutine && !isRoutineDdl);
+  const canEditSource = !readOnly && !isBodyOnlyDef;
   const parsedParams = useMemo(
-    () => (isRoutine ? parseRoutineParameters(tab.arguments, dialect) : []),
-    [isRoutine, tab.arguments, dialect],
+    () => (isRoutine && (session.family !== 'http_sql' || tab.arguments !== undefined)
+      ? parseRoutineParameters(tab.arguments, dialect, session.connection.engine)
+      : []),
+    [isRoutine, session.family, session.connection.engine, tab.arguments, dialect],
   );
+  const canExecuteRoutine = isRoutine && canGenerateRoutineExecutionSql({
+    family: session.family,
+    engine: session.connection.engine,
+    kind: routineKind,
+    argumentsText: tab.arguments,
+    returnType: tab.returnType,
+    params: parsedParams,
+  });
 
   const generatedCallSql = useMemo(() => {
-    if (!isRoutine) return '';
+    if (!canExecuteRoutine) return '';
     return buildRoutineExecutionSql({
       dialect,
+      engine: session.connection.engine,
       db: tab.database,
       schema: tab.schema,
       name: tab.name,
-      kind: tab.objectKind === 'procedure' ? 'procedure' : 'function',
+      kind: routineKind,
+      returnType: tab.returnType,
       params: parsedParams,
       values: paramValues,
     });
-  }, [isRoutine, dialect, tab.database, tab.schema, tab.name, tab.objectKind, parsedParams, paramValues]);
+  }, [canExecuteRoutine, dialect, session.connection.engine, tab.database, tab.schema, tab.name, routineKind, tab.returnType, parsedParams, paramValues]);
 
   const runActionSql = async (sql: string, label: string) => {
     if (!onExecuteSql) {
       onOpenInQuery(sql);
-      return;
+      return false;
     }
     setSaving(true);
     setStatusMsg(null);
     try {
       await onExecuteSql(sql, label);
       setStatusMsg(`${label}: OK`);
+      return true;
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
   const handleSaveCompile = async () => {
-    if (readOnly || !draftDdl.trim()) return;
-    await runActionSql(draftDdl, `${t('Save & Compile')} ${tab.name}`);
+    if (!canEditSource || !draftDdl.trim()) return;
+    if (!await runActionSql(draftDdl, `${t('Save & Compile')} ${tab.name}`)) return;
     onUpdateTab?.({ definition: draftDdl, dirty: false });
     setEditing(false);
   };
@@ -153,7 +178,7 @@ export function ObjectDefTab({
               {t('Refresh MV')}
             </button>
           )}
-          {isRoutine && (
+          {canExecuteRoutine && (
             <button
               type="button"
               className={`ndb-btn ndb-btn-sm ${showExecPanel ? 'ndb-btn-primary' : 'ndb-btn-secondary'}`}
@@ -180,7 +205,7 @@ export function ObjectDefTab({
                     enable: nextEnable,
                   }),
                   nextEnable ? t('Enable Trigger') : t('Disable Trigger'),
-                ).then(() => onUpdateTab?.({ enabled: nextEnable }));
+                ).then((applied) => { if (applied) onUpdateTab?.({ enabled: nextEnable }); });
               }}
             >
               {tab.enabled === false ? t('Enable Trigger') : t('Disable Trigger')}
@@ -196,13 +221,13 @@ export function ObjectDefTab({
                 void runActionSql(
                   buildMysqlEventToggleSql(tab.database, tab.name, nextEnable),
                   nextEnable ? t('Enable Event') : t('Disable Event'),
-                ).then(() => onUpdateTab?.({ enabled: nextEnable }));
+                ).then((applied) => { if (applied) onUpdateTab?.({ enabled: nextEnable }); });
               }}
             >
               {tab.enabled === false ? t('Enable Event') : t('Disable Event')}
             </button>
           )}
-          {!readOnly && !editing && (
+          {canEditSource && !editing && (
             <button
               type="button"
               className="ndb-btn ndb-btn-secondary ndb-btn-sm"
@@ -214,7 +239,7 @@ export function ObjectDefTab({
               {t('Edit Source')}
             </button>
           )}
-          {!readOnly && editing && (
+          {canEditSource && editing && (
             <>
               <button
                 type="button"
@@ -262,7 +287,7 @@ export function ObjectDefTab({
       )}
 
       {/* Routine Execution Parameter Form */}
-      {isRoutine && showExecPanel && (
+      {canExecuteRoutine && showExecPanel && (
         <div className="ndb-inline-panel ndb-routine-exec">
           <div className="ndb-inline-panel-head">
             <strong>{`${t('Execute')} ${tab.objectKind === 'procedure' ? t('Procedure') : t('Function')}: ${tab.name}`}</strong>

@@ -314,7 +314,7 @@ async function mountWorkbenchHarness(): Promise<WorkbenchHarness> {
 
   const VIEW = 'com.binaricat.netcatty-database.workbench';
   const instanceId = 'issue-7-test';
-  const receivers = new Map<string, (msg: unknown) => void>();
+  const receivers = new Map<string, Set<(msg: unknown) => void>>();
   const storageMap = new Map<string, unknown>();
   const secretsMap = new Map<string, string>();
   const envListeners = new Set<(env: { locale: string; theme: 'dark' | 'light' }) => void>();
@@ -430,10 +430,17 @@ async function mountWorkbenchHarness(): Promise<WorkbenchHarness> {
     },
     views: {
       onDidReceiveMessage(id: string, listener: (msg: unknown) => void) {
-        receivers.set(id, listener);
+        let set = receivers.get(id);
+        if (!set) {
+          set = new Set();
+          receivers.set(id, set);
+        }
+        set.add(listener);
         return {
           dispose() {
-            receivers.delete(id);
+            const current = receivers.get(id);
+            current?.delete(listener);
+            if (current && current.size === 0) receivers.delete(id);
           },
         };
       },
@@ -452,7 +459,12 @@ async function mountWorkbenchHarness(): Promise<WorkbenchHarness> {
     VIEW,
     () => React.createElement(DatabaseWorkbench, { context, modalBridge }),
   );
-  const receive = (msg: Record<string, unknown>) => receivers.get(VIEW)?.({ instanceId, ...msg });
+  const receive = (msg: Record<string, unknown>) => {
+    const payload = { instanceId, ...msg };
+    for (const listener of [...(receivers.get(VIEW) ?? [])]) {
+      listener(payload);
+    }
+  };
 
   const text = (node: RemoteNode | { children: RemoteNode[] } = tree): string => {
     if ('type' in node && node.type === 3) return node.data ?? '';
@@ -786,4 +798,54 @@ test('Issue #7: Auto-Refresh setting is isolated per table tab and in-flight bro
     SqliteDriver.prototype.browseTable = origBrowse;
     await h.dispose();
   }
+});
+
+// Reuse the existing remote-DOM harness to exercise audit fixes through the registered UI.
+test('Stub audit: invalid replacement import clears previously parsed data and cannot report success', async () => {
+  const h = await mountWorkbenchHarness();
+  try {
+    await h.clickButton('Launch Sample SQLite');
+    await openSampleTable(h, 'customers');
+    const files = [
+      { name: 'valid.csv', data: new TextEncoder().encode('name,email,tier\nImport User,import@example.com,pro') },
+      { name: 'invalid.json', data: new TextEncoder().encode('{broken') },
+    ];
+    h.context.ui.openFile = async () => ({ cancelled: false, ...files.shift()! }) as never;
+    await h.clickButton('Import', true);
+    await h.settle(() => Boolean(h.find((n) => n.element === 'button' && h.text(n).includes('Choose File'))), 'Import drawer');
+    await h.clickButton('Choose File');
+    await h.settle(() => h.text(h.tree).includes('1 rows parsed'), 'CSV parsed');
+    await h.clickButton('Choose File');
+    await h.settle(() => Boolean(h.find((n) => n.attributes?.role === 'alert')), 'Invalid JSON error');
+    assert.equal(h.text(h.tree).includes('rows parsed'), false);
+    const importButton = h.find((n) => n.element === 'button' && h.text(n).trim() === 'Import SQL');
+    assert.ok(importButton);
+    assert.ok(Object.hasOwn(importButton.attributes ?? {}, 'disabled'));
+  } finally { await h.dispose(); }
+});
+
+test('Stub audit: failed object compilation retains the editable source and error', async () => {
+  const h = await mountWorkbenchHarness();
+  try {
+    await h.clickButton('Launch Sample SQLite');
+    await h.settle(() => Boolean(h.find((n) => n.attributes?.['data-plugin-widget'] === 'code-editor')), 'SQL editor');
+    const editor = () => h.find((n) => n.attributes?.['data-plugin-widget'] === 'code-editor')!;
+    await h.fireEvent(editor(), { type: 'widget', widgetEvent: 'change', detail: { value: 'CREATE VIEW audit_view AS SELECT 1 AS id' } });
+    await h.clickButton('Run', true);
+    await h.settle(() => Boolean(h.find((n) => n.element === 'button' && h.text(n).startsWith('Views'))), 'Views metadata');
+    await h.clickButton('Views');
+    await h.settle(() => Boolean(h.find((n) => n.element === 'button' && h.text(n) === 'audit_view')), 'Created view');
+    const view = h.find((n) => n.element === 'button' && h.text(n) === 'audit_view')!;
+    await h.fireEvent(view, { type: 'contextmenu', clientX: 10, clientY: 10 });
+    await h.clickButton('View DDL', true);
+    await h.settle(() => Boolean(h.find((n) => n.element === 'button' && h.text(n) === 'Edit Source')), 'Definition tab');
+    await h.clickButton('Edit Source', true);
+    await h.fireEvent(editor(), { type: 'widget', widgetEvent: 'change', detail: { value: 'THIS IS INVALID SQL' } });
+    await h.clickButton('Save & Compile', true);
+    await h.settle(() => h.text(h.tree).includes('syntax error'), 'Compile error');
+    assert.ok(h.find((n) => n.element === 'button' && h.text(n) === 'Save & Compile'), 'Editor remains open after failure');
+    const props = JSON.parse(editor().attributes!['data-plugin-widget-props']!);
+    assert.equal(props.value, 'THIS IS INVALID SQL');
+    assert.equal(props.readOnly, false);
+  } finally { await h.dispose(); }
 });

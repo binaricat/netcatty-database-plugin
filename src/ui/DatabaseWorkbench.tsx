@@ -37,14 +37,15 @@ import {
   type QueryResultSet,
   type RedisDriver,
   type RelationalDriver,
-  type SchemaSnapshot,
   type SearchDriver,
   type SqlDialect,
   type TableStructure,
   type TableStructureDiff,
 } from '../drivers/types';
-import { buildDropObjectSql, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
-import { classifySqlRisk } from '../sql/riskClassifier';
+import { joinSqlScriptStatements, quoteIdent, quoteSqlLiteral } from '../drivers/sqlDialect';
+import { buildEngineDropObjectSql } from '../sql/routineSql';
+import { diffSourceToTarget, loadSchemaSnapshotForDiff } from '../sql/schemaDiff';
+import { classifySqlRisk, evaluateExplainRiskGuard } from '../sql/riskClassifier';
 import { formatSql } from '../sql/formatter';
 import { extractSqlParameters } from '../sql/parameters';
 import { exportConnectionsJson, importConnectionsJson } from './connectionTransfer';
@@ -105,6 +106,12 @@ import type {
   BiExportSvgDetail,
 } from '../bi/types';
 import { exportConnectionUri } from './uriParser';
+import {
+  DATABASE_WORKBENCH_VIEW_ID,
+  parseWorkbenchActivateMessage,
+  takePendingSqliteBytes,
+} from './viewOpen';
+import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from './multiDatabaseQuery';
 import type { CommandPaletteItem } from './components/CommandPalette';
 import { EngineIcon, EnvColorDot, resolveThemeVariant } from './components/EngineBadge';
 import { SidebarExplorer } from './components/SidebarExplorer';
@@ -144,6 +151,35 @@ const HistorySnippetsDrawer = lazy(() => import('./components/AuxDrawers').then(
 const ImportWizardDrawer = lazy(() => import('./components/AuxDrawers').then((m) => ({ default: m.ImportWizardDrawer })));
 const SqlParameterDrawer = lazy(() => import('./components/AuxDrawers').then((m) => ({ default: m.SqlParameterDrawer })));
 const SqlPreviewDrawer = lazy(() => import('./components/AuxDrawers').then((m) => ({ default: m.SqlPreviewDrawer })));
+
+export function matchesObjectDefTab(
+  item: Pick<
+    ObjectDefTabState,
+    'connectionId' | 'objectKind' | 'database' | 'schema' | 'name' | 'arguments' | 'tableName'
+  >,
+  connectionId: string,
+  obj: Pick<
+    ObjectDefTabState,
+    'objectKind' | 'database' | 'schema' | 'name' | 'arguments' | 'tableName'
+  >,
+): boolean {
+  if (
+    item.connectionId !== connectionId ||
+    item.objectKind !== obj.objectKind ||
+    item.database !== obj.database ||
+    item.schema !== obj.schema ||
+    item.name !== obj.name
+  ) {
+    return false;
+  }
+  if (obj.objectKind === 'function' || obj.objectKind === 'procedure') {
+    return item.arguments === obj.arguments;
+  }
+  if (obj.objectKind === 'trigger') {
+    return (item.tableName ?? '') === (obj.tableName ?? '');
+  }
+  return true;
+}
 
 function isSqliteExportableDriver(
   drv: unknown,
@@ -686,11 +722,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     ) => {
       const existing = tabsRef.current.find(
         (item): item is ObjectDefTabState =>
-          item.kind === 'objectDef' &&
-          item.connectionId === connectionId &&
-          item.objectKind === obj.objectKind &&
-          item.schema === obj.schema &&
-          item.name === obj.name,
+          item.kind === 'objectDef' && matchesObjectDefTab(item, connectionId, obj),
       );
       if (existing) {
         activeTabIdRef.current = existing.id;
@@ -1777,6 +1809,49 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     return () => modalBridge.setSaveHandler(null);
   }, [modalBridge, handleSaveConnection]);
 
+  const connectToRef = useRef(connectTo);
+  connectToRef.current = connectTo;
+
+  // Handle host-delivered view activation (`views.open({ viewId, params })`) for
+  // both freshly mounted and retained workbench instances without requiring modalBridge.
+  useEffect(() => {
+    if (!context.views || typeof context.views.onDidReceiveMessage !== 'function') {
+      return;
+    }
+    let disposed = false;
+    const sub = context.views.onDidReceiveMessage(DATABASE_WORKBENCH_VIEW_ID, (message) => {
+      const req = parseWorkbenchActivateMessage(message);
+      if (!req) return;
+      void (async () => {
+        const loaded = await storage.loadConnections();
+        if (disposed) return;
+        if (loaded.length > 0 || connectionsRef.current.length === 0) {
+          connectionsRef.current = loaded;
+          setConnections(loaded);
+        }
+        const target =
+          loaded.find((c) => c.id === req.connectionId) ??
+          connectionsRef.current.find((c) => c.id === req.connectionId);
+        if (!target) {
+          notify('warning', `Connection not found: ${req.connectionId}`);
+          return;
+        }
+        if (sessionsRef.current[target.id]) {
+          updateSession(target.id, (cur) => ({ ...cur, connection: target }));
+        }
+        const pendingBytes = takePendingSqliteBytes(req.connectionId);
+        if (pendingBytes) {
+          sqliteBytesRef.current.set(req.connectionId, pendingBytes);
+        }
+        await connectToRef.current(target, undefined, pendingBytes);
+      })();
+    });
+    return () => {
+      disposed = true;
+      sub.dispose();
+    };
+  }, [context.views, notify, storage, updateSession]);
+
   // Export & Import Connections JSON / DBeaver data-sources.json (P1-5)
   const handleExportConnections = useCallback(async () => {
     try {
@@ -2130,6 +2205,98 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     },
     [checkDisconnect, loadSchemaForSession, markSqliteDirty, notify, storage, t, updateTab],
   );
+
+  // Execute EXPLAIN / EXPLAIN ANALYZE with Read-Only block and Destructive confirmation whenever the plan executes SQL.
+  const handleExplainSqlTab = useCallback(
+    async (
+      tabId: string,
+      sqlToExplain: string,
+      analyze: boolean,
+      opts?: { skipConfirm?: boolean },
+    ) => {
+      const tab = tabsRef.current.find((item): item is SqlQueryTabState => item.id === tabId && item.kind === 'sql');
+      if (!tab || !sqlToExplain.trim()) return;
+      const sess = sessionsRef.current[tab.connectionId];
+      if (!sess || !isRelationalDriver(sess.driver)) return;
+
+      const guard = evaluateExplainRiskGuard({
+        sql: sqlToExplain,
+        dialect: tab.dialect,
+        engine: sess.connection.engine,
+        analyze,
+        readOnly: Boolean(sess.connection.readOnly),
+        skipConfirm: opts?.skipConfirm,
+      });
+
+      if (guard.action === 'block_readonly') {
+        const blockedMsg = t('Read-only connection: write operation blocked');
+        notify('warning', blockedMsg);
+        updateTab<SqlQueryTabState>(tabId, {
+          activeResultTab: 'messages',
+          messages: [...tab.messages.slice(-40), { time: Date.now(), level: 'warning', text: blockedMsg, sql: sqlToExplain }],
+        });
+        return;
+      }
+
+      if (guard.action === 'confirm_destructive') {
+        setDrawer({
+          kind: 'confirmSql',
+          target: {
+            title: `${sess.connection.name} · ${tab.database} (EXPLAIN ANALYZE)`,
+            sql: sqlToExplain,
+            dialect: tab.dialect,
+            assessment: guard.risk,
+            onConfirm: async () => {
+              await handleExplainSqlTab(tabId, sqlToExplain, analyze, { skipConfirm: true });
+            },
+          },
+        });
+        return;
+      }
+
+      updateTab<SqlQueryTabState>(tabId, { running: true });
+      try {
+        const plan = await sess.driver.explain(sqlToExplain, analyze);
+        updateTab<SqlQueryTabState>(tabId, {
+          running: false,
+          explainResult: plan,
+          activeResultTab: 'explain',
+        });
+        if (guard.executesStatement && /^\s*(?:CREATE|ALTER|DROP|RENAME|TRUNCATE)\b/i.test(sqlToExplain)) {
+          void loadSchemaForSession(sess.connectionId, tab.database, tab.schema, true);
+        }
+      } catch (err) {
+        checkDisconnect(sess.connectionId, err);
+        updateTab<SqlQueryTabState>(tabId, {
+          running: false,
+          activeResultTab: 'messages',
+          messages: [
+            ...tab.messages,
+            { time: Date.now(), level: 'error', text: err instanceof Error ? err.message : String(err), sql: sqlToExplain },
+          ],
+        });
+      }
+    },
+    [checkDisconnect, loadSchemaForSession, notify, t, updateTab],
+  );
+
+  // Keep transaction state consistent across tabs sharing one driver session.
+  const handleTransaction = useCallback(async (connectionId: string, action: 'begin' | 'commit' | 'rollback') => {
+    const sess = sessionsRef.current[connectionId];
+    if (!sess || !isRelationalDriver(sess.driver)) return;
+    try {
+      if (action === 'begin') await sess.driver.beginTransaction();
+      else if (action === 'commit') await sess.driver.commitTransaction();
+      else await sess.driver.rollbackTransaction();
+      if (action === 'commit') markSqliteDirty(connectionId);
+      const inTransaction = sess.driver.inTransaction;
+      setTabs((prev) => prev.map((tab) => tab.connectionId === connectionId && tab.kind === 'sql'
+        ? { ...tab, inTransaction } : tab));
+      notify('success', `Transaction ${action}`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : String(err));
+    }
+  }, [markSqliteDirty, notify]);
 
   // Export helper
   const handleExportDataset = useCallback(
@@ -2754,17 +2921,20 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             </span>
           )}
 
-          {/* Read-Only Safe Mode compact toggle */}
+          {/* Read-Only / Writable compact session control */}
           {activeSession && (
             <button
               type="button"
-              className={`ndb-btn ndb-btn-sm ndb-topbar-compact-btn ${activeSession.connection.readOnly ? 'ndb-btn-amber' : 'ndb-btn-ghost'}`}
+              className={`ndb-rw-toggle ${activeSession.connection.readOnly ? 'is-readonly' : 'is-writable'}`}
+              aria-pressed={Boolean(activeSession.connection.readOnly)}
               title={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
               aria-label={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
               onClick={() => handleToggleReadOnly(activeSession.connectionId)}
             >
-              <Icon name="shield" />
-              {activeSession.connection.readOnly ? 'RO' : 'RW'}
+              <Icon name={activeSession.connection.readOnly ? 'lock' : 'unlock'} />
+              <span className="ndb-rw-toggle-label">
+                {activeSession.connection.readOnly ? t('Read-Only') : t('Writable')}
+              </span>
             </button>
           )}
 
@@ -3361,15 +3531,33 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   },
                 });
               }}
-              onDropObject={(connectionId, database, schema, name, kind, tableName) => {
+              onDropObject={(connectionId, database, schema, name, kind, tableName, routineSignature) => {
                 const sess = sessionsRef.current[connectionId];
                 if (!sess || !isRelationalDriver(sess.driver)) return;
                 if (sess.connection.readOnly) {
                   notify('warning', t('Read-only connection: write operation blocked'));
                   return;
                 }
-                const dialect = engineToSqlDialect(sess.connection.engine);
-                const dropSql = buildDropObjectSql(dialect, database, schema, name, kind, false, tableName);
+                const dialect =
+                  (sess.driver as RelationalDriver & { dialect?: SqlDialect }).dialect ??
+                  engineToSqlDialect(sess.connection.engine);
+                let dropSql: string;
+                try {
+                  dropSql = buildEngineDropObjectSql({
+                    dialect,
+                    engine: sess.connection.engine,
+                    db: database,
+                    schema,
+                    name,
+                    kind,
+                    cascade: false,
+                    tableName,
+                    routineSignature,
+                  });
+                } catch (err) {
+                  notify('warning', err instanceof Error ? err.message : String(err));
+                  return;
+                }
                 setDrawer({
                   kind: 'sqlPreview',
                   target: {
@@ -3381,7 +3569,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     danger: true,
                     onConfirm: async () => {
                       const drv = sess.driver as RelationalDriver;
-                      await drv.dropObject(database, schema, name, kind, false, tableName);
+                      await drv.dropObject(database, schema, name, kind, false, tableName, routineSignature);
                       markSqliteDirty(connectionId);
                       notify('success', `Dropped ${kind.replaceAll('_', ' ')} ${name}`);
                       if (kind === 'database') {
@@ -3575,28 +3763,14 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                         notify('warning', t('Read-only connection: write operation blocked'));
                         return;
                       }
-                      const origDb = activeSession.activeDatabase;
-                      const combinedResults: QueryResultSet[] = [];
                       const msgs = [...activeTab.messages];
                       updateTab<SqlQueryTabState>(activeTab.id, { running: true });
                       try {
-                        for (const targetDb of databases) {
-                          if (activeSession.driver.switchDatabase && targetDb !== activeSession.activeDatabase) {
-                            await activeSession.driver.switchDatabase(targetDb);
-                          }
-                          const res = await activeSession.driver.query(sql, { database: targetDb });
-                          for (const r of res.results) {
-                            combinedResults.push({ ...r, sql: `[${targetDb}] ${r.sql}` });
-                          }
-                          msgs.push({
-                            time: Date.now(),
-                            level: 'success',
-                            text: `[${targetDb}] ${res.results.length} result set(s) in ${res.totalExecutionMs} ms`,
-                          });
-                        }
-                        if (activeSession.driver.switchDatabase && origDb) {
-                          await activeSession.driver.switchDatabase(origDb).catch(() => {});
-                        }
+                        const { results: combinedResults, messages } = await executeMultiDatabaseQuery(
+                          activeSession.driver, sql, databases, activeSession.activeDatabase,
+                        );
+                        msgs.push(...messages.map((text) => ({ time: Date.now(), level: 'success' as const, text })));
+                        if (classifySqlRisk(sql, activeTab.dialect).isWrite) markSqliteDirty(activeSession.connectionId);
                         updateTab<SqlQueryTabState>(activeTab.id, {
                           running: false,
                           results: combinedResults,
@@ -3604,11 +3778,20 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                           messages: msgs,
                         });
                       } catch (err) {
+                        const completedMessages = err instanceof MultiDatabaseQueryError
+                          ? err.messages.map((text) => ({ time: Date.now(), level: 'success' as const, text }))
+                          : [];
+                        const completedResults = err instanceof MultiDatabaseQueryError ? err.results : undefined;
+                        if (completedMessages.length > 0 && classifySqlRisk(sql, activeTab.dialect).isWrite) {
+                          markSqliteDirty(activeSession.connectionId);
+                        }
                         updateTab<SqlQueryTabState>(activeTab.id, {
                           running: false,
+                          ...(completedResults && completedResults.length > 0 ? { results: completedResults } : {}),
                           activeResultTab: 'messages',
                           messages: [
                             ...msgs,
+                            ...completedMessages,
                             { time: Date.now(), level: 'error', text: err instanceof Error ? err.message : String(err), sql },
                           ],
                         });
@@ -3616,9 +3799,10 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     }}
                     onCancel={() => {
                       if (isRelationalDriver(activeSession.driver)) {
-                        void activeSession.driver.cancelQuery().catch(() => {});
+                        void activeSession.driver.cancelQuery().catch((err) => {
+                          notify('error', err instanceof Error ? err.message : String(err));
+                        });
                       }
-                      updateTab<SqlQueryTabState>(activeTab.id, { running: false });
                     }}
                     onFormat={(sql) =>
                       updateTab<SqlQueryTabState>(activeTab.id, {
@@ -3626,52 +3810,15 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                         dirty: true,
                       })
                     }
-                    onExplain={async (sql, analyze) => {
-                      if (!isRelationalDriver(activeSession.driver)) return;
-                      updateTab<SqlQueryTabState>(activeTab.id, { running: true });
-                      try {
-                        const plan = await activeSession.driver.explain(sql, analyze);
-                        updateTab<SqlQueryTabState>(activeTab.id, {
-                          running: false,
-                          explainResult: plan,
-                          activeResultTab: 'explain',
-                        });
-                      } catch (err) {
-                        checkDisconnect(activeSession.connectionId, err);
-                        updateTab<SqlQueryTabState>(activeTab.id, {
-                          running: false,
-                          activeResultTab: 'messages',
-                          messages: [
-                            ...activeTab.messages,
-                            { time: Date.now(), level: 'error', text: err instanceof Error ? err.message : String(err), sql },
-                          ],
-                        });
-                      }
-                    }}
+                    onExplain={(sql, analyze) => void handleExplainSqlTab(activeTab.id, sql, analyze)}
                     onToggleTxMode={() =>
                       updateTab<SqlQueryTabState>(activeTab.id, {
                         txMode: activeTab.txMode === 'auto' ? 'manual' : 'auto',
                       })
                     }
-                    onBeginTx={async () => {
-                      if (!isRelationalDriver(activeSession.driver)) return;
-                      await activeSession.driver.beginTransaction();
-                      updateTab<SqlQueryTabState>(activeTab.id, { inTransaction: true });
-                      notify('info', 'Transaction started (BEGIN)');
-                    }}
-                    onCommitTx={async () => {
-                      if (!isRelationalDriver(activeSession.driver)) return;
-                      await activeSession.driver.commitTransaction();
-                      markSqliteDirty(activeSession.connectionId);
-                      updateTab<SqlQueryTabState>(activeTab.id, { inTransaction: false });
-                      notify('success', 'Transaction committed');
-                    }}
-                    onRollbackTx={async () => {
-                      if (!isRelationalDriver(activeSession.driver)) return;
-                      await activeSession.driver.rollbackTransaction();
-                      updateTab<SqlQueryTabState>(activeTab.id, { inTransaction: false });
-                      notify('warning', 'Transaction rolled back');
-                    }}
+                    onBeginTx={() => void handleTransaction(activeSession.connectionId, 'begin')}
+                    onCommitTx={() => void handleTransaction(activeSession.connectionId, 'commit')}
+                    onRollbackTx={() => void handleTransaction(activeSession.connectionId, 'rollback')}
                     onOpenSqlFile={async () => {
                       const res = await context.ui.openFile({
                         title: 'Open SQL Script',
@@ -3884,39 +4031,49 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     onReload={() => void reloadStructureTab(activeTab.id)}
                     onPreviewAlter={(diff: TableStructureDiff) => {
                       if (!isRelationalDriver(activeSession.driver)) return;
-                      const stmts =
-                        isSqliteExportableDriver(activeSession.driver)
-                          ? activeSession.driver.generateAlterTableDdl(
-                              activeTab.database,
-                              activeTab.schema,
-                              activeTab.table,
-                              diff,
-                              activeTab.structure ?? undefined,
-                            )
-                          : activeSession.driver.generateAlterTableDdl(
-                              activeTab.database,
-                              activeTab.schema,
-                              activeTab.table,
-                              diff,
-                            );
-                      setDrawer({
-                        kind: 'sqlPreview',
-                        target: {
-                          title: `ALTER TABLE ${activeTab.table}`,
-                          subtitle: `${stmts.length} DDL statement(s)`,
-                          sql: stmts.join('\n\n') || '-- No DDL changes',
-                          dialect: engineToSqlDialect(activeSession.connection.engine),
-                          confirmLabel: t('Apply Changes'),
-                          onConfirm: async () => {
-                            await (activeSession.driver as RelationalDriver).applyBatchMutations(stmts);
-                            markSqliteDirty(activeSession.connectionId);
-                            updateTab<StructureDesignerTabState>(activeTab.id, { pendingDiff: {}, dirty: false });
-                            notify('success', `Altered table ${activeTab.table}`);
-                            await reloadStructureTab(activeTab.id);
-                            void loadSchemaForSession(activeTab.connectionId, activeTab.database, activeTab.schema, true);
+                      try {
+                        const stmts =
+                          isSqliteExportableDriver(activeSession.driver)
+                            ? activeSession.driver.generateAlterTableDdl(
+                                activeTab.database,
+                                activeTab.schema,
+                                activeTab.table,
+                                diff,
+                                activeTab.structure ?? undefined,
+                              )
+                            : activeSession.driver.generateAlterTableDdl(
+                                activeTab.database,
+                                activeTab.schema,
+                                activeTab.table,
+                                diff,
+                              );
+                        if (!stmts.length) throw new Error('No supported DDL changes were generated.');
+                        const previewDialect = engineToSqlDialect(activeSession.connection.engine);
+                        setDrawer({
+                          kind: 'sqlPreview',
+                          target: {
+                            title: `ALTER TABLE ${activeTab.table}`,
+                            subtitle: `${stmts.length} DDL statement(s)`,
+                            sql: joinSqlScriptStatements(stmts, previewDialect, '\n\n') || '-- No DDL changes',
+                            dialect: previewDialect,
+                            confirmLabel: t('Apply Changes'),
+                            onConfirm: async () => {
+                              if (activeSession.connection.readOnly) throw new Error(t('Read-only connection: write operation blocked'));
+                              await (activeSession.driver as RelationalDriver).applyBatchMutations(stmts);
+                              markSqliteDirty(activeSession.connectionId);
+                              updateTab<StructureDesignerTabState>(activeTab.id, {
+                                table: diff.renameTableTo || activeTab.table,
+                                title: `${diff.renameTableTo || activeTab.table} (Structure)`, pendingDiff: {}, dirty: false,
+                              });
+                              notify('success', `Altered table ${activeTab.table}`);
+                              setTimeout(() => void reloadStructureTab(activeTab.id), 0);
+                              void loadSchemaForSession(activeTab.connectionId, activeTab.database, activeTab.schema, true);
+                            },
                           },
-                        },
-                      });
+                        });
+                      } catch (err) {
+                        notify('error', err instanceof Error ? err.message : String(err));
+                      }
                     }}
                     onApplyAlter={async (diff: TableStructureDiff) => {
                       if (!isRelationalDriver(activeSession.driver)) return;
@@ -3941,6 +4098,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                                 activeTab.table,
                                 diff,
                               );
+                        if (!stmts.length) throw new Error('No supported DDL changes were generated.');
                         await activeSession.driver.applyBatchMutations(stmts);
                         markSqliteDirty(activeSession.connectionId);
                         const nextTableName = diff.renameTableTo || activeTab.table;
@@ -4249,37 +4407,51 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                       const leftSess = sessionsRef.current[activeTab.leftConnectionId] ?? activeSession;
                       const rightSess = sessionsRef.current[activeTab.rightConnectionId] ?? activeSession;
                       if (!isRelationalDriver(leftSess.driver) || !isRelationalDriver(rightSess.driver)) return;
-                      updateTab<SchemaDiffTabState>(activeTab.id, { loading: true, error: undefined });
+                      const diffScope = {
+                        leftConnectionId: leftSess.connectionId,
+                        leftDatabase: activeTab.leftDatabase || leftSess.activeDatabase,
+                        leftSchema: activeTab.leftSchema,
+                        rightConnectionId: rightSess.connectionId,
+                        rightDatabase: activeTab.rightDatabase || rightSess.activeDatabase,
+                        rightSchema: activeTab.rightSchema,
+                      };
+                      updateTab<SchemaDiffTabState>(activeTab.id, {
+                        loading: true,
+                        error: undefined,
+                        diffResult: null,
+                        diffScope: null,
+                        selectedItemIds: [],
+                      });
                       try {
-                        const loadSnap = async (sess: ActiveSession, db: string, sch: string): Promise<SchemaSnapshot> => {
-                          const drv = sess.driver as RelationalDriver;
-                          const [tbls, views, routines, triggers, sequences] = await Promise.all([
-                            drv.listTables(db, sch),
-                            drv.listViews(db, sch).catch(() => []),
-                            drv.listRoutines(db, sch).catch(() => []),
-                            drv.listTriggers(db, sch).catch(() => []),
-                            drv.listSequences ? drv.listSequences(db, sch).catch(() => []) : Promise.resolve([]),
-                          ]);
-                          const structs = await Promise.all(tbls.map((tb) => drv.getTableStructure(db, sch, tb.name)));
-                          return {
-                            dialect: engineToSqlDialect(sess.connection.engine),
-                            database: db,
-                            schema: sch,
-                            tables: structs,
-                            views,
-                            routines,
-                            triggers,
-                            sequences,
-                          };
-                        };
                         const [leftSnap, rightSnap] = await Promise.all([
-                          loadSnap(leftSess, activeTab.leftDatabase || leftSess.activeDatabase, activeTab.leftSchema),
-                          loadSnap(rightSess, activeTab.rightDatabase || rightSess.activeDatabase, activeTab.rightSchema),
+                          loadSchemaSnapshotForDiff(
+                            leftSess.driver as RelationalDriver,
+                            engineToSqlDialect(leftSess.connection.engine),
+                            diffScope.leftDatabase,
+                            diffScope.leftSchema,
+                          ),
+                          loadSchemaSnapshotForDiff(
+                            rightSess.driver as RelationalDriver,
+                            engineToSqlDialect(rightSess.connection.engine),
+                            diffScope.rightDatabase,
+                            diffScope.rightSchema,
+                          ),
                         ]);
-                        const diffResult = (rightSess.driver as RelationalDriver).diffSchemas(leftSnap, rightSnap);
+                        const diffResult = diffSourceToTarget(
+                          rightSess.driver as RelationalDriver,
+                          leftSnap,
+                          rightSnap,
+                        );
+                        if (diffResult.skippedMetadata && diffResult.skippedMetadata.length > 0) {
+                          notify(
+                            'warning',
+                            `Skipped comparing ${diffResult.skippedMetadata.join(', ')} because metadata could not be loaded.`,
+                          );
+                        }
                         updateTab<SchemaDiffTabState>(activeTab.id, {
                           loading: false,
                           diffResult,
+                          diffScope,
                           selectedItemIds: diffResult.items.map((item) => item.id),
                         });
                       } catch (err) {
@@ -4290,19 +4462,35 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                       }
                     }}
                     onApplySelectedDiff={(statements) => {
-                      const targetSess = sessionsRef.current[activeTab.rightConnectionId] ?? activeSession;
-                      if (!isRelationalDriver(targetSess.driver) || statements.length === 0) return;
+                      const scope = activeTab.diffScope;
+                      const leftSess = sessionsRef.current[activeTab.leftConnectionId] ?? activeSession;
+                      const rightSess = sessionsRef.current[activeTab.rightConnectionId] ?? activeSession;
+                      const scopeMatches =
+                        Boolean(scope) &&
+                        scope!.leftConnectionId === leftSess.connectionId &&
+                        scope!.leftDatabase === (activeTab.leftDatabase || leftSess.activeDatabase) &&
+                        scope!.leftSchema === activeTab.leftSchema &&
+                        scope!.rightConnectionId === rightSess.connectionId &&
+                        scope!.rightDatabase === (activeTab.rightDatabase || rightSess.activeDatabase) &&
+                        scope!.rightSchema === activeTab.rightSchema;
+                      if (!scope || !scopeMatches) {
+                        notify('warning', 'Source or target selection changed since this schema diff ran. Run Compare Schemas again before applying.');
+                        return;
+                      }
+                      const targetSess = sessionsRef.current[scope.rightConnectionId];
+                      if (!targetSess || !isRelationalDriver(targetSess.driver) || statements.length === 0) return;
                       if (targetSess.connection.readOnly) {
                         notify('warning', t('Read-only connection: write operation blocked'));
                         return;
                       }
+                      const targetDialect = engineToSqlDialect(targetSess.connection.engine);
                       setDrawer({
                         kind: 'sqlPreview',
                         target: {
                           title: `Apply Migration → ${targetSess.connection.name}`,
                           subtitle: `${statements.length} statement(s)`,
-                          sql: statements.join('\n\n'),
-                          dialect: engineToSqlDialect(targetSess.connection.engine),
+                          sql: joinSqlScriptStatements(statements, targetDialect, '\n\n'),
+                          dialect: targetDialect,
                           confirmLabel: t('Apply Selected'),
                           danger: true,
                           onConfirm: async () => {
@@ -4311,8 +4499,8 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                             notify('success', `Applied ${statements.length} migration statement(s)`);
                             void loadSchemaForSession(
                               targetSess.connectionId,
-                              activeTab.rightDatabase || targetSess.activeDatabase,
-                              activeTab.rightSchema,
+                              scope.rightDatabase,
+                              scope.rightSchema,
                               true,
                             );
                           },
@@ -4334,6 +4522,9 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                           loading: false,
                           dumpSql,
                         });
+                        if (/^-- WARNING: SQL dump data is TRUNCATED/m.test(dumpSql)) {
+                          notify('warning', 'SQL dump reached the row cap for one or more tables; check WARNING comments in the dump.');
+                        }
                       } catch (err) {
                         updateTab<SchemaDiffTabState>(activeTab.id, {
                           loading: false,
@@ -4397,6 +4588,8 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                           tgtSess.driver,
                           activeTab.transferTables,
                           {
+                            sourceConnectionId: srcSess.connectionId,
+                            targetConnectionId: tgtSess.connectionId,
                             sourceDatabase: activeTab.leftDatabase || srcSess.activeDatabase,
                             sourceSchema: activeTab.leftSchema,
                             targetDatabase: activeTab.rightDatabase || tgtSess.activeDatabase,
@@ -4433,7 +4626,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                       });
                       if (!res.cancelled) notify('success', `Saved ${res.name}`);
                     }}
-                    onOpenInQuery={(sql) => openSqlTab(activeTab.connectionId, sql, 'Migration / Dump')}
+                    onOpenInQuery={(sql, targetConnId) => openSqlTab(targetConnId || activeTab.connectionId, sql, 'Migration / Dump')}
                     onShortcut={handleWidgetShortcut}
                   />
                 ) : activeTab.kind === 'mq' && isMqDriver(activeSession.driver) ? (

@@ -351,7 +351,11 @@ test('Iteration 2: mq routes to Pulsar and gbase8c routes to PostgreSQL wire dri
   assert.equal(gbConn.variant, 'gbase-8c-pg');
   const gbCfg = buildDriverConfig(gbConn, 'pw');
   assert.equal(gbCfg.variant, 'gbase-8c-pg');
-  assert.throws(() => buildDriverConfig({ ...gbConn, variant: 'gbase-8c' }, 'pw'), /not packaged yet/i);
+  assert.throws(() => buildDriverConfig({ ...gbConn, variant: 'gbase-8c' }, 'pw'), /not packaged|no longer supported/i);
+  assert.throws(
+    () => buildDriverConfig({ ...gbConn, engine: 'oracle' as unknown as import('../src/driverRegistry').DriverId }, 'pw'),
+    /not supported/i,
+  );
 
   assert.equal(makeDefaultConnection('cloudflare-d1').tlsMode, 'require');
   assert.equal(makeDefaultConnection('databricks').tlsMode, 'require');
@@ -465,7 +469,7 @@ test('Iteration 2: ConnectionDrawer exposes messaging category, cloud/MQ fields,
   assert.match(pickerHtml, /Messaging \/ MQ/);
   const renderedTiles = (pickerHtml.match(/class="ndb-engine-tile(?:\s|")/g) ?? []).length;
   assert.equal(renderedTiles > 0 && renderedTiles <= 24, true, `expected <= 24 bounded tiles, got ${renderedTiles}`);
-  assert.match(pickerHtml, /1–24 \/ 113/);
+  assert.match(pickerHtml, /1–24 \/ 76/);
   assert.equal(Buffer.byteLength(pickerHtml, 'utf8') < 25000, true, 'picker markup must stay well below host-ui 128 KiB JSON budget');
 
   const renderFormFor = (engine: import('../src/driverRegistry').DriverId) =>
@@ -485,8 +489,13 @@ test('Iteration 2: ConnectionDrawer exposes messaging category, cloud/MQ fields,
   assert.match(renderFormFor('dynamodb'), /Region/);
   assert.match(renderFormFor('rabbitmq'), /Virtual Host/);
   assert.match(renderFormFor('mongodb-legacy'), /Auth Source/);
+  const gaussHtml = renderFormFor('gaussdb');
+  assert.match(gaussHtml, /Protocol Variant/);
+  assert.match(gaussHtml, /GaussDB DWS/);
+  assert.match(gaussHtml, /GaussDB for MySQL/);
+  assert.doesNotMatch(gaussHtml, /gaussdb-native|M-compatible/);
   const gbaseHtml = renderFormFor('gbase8c');
-  assert.match(gbaseHtml, /Protocol Variant/);
-  assert.match(gbaseHtml, /GBase 8c \/ PG-compatible mode/);
+  assert.match(gbaseHtml, /POSTGRES wire protocol/);
+  assert.doesNotMatch(gbaseHtml, /GBase 8a|GBase 8s/);
   assert.equal(/<svg\b|<canvas\b/i.test(gbaseHtml), false);
 });

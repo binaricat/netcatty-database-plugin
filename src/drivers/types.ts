@@ -438,6 +438,7 @@ export interface ViewSummary {
   schema: string;
   database: string;
   definition?: string;
+  readOnlyDefinition?: boolean;
   isMaterialized?: boolean;
   comment?: string;
 }
@@ -643,6 +644,8 @@ export interface DatabaseUserSummary {
 export interface ColumnStructure {
   name: string;
   dataType: string;
+  /** Original declared SQL type (may be empty string for untyped SQLite columns). */
+  declaredDataType?: string;
   nullable: boolean;
   defaultValue: string | null;
   isPrimaryKey: boolean;
@@ -664,6 +667,8 @@ export interface IndexStructure {
   primary: boolean;
   type?: string;
   predicate?: string | null;
+  partial?: boolean;
+  hasExpressions?: boolean;
   definition?: string | null;
 }
 
@@ -692,6 +697,7 @@ export interface TableStructure {
   foreignKeys: ForeignKeyStructure[];
   checkConstraints: CheckConstraintStructure[];
   createDdl: string;
+  hasGeneratedColumns?: boolean;
   engine?: string;
   charset?: string | null;
   collation?: string | null;
@@ -840,6 +846,7 @@ export interface CreateTableSpec {
   }>;
   ifNotExists?: boolean;
   comment?: string;
+  checkConstraints?: Array<{ name?: string; expression: string }>;
 }
 
 export interface AddForeignKeySpec {
@@ -894,6 +901,7 @@ export type DropObjectKind =
   | 'trigger'
   | 'routine'
   | 'function'
+  | 'table_function'
   | 'procedure'
   | 'sequence'
   | 'event'
@@ -903,8 +911,11 @@ export type DropObjectKind =
   | 'database'
   | 'schema';
 
+export type SchemaMetadataKind = 'views' | 'routines' | 'triggers' | 'sequences';
+
 export interface SchemaSnapshot {
   dialect: SqlDialect;
+  engine?: DatabaseEngineId;
   database: string;
   schema: string;
   tables: TableStructure[];
@@ -912,6 +923,8 @@ export interface SchemaSnapshot {
   routines?: RoutineSummary[];
   triggers?: TriggerSummary[];
   sequences?: SequenceSummary[];
+  /** Metadata categories whose introspection query failed and therefore cannot be safely diffed or dropped. */
+  unavailableMetadata?: SchemaMetadataKind[];
 }
 
 export interface SchemaTableDiff {
@@ -940,6 +953,8 @@ export interface SchemaDiffItem {
   name: string;
   summary: string;
   sql: string[];
+  requiresManualRebuild?: boolean;
+  manualNote?: string;
 }
 
 export interface SchemaDiffResult {
@@ -950,6 +965,8 @@ export interface SchemaDiffResult {
   items: SchemaDiffItem[];
   migrationStatements: string[];
   migrationSql: string;
+  /** Metadata categories omitted from comparison because source or target lookup failed. */
+  skippedMetadata?: SchemaMetadataKind[];
 }
 
 export interface RelationalDriver {
@@ -958,6 +975,10 @@ export interface RelationalDriver {
   readonly connected: boolean;
   readonly inTransaction: boolean;
   readonly serverVersion: string;
+  /** False when this protocol cannot provide the corresponding server operation. */
+  readonly supportsTransactions?: boolean;
+  readonly supportsExplain?: boolean;
+  readonly supportsCancel?: boolean;
 
   connect(config: ConnectionConfig, transport?: ByteStreamTransport): Promise<ConnectionInfo>;
   switchDatabase?(db: string): Promise<ConnectionInfo>;
@@ -1029,6 +1050,7 @@ export interface RelationalDriver {
     kind: DropObjectKind,
     cascade?: boolean,
     tableName?: string,
+    routineSignature?: string,
   ): Promise<void>;
   truncateTable(db: string, schema: string, table: string, cascade?: boolean): Promise<void>;
 

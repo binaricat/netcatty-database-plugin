@@ -3,7 +3,7 @@
  * reusing the full 22-engine Netcatty Database `ConnectionDrawer`.
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { PluginContext } from '@netcatty/plugin-sdk';
 import { createUiTranslator } from './i18n';
 import type { ModalBridge } from './sessionManager';
@@ -11,6 +11,10 @@ import { WorkbenchStorage } from './storage';
 import { ConnectionDrawer } from './components/ConnectionDrawer';
 import { resolveThemeVariant } from './components/EngineBadge';
 import type { SavedConnection } from './types';
+import {
+  canStandaloneModalConnect,
+  saveStandaloneModalConnection,
+} from './viewOpen';
 
 export function ConnectionModalView({
   context,
@@ -23,6 +27,12 @@ export function ConnectionModalView({
   const [theme, setTheme] = useState(context.environment.theme || 'dark');
   const [locale, setLocale] = useState(context.environment.locale || 'en');
   const [doneMessage, setDoneMessage] = useState<string | null>(null);
+  const hasBridgeHandler = useSyncExternalStore(
+    modalBridge.subscribe,
+    modalBridge.hasSaveHandler,
+    modalBridge.hasSaveHandler,
+  );
+  const canConnect = canStandaloneModalConnect(context.views, hasBridgeHandler);
 
   useEffect(() => {
     const sub = context.environment.onDidChange((ev) => {
@@ -40,16 +50,16 @@ export function ConnectionModalView({
     connectNow: boolean,
     sqliteBytes?: Uint8Array,
   ) => {
-    await modalBridge.requestSaveAndConnect(conn, password, connectNow, sqliteBytes);
-    // Also persist directly in case the main workbench view is not currently mounted.
-    const existing = await storage.loadConnections();
-    if (!existing.some((c) => c.id === conn.id)) {
-      let hasPassword = conn.hasPassword;
-      if (password !== undefined) {
-        hasPassword = await storage.savePassword(conn.id, password);
-      }
-      await storage.saveConnections([...existing, { ...conn, hasPassword }]);
-    }
+    await saveStandaloneModalConnection({
+      context,
+      storage,
+      modalBridge,
+      t,
+      conn,
+      password,
+      connectNow,
+      sqliteBytes,
+    });
     setDoneMessage(`${conn.name} saved.`);
   };
 
@@ -77,6 +87,7 @@ export function ConnectionModalView({
           t={t}
           editingConnection={null}
           standalone
+          canConnect={canConnect}
           onClose={() => setDoneMessage('Closed')}
           onSave={handleSave}
         />

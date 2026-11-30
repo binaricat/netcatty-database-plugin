@@ -9,9 +9,60 @@
 
 import React, { useMemo } from 'react';
 import { PluginCodeEditor, type PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/host-react';
+import { joinSqlScriptStatements } from '../../drivers/sqlDialect';
 import { Icon } from '../../Icon';
 import { engineToMonacoLanguage, isRelationalDriver, schemaCacheKey } from '../sessionManager';
-import type { ActiveSession, SchemaDiffTabState } from '../types';
+import type { ActiveSession, SchemaDiffTabState, SchemaDiffTargetScope } from '../types';
+
+export function buildSchemaDiffScope(
+  tab: Pick<
+    SchemaDiffTabState,
+    'leftConnectionId' | 'leftDatabase' | 'leftSchema' | 'rightConnectionId' | 'rightDatabase' | 'rightSchema'
+  >,
+  leftFallbackDb = '',
+  rightFallbackDb = '',
+): SchemaDiffTargetScope {
+  return {
+    leftConnectionId: tab.leftConnectionId,
+    leftDatabase: tab.leftDatabase || leftFallbackDb,
+    leftSchema: tab.leftSchema,
+    rightConnectionId: tab.rightConnectionId,
+    rightDatabase: tab.rightDatabase || rightFallbackDb,
+    rightSchema: tab.rightSchema,
+  };
+}
+
+export function isSchemaDiffPlanFresh(
+  tab: Pick<
+    SchemaDiffTabState,
+    'diffResult' | 'diffScope' | 'leftConnectionId' | 'leftDatabase' | 'leftSchema' | 'rightConnectionId' | 'rightDatabase' | 'rightSchema'
+  >,
+  leftFallbackDb = '',
+  rightFallbackDb = '',
+): boolean {
+  if (!tab.diffResult || !tab.diffScope) return false;
+  const current = buildSchemaDiffScope(tab, leftFallbackDb, rightFallbackDb);
+  return (
+    tab.diffScope.leftConnectionId === current.leftConnectionId &&
+    tab.diffScope.leftDatabase === current.leftDatabase &&
+    tab.diffScope.leftSchema === current.leftSchema &&
+    tab.diffScope.rightConnectionId === current.rightConnectionId &&
+    tab.diffScope.rightDatabase === current.rightDatabase &&
+    tab.diffScope.rightSchema === current.rightSchema
+  );
+}
+
+export function invalidateSchemaDiffPatch(
+  patch: Partial<SchemaDiffTabState>,
+): Partial<SchemaDiffTabState> {
+  return {
+    ...patch,
+    diffResult: null,
+    diffScope: null,
+    selectedItemIds: [],
+    error: undefined,
+  };
+}
 
 export interface SchemaDiffTabProps {
   tab: SchemaDiffTabState;
@@ -26,7 +77,7 @@ export interface SchemaDiffTabProps {
   onRunRestore: () => void;
   onRunTransfer: () => void;
   onSaveSql: (sql: string, defaultName: string) => void;
-  onOpenInQuery: (sql: string) => void;
+  onOpenInQuery: (sql: string, targetConnectionId?: string) => void;
   onShortcut?: (detail: { shortcut: PluginWorkbenchShortcut }) => void;
 }
 
@@ -69,6 +120,12 @@ export function SchemaDiffTab({
   const lang = engineToMonacoLanguage(rightSession.connection.engine);
   const targetReadOnly = Boolean(rightSession.connection.readOnly);
   const sessionReadOnly = Boolean(session.connection.readOnly);
+  const diffPlanFresh = isSchemaDiffPlanFresh(tab, leftSession.activeDatabase, rightSession.activeDatabase);
+  const dumpTruncated = Boolean(tab.dumpSql && /^-- WARNING: SQL dump data is TRUNCATED/m.test(tab.dumpSql));
+  const sameTransferTarget =
+    leftSession.connectionId === rightSession.connectionId &&
+    (tab.leftDatabase || leftSession.activeDatabase) === (tab.rightDatabase || rightSession.activeDatabase) &&
+    tab.leftSchema === tab.rightSchema;
 
   const selectedDiffStatements = useMemo(() => {
     if (!tab.diffResult) return [] as string[];
@@ -80,9 +137,15 @@ export function SchemaDiffTab({
 
   const diffPreviewSql = useMemo(() => {
     if (!tab.diffResult) return '';
-    if (selectedDiffStatements.length === 0) return '-- No migration statements selected';
-    return selectedDiffStatements.join('\n\n');
-  }, [tab.diffResult, selectedDiffStatements]);
+    const selectedSet = new Set(tab.selectedItemIds);
+    const manualNotes = (tab.diffResult.items ?? [])
+      .filter((item) => selectedSet.has(item.id) && item.requiresManualRebuild)
+      .map((item) => `-- Manual rebuild required for ${item.table}: ${item.summary}${item.manualNote ? ` — ${item.manualNote}` : ''}`);
+    const sqlScript = joinSqlScriptStatements(selectedDiffStatements, tab.diffResult.dialect, '\n\n');
+    const blocks = [...(sqlScript ? [sqlScript] : []), ...manualNotes];
+    if (blocks.length === 0) return '-- No migration statements selected';
+    return blocks.join('\n\n');
+  }, [tab.diffResult, tab.selectedItemIds, selectedDiffStatements]);
 
   const toggleDiffItem = (id: string) => {
     const next = new Set(tab.selectedItemIds);
@@ -129,7 +192,8 @@ export function SchemaDiffTab({
             <button
               type="button"
               className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-              onClick={() => onOpenInQuery(diffPreviewSql)}
+              disabled={!diffPlanFresh}
+              onClick={() => onOpenInQuery(diffPreviewSql, tab.diffScope?.rightConnectionId ?? rightSession.connectionId)}
             >
               {t('Open in Query')}
             </button>
@@ -143,8 +207,14 @@ export function SchemaDiffTab({
             <button
               type="button"
               className="ndb-btn ndb-btn-primary ndb-btn-sm"
-              disabled={tab.loading || targetReadOnly || selectedDiffStatements.length === 0}
-              title={targetReadOnly ? t('Read-Only Mode') : undefined}
+              disabled={tab.loading || targetReadOnly || !diffPlanFresh || selectedDiffStatements.length === 0}
+              title={
+                !diffPlanFresh
+                  ? t('Source or target changed; re-run Compare Schemas first')
+                  : targetReadOnly
+                    ? t('Read-Only Mode')
+                    : undefined
+              }
               onClick={() => onApplySelectedDiff(selectedDiffStatements)}
             >
               <Icon name="check" />
@@ -158,7 +228,7 @@ export function SchemaDiffTab({
             <button
               type="button"
               className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-              onClick={() => onOpenInQuery(tab.dumpSql)}
+              onClick={() => onOpenInQuery(tab.dumpSql, leftSession.connectionId)}
             >
               {t('Open in Query')}
             </button>
@@ -191,11 +261,13 @@ export function SchemaDiffTab({
               onChange={(e) => {
                 const nextSess = sessions[e.currentTarget.value];
                 if (!nextSess) return;
-                onUpdateTab({
-                  leftConnectionId: nextSess.connectionId,
-                  leftDatabase: nextSess.activeDatabase,
-                  leftSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
-                });
+                onUpdateTab(
+                  invalidateSchemaDiffPatch({
+                    leftConnectionId: nextSess.connectionId,
+                    leftDatabase: nextSess.activeDatabase,
+                    leftSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
+                  }),
+                );
               }}
             >
               {relationalSessions.map((s) => (
@@ -205,7 +277,7 @@ export function SchemaDiffTab({
             <select
               className="ndb-mono ndb-select-sm"
               value={tab.leftSchema}
-              onChange={(e) => onUpdateTab({ leftSchema: e.currentTarget.value })}
+              onChange={(e) => onUpdateTab(invalidateSchemaDiffPatch({ leftSchema: e.currentTarget.value }))}
             >
               {leftSchemaOptions.map((s) => (
                 <option key={s} value={s}>{s}</option>
@@ -221,11 +293,13 @@ export function SchemaDiffTab({
               onChange={(e) => {
                 const nextSess = sessions[e.currentTarget.value];
                 if (!nextSess) return;
-                onUpdateTab({
-                  rightConnectionId: nextSess.connectionId,
-                  rightDatabase: nextSess.activeDatabase,
-                  rightSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
-                });
+                onUpdateTab(
+                  invalidateSchemaDiffPatch({
+                    rightConnectionId: nextSess.connectionId,
+                    rightDatabase: nextSess.activeDatabase,
+                    rightSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
+                  }),
+                );
               }}
             >
               {relationalSessions.map((s) => (
@@ -235,7 +309,7 @@ export function SchemaDiffTab({
             <select
               className="ndb-mono ndb-select-sm"
               value={tab.rightSchema}
-              onChange={(e) => onUpdateTab({ rightSchema: e.currentTarget.value })}
+              onChange={(e) => onUpdateTab(invalidateSchemaDiffPatch({ rightSchema: e.currentTarget.value }))}
             >
               {rightSchemaOptions.map((s) => (
                 <option key={s} value={s}>{s}</option>
@@ -300,6 +374,11 @@ export function SchemaDiffTab({
                     />
                     <span className={`ndb-tag ndb-mono ${badgeCls}`}>{item.action.toUpperCase()}</span>
                     <span className="ndb-tag ndb-mono">{item.kind}</span>
+                    {item.requiresManualRebuild && (
+                      <span className="ndb-tag ndb-tag-warn ndb-mono" title={item.manualNote}>
+                        manual rebuild
+                      </span>
+                    )}
                     <span className="ndb-mono ndb-truncate">{item.summary}</span>
                   </label>
                 );
@@ -378,6 +457,13 @@ export function SchemaDiffTab({
                   </label>
                 );
               })}
+            </div>
+          )}
+
+          {dumpTruncated && (
+            <div className="ndb-banner ndb-banner-warn ndb-banner-inline" role="alert">
+              <Icon name="alert-circle" />
+              <span>{t('SQL dump reached the row limit for one or more tables; see WARNING comments at the top of the dump.')}</span>
             </div>
           )}
 
@@ -552,13 +638,21 @@ export function SchemaDiffTab({
               <button
                 type="button"
                 className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                disabled={tab.loading || targetReadOnly || tab.transferTables.length === 0}
+                disabled={tab.loading || targetReadOnly || sameTransferTarget || tab.transferTables.length === 0}
+                title={sameTransferTarget ? t('Source and target point to the same connection and schema; choose a different target.') : undefined}
                 onClick={onRunTransfer}
               >
                 <Icon name={tab.loading ? 'loader' : 'play'} />
                 {`${t('Start Transfer')} (${tab.transferTables.length})`}
               </button>
             </div>
+
+            {sameTransferTarget && (
+              <div className="ndb-banner ndb-banner-warn ndb-banner-inline" role="alert">
+                <Icon name="alert-circle" />
+                <span>{t('Source and target point to the same connection and schema; choose a different target to avoid overwriting source tables.')}</span>
+              </div>
+            )}
 
             <div className="ndb-table-chips">
               {leftTables.map((tbl) => (

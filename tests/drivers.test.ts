@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createUiTranslator } from '../src/ui/i18n';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { drivers, filterDrivers, driverById } from '../src/driverRegistry';
@@ -10,21 +11,43 @@ test('domestic variants are typed, explicit and preserve distinct transports and
   const gauss = driverById('gaussdb');
   assert.equal(gauss.variants?.find(v => v.id === 'gaussdb-dws')?.defaultPort, 8000);
   assert.equal(gauss.variants?.find(v => v.id === 'gaussdb-mysql')?.wireFamily, 'mysql');
+  assert.equal(gauss.variants?.some(v => (v.id as string) === 'gaussdb-native'), false);
   assert.equal(driverById('kingbase').variants?.find(v => v.id === 'kingbase-pg')?.metadata, 'sys');
+  assert.equal(driverById('kingbase').variants?.some(v => (v.id as string) === 'kingbase-oracle'), false);
+  assert.equal(driverById('highgo').variants?.some(v => (v.id as string) === 'highgo-secure'), false);
+  assert.equal(driverById('vastbase').variants?.some(v => (v.id as string) === 'vastbase-g100-other' || (v.id as string) === 'vastbase-e100'), false);
+  assert.equal(driverById('gbase8c').wireFamily, 'postgres');
   assert.equal(driverById('gbase8c').variants?.find(v => v.id === 'gbase-8c-pg')?.wireFamily, 'postgres');
-  assert.equal(driverById('gbase8c').variants?.find(v => v.id === 'gbase-8c')?.wireFamily, 'unpackaged');
-  const source = readFileSync('src/index.tsx', 'utf8');
+  assert.equal(driverById('gbase8c').variants?.length, 1);
+  const source = readFileSync('src/ui/components/ConnectionDrawer.tsx', 'utf8');
   assert.match(source, /Vendor compatibility is unverified/);
 });
 
-test('typed registry matches the shipped contract and separates aliases from packaged engines', () => {
-  assert.equal(drivers.length, 113);
+test('typed registry matches the shipped 76-live-engine contract with zero unpackaged profiles or variants', () => {
+  assert.equal(drivers.length, 76);
   assert.equal(new Set(drivers.map(driver => driver.id)).size, drivers.length);
+  for (const driver of drivers) {
+    assert.notEqual((driver.wireFamily as string), 'unpackaged', `Unexpected unpackaged profile: ${driver.id}`);
+    assert.notEqual((driver.qualification as string), 'catalog', `Unexpected catalog-only profile: ${driver.id}`);
+    if ('variants' in driver) {
+      for (const variant of driver.variants) {
+        assert.notEqual((variant.wireFamily as string), 'unpackaged', `Unexpected unpackaged variant: ${driver.id}/${variant.id}`);
+      }
+    }
+  }
+  for (const removedId of [
+    'dameng', 'oracle', 'firebird', 'duckdb', 'nebula', 'dm', 'exasol', 'yashandb',
+    'xugu', 'oscar', 'sundb', 'gbase', 'gbase8a', 'gbase8s', 'db2', 'informix',
+    'saphana', 'teradata', 'vertica', 'iris', 'cache', 'h2', 'h2-legacy', 'access',
+    'hive', 'kyuubi', 'impala', 'spark', 'transwarp-inceptor', 'argo', 'ignite',
+    'ignite3', 'spanner', 'rocketmq', 'dremio', 'jdbc', 'jdbcx',
+  ]) {
+    assert.equal(drivers.some(d => (d.id as string) === removedId), false, `Removed engine ${removedId} must not exist in registry`);
+  }
   assert.equal(driverById('goldendb').wireFamily, 'mysql');
   assert.equal(driverById('goldendb').defaultPort, 3306);
   assert.equal(driverById('kingbase').defaultPort, 54321);
-  assert.equal(driverById('gbase8c').wireFamily, 'unpackaged');
-  assert.equal(driverById('duckdb').icon, 'duckdb');
+  assert.equal(driverById('gbase8c').wireFamily, 'postgres');
   assert.equal(driverById('neo4j').wireFamily, 'graph');
   assert.equal(driverById('neo4j').defaultPort, 7687);
   assert.equal(driverById('sqlserver').wireFamily, 'mssql');
@@ -50,9 +73,10 @@ test('typed registry matches the shipped contract and separates aliases from pac
 });
 
 test('connection copy is digitless in both languages, including legacy advanced diagnostics', () => {
-  const source = readFileSync('src/index.tsx', 'utf8').split('function ConnectionDialog')[1].split('function SchemaTree')[0];
-  const keys = [...source.matchAll(/t\("([^"]+)"/g)].map(match => match[1] as Message);
-  for (const key of keys) for (const locale of ['en', 'zh-CN']) assert.doesNotMatch(translator(locale)(key), /\p{N}/u, key);
+  const source = readFileSync('src/ui/components/ConnectionDrawer.tsx', 'utf8');
+  const keys = [...source.matchAll(/\bt\('([^']+)'/g)].map(match => match[1]);
+  assert.ok(keys.length > 20, 'inspect the active connection form, not an empty compatibility export');
+  for (const key of keys) for (const locale of ['en', 'zh-CN']) assert.doesNotMatch(createUiTranslator(locale)(key), /\p{N}/u, key);
   for (const key of ['Choose database', 'Configure connection', 'Available', 'Protocol alias', 'Driver not packaged'] as Message[]) for (const locale of ['en', 'zh-CN']) assert.doesNotMatch(translator(locale)(key), /\p{N}/u);
   assert.doesNotMatch(source, /Step \d|step-number|\['all', 'All databases', '\d'/);
 });

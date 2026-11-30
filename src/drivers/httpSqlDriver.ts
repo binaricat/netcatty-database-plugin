@@ -33,7 +33,6 @@ import {
   buildAlterTableDdl,
   buildBatchMutations,
   buildCreateTableDdl,
-  buildDropObjectSql,
   buildTruncateTableSql,
   qualifiedTableName,
   quoteIdent,
@@ -79,8 +78,9 @@ import {
   type ViewSummary,
 } from './types';
 import { parseSqliteExplainQueryPlan } from '../sql/explainParser';
+import { buildEngineDropObjectSql } from '../sql/routineSql';
 import { diffSchemas as runSchemaDiff, generateSqlDump } from '../sql/schemaDiff';
-import { splitSqlStatements } from '../sql/splitter';
+import { splitSqlStatements, type SplitSqlOptions } from '../sql/splitter';
 
 export type HttpSqlEngineId =
   | 'trino'
@@ -221,6 +221,20 @@ function looksLikeFluxQuery(text: string): boolean {
 
 function escapeSqlString(val: string): string {
   return val.replaceAll("'", "''");
+}
+
+function formatBackslashSqlLiteral(val: string): string {
+  return (
+    "'" +
+    val
+      .replaceAll('\\', '\\\\')
+      .replaceAll("'", "\\'")
+      .replaceAll('\0', '\\0')
+      .replaceAll('\n', '\\n')
+      .replaceAll('\r', '\\r')
+      .replaceAll('\t', '\\t') +
+    "'"
+  );
 }
 
 function toCellValue(val: unknown): CellValue {
@@ -616,6 +630,24 @@ export class HttpSqlDriver implements RelationalDriver {
 
   get dialect(): SqlDialect {
     return dialectForEngine(this._engine);
+  }
+
+  private get splitOptions(): SplitSqlOptions | undefined {
+    switch (this._engine) {
+      case 'bigquery':
+        return {
+          backslashEscapeSingleQuotes: true,
+          backslashEscapeDoubleQuotes: true,
+          hashComments: true,
+          proceduralBeginEnd: true,
+        };
+      case 'databricks':
+        return { backslashEscapeSingleQuotes: true };
+      case 'snowflake':
+        return { backslashEscapeSingleQuotes: true, dollarQuotes: 'double' };
+      default:
+        return undefined;
+    }
   }
 
   get connected(): boolean {
@@ -1203,7 +1235,7 @@ export class HttpSqlDriver implements RelationalDriver {
 
     const statements = shouldSplit
       ? (() => {
-          const parts = splitSqlStatements(sql, this.dialect);
+          const parts = splitSqlStatements(sql, this.dialect, this.splitOptions);
           return parts.length > 0 ? parts.map((p) => p.sql) : [sql];
         })()
       : [sql.trim()];
@@ -2640,20 +2672,25 @@ export class HttpSqlDriver implements RelationalDriver {
    * -------------------------------------------------------------------------- */
 
   async beginTransaction(): Promise<void> {
-    this.requireConnected();
-    if (this._engine === 'rqlite' || this._engine === 'turso' || this._engine === 'cloudflare-d1') {
-      this._inTransaction = true;
-    }
+    throw new Error(`Manual transactions are unsupported by the ${this._engine} HTTP driver. Requests do not share a transaction session.`);
   }
 
   async commitTransaction(): Promise<void> {
-    this.requireConnected();
-    this._inTransaction = false;
+    await this.beginTransaction();
   }
 
   async rollbackTransaction(): Promise<void> {
-    this.requireConnected();
-    this._inTransaction = false;
+    await this.beginTransaction();
+  }
+
+  readonly supportsTransactions = false;
+
+  get supportsExplain(): boolean {
+    return !['victoriametrics', 'influxdb', 'salesforce'].includes(this._engine);
+  }
+
+  get supportsCancel(): boolean {
+    return ['trino', 'prestosql', 'databend', 'databricks', 'snowflake'].includes(this._engine);
   }
 
   /* --------------------------------------------------------------------------
@@ -3246,82 +3283,261 @@ export class HttpSqlDriver implements RelationalDriver {
       const project = this.resolveBigQueryProject(targetDb);
       const dataset = targetSchema;
       if (!dataset) return [];
-      try {
-        const resp = await sendHttpRequest(
-          transport,
-          endpoint,
-          `/bigquery/v2/projects/${encodeURIComponent(project)}/datasets/${encodeURIComponent(dataset)}/tables`,
-          {
-            method: 'GET',
-            headers: this.buildBearerJsonHeaders(),
-            timeoutMs: config.timeoutMs ?? 15000,
-          },
-        );
-        if (resp.status >= 400) return [];
-        const parsed = decodeResponseJson<{
-          tables?: Array<{ tableReference?: { tableId?: string }; type?: string }>;
-        }>(resp);
-        return (parsed.tables ?? [])
-          .filter((t) => t.type === 'VIEW' || t.type === 'MATERIALIZED_VIEW')
-          .map((t) => ({
-            name: t.tableReference?.tableId || '',
-            schema: dataset,
-            database: project,
-            isMaterialized: t.type === 'MATERIALIZED_VIEW',
-          }))
-          .filter((v) => Boolean(v.name));
-      } catch {
-        return [];
+      const resp = await sendHttpRequest(
+        transport,
+        endpoint,
+        `/bigquery/v2/projects/${encodeURIComponent(project)}/datasets/${encodeURIComponent(dataset)}/tables`,
+        {
+          method: 'GET',
+          headers: this.buildBearerJsonHeaders(),
+          timeoutMs: config.timeoutMs ?? 15000,
+        },
+      );
+      if (resp.status >= 400) {
+        throw new Error(`BigQuery listViews failed with HTTP ${resp.status}`);
       }
+      const parsed = decodeResponseJson<{
+        tables?: Array<{ tableReference?: { tableId?: string }; type?: string }>;
+      }>(resp);
+      return (parsed.tables ?? [])
+        .filter((t) => t.type === 'VIEW' || t.type === 'MATERIALIZED_VIEW')
+        .map((t) => ({
+          name: t.tableReference?.tableId || '',
+          schema: dataset,
+          database: project,
+          isMaterialized: t.type === 'MATERIALIZED_VIEW',
+        }))
+        .filter((v) => Boolean(v.name));
     }
 
     if (this._engine === 'trino' || this._engine === 'prestosql') {
-      try {
-        const infoSchema = targetDb
-          ? `${quoteIdent(targetDb, 'trino')}.information_schema.views`
-          : 'information_schema.views';
-        const where = targetSchema
-          ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'`
-          : '';
-        const res = await this.query(
-          `SELECT table_name, view_definition FROM ${infoSchema}${where} ORDER BY table_name`,
-          { database: targetDb || undefined, schema: targetSchema || undefined },
-        );
-        return (res.results[0]?.rows ?? []).map((r) => ({
+      const infoSchema = targetDb
+        ? `${quoteIdent(targetDb, 'trino')}.information_schema.views`
+        : 'information_schema.views';
+      const where = targetSchema
+        ? ` WHERE table_schema = '${escapeSqlString(targetSchema)}'`
+        : '';
+      const res = await this.query(
+        `SELECT table_name, view_definition FROM ${infoSchema}${where} ORDER BY table_name`,
+        { database: targetDb || undefined, schema: targetSchema || undefined },
+      );
+      return (res.results[0]?.rows ?? []).map((r) => {
+        const rawDef = r[1] ? String(r[1]).trim() : '';
+        const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+        return {
           name: String(r[0]),
           schema: targetSchema || 'default',
           database: targetDb,
-          definition: r[1] ? String(r[1]) : undefined,
-        }));
-      } catch {
-        return [];
-      }
+          definition: rawDef || undefined,
+          ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+        };
+      });
     }
 
     if (this._engine === 'databend') {
-      try {
-        const effectiveDb = targetDb || targetSchema || 'default';
-        const res = await this.query(
-          `SELECT table_name, view_definition FROM information_schema.views WHERE table_schema = '${escapeSqlString(effectiveDb)}' ORDER BY table_name`,
-          { database: effectiveDb },
-        );
-        return (res.results[0]?.rows ?? []).map((r) => ({
+      const effectiveDb = targetDb || targetSchema || 'default';
+      const res = await this.query(
+        `SELECT table_name, view_definition FROM information_schema.views WHERE table_schema = '${escapeSqlString(effectiveDb)}' ORDER BY table_name`,
+        { database: effectiveDb },
+      );
+      return (res.results[0]?.rows ?? []).map((r) => {
+        const rawDef = r[1] ? String(r[1]).trim() : '';
+        const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+        return {
           name: String(r[0]),
           schema: effectiveDb,
           database: effectiveDb,
-          definition: r[1] ? String(r[1]) : undefined,
-        }));
-      } catch {
-        return [];
-      }
+          definition: rawDef || undefined,
+          ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+        };
+      });
     }
 
+    if (['snowflake', 'databricks'].includes(this._engine)) {
+      const identDialect = this._engine === 'databricks' ? 'mysql' : this.dialect;
+      const catalog = targetDb ? `${quoteIdent(targetDb, identDialect)}.` : '';
+      const where = targetSchema ? ` WHERE table_schema = ${formatBackslashSqlLiteral(targetSchema)}` : '';
+      const result = await this.query(
+        `SELECT table_name, view_definition FROM ${catalog}information_schema.views${where} ORDER BY table_name`,
+        { database: targetDb || undefined, schema: targetSchema || undefined },
+      );
+      return (result.results[0]?.rows ?? []).map((row) => {
+        const viewName = String(row[0]);
+        const rawDef = row[1] ? String(row[1]).trim() : '';
+        // Keep body-only view definitions read-only on Snowflake and Databricks:
+        // information_schema.views does not preserve grants/properties or original name-resolution context.
+        const isBodyOnly = Boolean(rawDef) && !/^(?:CREATE|ALTER)\b/i.test(stripLeadingComments(rawDef));
+        return {
+          name: viewName,
+          database: targetDb,
+          schema: targetSchema,
+          definition: rawDef || undefined,
+          ...(isBodyOnly ? { readOnlyDefinition: true } : {}),
+        };
+      });
+    }
     return [];
   }
 
-  async listRoutines(): Promise<RoutineSummary[]> {
-    this.requireConnected();
-    return [];
+  async listRoutines(db?: string, schema?: string): Promise<RoutineSummary[]> {
+    const { config } = this.requireConnected();
+    const targetDb = this.resolveDb(db, schema);
+    const targetSchema = this.resolveSchema(schema);
+    if (this._engine === 'trino') {
+      if (!targetDb || !targetSchema) return [];
+      const from = ` FROM ${quoteIdent(targetDb, 'trino')}.${quoteIdent(targetSchema, 'trino')}`;
+      const res = await this.query(`SHOW FUNCTIONS${from}`, { database: targetDb, schema: targetSchema });
+      return (res.results[0]?.rows ?? []).map((row) => ({
+        name: String(row[0]),
+        database: targetDb,
+        schema: targetSchema,
+        kind: 'function',
+        returnType: row[1] ? String(row[1]) : undefined,
+        arguments: row[2] !== undefined && row[2] !== null ? String(row[2]) : undefined,
+      }));
+    }
+    if (this._engine === 'prestosql') {
+      if (!targetDb || !targetSchema) return [];
+      const prefix = `${targetDb}.${targetSchema}.`;
+      const lowerPrefix = prefix.toLowerCase();
+      const configuredDefaultNs = (config?.namespace || 'presto.default').trim().toLowerCase();
+      const isDefaultNamespace = `${targetDb}.${targetSchema}`.toLowerCase() === configuredDefaultNs;
+      const sql = isDefaultNamespace
+        ? 'SHOW FUNCTIONS'
+        : `SHOW FUNCTIONS LIKE '${escapeSqlString(
+            prefix.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_'),
+          )}%' ESCAPE '\\'`;
+      const res = await this.query(sql, {
+        database: targetDb,
+        schema: targetSchema,
+      });
+      const rs = res.results[0];
+      const cols = rs?.columns ?? [];
+      const normCol = (colName: string) => colName.toLowerCase().replace(/[\s_-]+/g, '');
+      const builtInIdx = cols.findIndex((c) => {
+        const n = normCol(c.name);
+        return n === 'builtin' || n === 'isbuiltin';
+      });
+      const temporaryIdx = cols.findIndex((c) => {
+        const n = normCol(c.name);
+        return n === 'temporary' || n === 'istemporary';
+      });
+      const parsePrestoBool = (value: CellValue | undefined): boolean | null => {
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') {
+          const lower = value.trim().toLowerCase();
+          if (lower === 'true' || lower === '1') return true;
+          if (lower === 'false' || lower === '0') return false;
+        }
+        return null;
+      };
+      const routines: RoutineSummary[] = [];
+      for (const row of rs?.rows ?? []) {
+        const rawName = String(row[0] ?? '').trim();
+        if (!rawName) continue;
+        const isBuiltIn =
+          builtInIdx >= 0
+            ? parsePrestoBool(row[builtInIdx])
+            : (cols.length === 0 && row.length >= 8 ? parsePrestoBool(row[7]) : null);
+        const isTemporary =
+          temporaryIdx >= 0
+            ? parsePrestoBool(row[temporaryIdx])
+            : (cols.length === 0 && row.length >= 9 ? parsePrestoBool(row[8]) : null);
+        if (isBuiltIn === true || isTemporary === true) continue;
+        let shortName: string | null = null;
+        if (rawName.toLowerCase().startsWith(lowerPrefix)) {
+          shortName = rawName.slice(prefix.length);
+        } else if (isDefaultNamespace && !rawName.includes('.') && isBuiltIn === false) {
+          shortName = rawName;
+        }
+        if (!shortName) continue;
+        routines.push({
+          name: shortName,
+          database: targetDb,
+          schema: targetSchema,
+          kind: 'function',
+          returnType: row[1] ? String(row[1]) : undefined,
+          arguments: row[2] !== undefined && row[2] !== null ? String(row[2]) : undefined,
+        });
+      }
+      return routines;
+    }
+    if (this._engine === 'snowflake') {
+      const catalog = targetDb ? `${quoteIdent(targetDb, this.dialect)}.` : '';
+      const filter = targetSchema ? ` = ${formatBackslashSqlLiteral(targetSchema)}` : '';
+      const res = await this.query(
+        `SELECT function_name, 'FUNCTION', data_type, function_definition, argument_signature FROM ${catalog}information_schema.functions${filter ? ` WHERE function_schema${filter}` : ''}
+UNION ALL SELECT procedure_name, 'PROCEDURE', data_type, procedure_definition, argument_signature FROM ${catalog}information_schema.procedures${filter ? ` WHERE procedure_schema${filter}` : ''} ORDER BY 1`,
+        { database: targetDb || undefined, schema: targetSchema || undefined });
+      return (res.results[0]?.rows ?? []).map((row) => ({
+        name: String(row[0]), database: targetDb, schema: targetSchema,
+        kind: String(row[1]) === 'PROCEDURE' ? 'procedure' : 'function',
+        returnType: row[2] ? String(row[2]) : undefined, definition: row[3] ? String(row[3]) : undefined,
+        arguments: row[4] !== undefined && row[4] !== null ? String(row[4]) : undefined,
+      }));
+    }
+    if (this._engine !== 'databricks' && this._engine !== 'bigquery') return [];
+    if (this._engine === 'bigquery' && !targetSchema) return [];
+    const bqProject = this._engine === 'bigquery' ? this.resolveBigQueryProject(targetDb) : '';
+    const source = this._engine === 'bigquery'
+      ? quoteIdent(`${bqProject}.${targetSchema}.INFORMATION_SCHEMA.ROUTINES`, 'mysql')
+      : `${targetDb ? `${quoteIdent(targetDb, 'mysql')}.` : ''}information_schema.routines`;
+    const paramsSource = this._engine === 'bigquery'
+      ? quoteIdent(`${bqProject}.${targetSchema}.INFORMATION_SCHEMA.PARAMETERS`, 'mysql')
+      : `${targetDb ? `${quoteIdent(targetDb, 'mysql')}.` : ''}information_schema.parameters`;
+    const where = targetSchema && this._engine !== 'bigquery'
+      ? ` WHERE routine_schema = ${formatBackslashSqlLiteral(targetSchema)}`
+      : '';
+    const paramsWhere = this._engine === 'bigquery'
+      ? ' WHERE ordinal_position > 0'
+      : (targetSchema ? ` WHERE specific_schema = ${formatBackslashSqlLiteral(targetSchema)}` : '');
+    const definitionColumn = this._engine === 'bigquery' ? 'ddl' : 'routine_definition';
+    const res = await this.query(
+      `SELECT routine_name, routine_type, data_type, ${definitionColumn}, specific_name FROM ${source}${where} ORDER BY routine_name`,
+      { database: targetDb || undefined, schema: targetSchema || undefined },
+    );
+    const routineRows = res.results[0]?.rows ?? [];
+    let paramsBySpecific: Map<string, string[]> | null = null;
+    if (routineRows.length > 0) {
+      try {
+        const paramsRes = await this.query(
+          `SELECT specific_name, parameter_mode, parameter_name, data_type FROM ${paramsSource}${paramsWhere} ORDER BY specific_name, ordinal_position`,
+          { database: targetDb || undefined, schema: targetSchema || undefined },
+        );
+        paramsBySpecific = new Map<string, string[]>();
+        for (const pRow of paramsRes.results[0]?.rows ?? []) {
+          const specName = String(pRow[0] ?? '');
+          if (!specName) continue;
+          const mode = pRow[1] ? String(pRow[1]).trim().toUpperCase() : '';
+          if (mode === 'RETURN') continue;
+          const paramName = pRow[2] ? String(pRow[2]).trim() : '';
+          const paramType = pRow[3] ? String(pRow[3]).trim() : '';
+          const formatted = [mode, paramName, paramType].filter(Boolean).join(' ');
+          if (!formatted) continue;
+          const list = paramsBySpecific.get(specName) ?? [];
+          list.push(formatted);
+          paramsBySpecific.set(specName, list);
+        }
+      } catch {
+        // Leave arguments undefined when parameter metadata cannot be loaded so callers disable generated execution.
+        paramsBySpecific = null;
+      }
+    }
+    return routineRows.map((row) => {
+      const name = String(row[0]);
+      const specificName = row[4] ? String(row[4]) : name;
+      const rawRoutineType = String(row[1] ?? '').toUpperCase();
+      return {
+        name,
+        database: targetDb,
+        schema: targetSchema,
+        kind: rawRoutineType === 'PROCEDURE' ? 'procedure' : 'function',
+        returnType: row[2] ? String(row[2]) : (rawRoutineType.includes('TABLE') ? 'TABLE' : undefined),
+        definition: row[3] ? String(row[3]) : undefined,
+        arguments: paramsBySpecific !== null ? (paramsBySpecific.get(specificName) ?? []).join(', ') : undefined,
+      };
+    });
   }
 
   async listTriggers(db?: string): Promise<TriggerSummary[]> {
@@ -4068,12 +4284,8 @@ export class HttpSqlDriver implements RelationalDriver {
       return parseSqliteExplainQueryPlan(rows);
     }
 
-    if (this._engine === 'victoriametrics' || this._engine === 'influxdb' || this._engine === 'salesforce') {
-      return buildTextExplainResult(
-        this.dialect,
-        [`Direct query execution (${this._engine}): ${clean}`],
-        analyze,
-      );
+    if (!this.supportsExplain) {
+      throw new Error(`EXPLAIN is unsupported by the ${this._engine} HTTP driver. No server execution plan is available.`);
     }
 
     const prefix =
@@ -4117,16 +4329,29 @@ export class HttpSqlDriver implements RelationalDriver {
     name: string,
     kind: DropObjectKind,
     cascade = false,
+    tableName?: string,
+    routineSignature?: string,
   ): Promise<void> {
+    const resolvedSchema = this.resolveSchema(schema);
+    const resolvedDb =
+      (this._engine === 'bigquery' || this._engine === 'databricks') &&
+      !db &&
+      !this.activeDatabase &&
+      !this.config?.database
+        ? ''
+        : this.resolveDb(db, schema);
     await this.query(
-      buildDropObjectSql(
-        this.dialect,
-        this.resolveDb(db, schema),
-        this.resolveSchema(schema),
+      buildEngineDropObjectSql({
+        dialect: this.dialect,
+        engine: this._engine,
+        db: resolvedDb,
+        schema: resolvedSchema,
         name,
         kind,
         cascade,
-      ),
+        tableName,
+        routineSignature,
+      }),
     );
   }
 
@@ -4156,6 +4381,8 @@ export class HttpSqlDriver implements RelationalDriver {
       const structure = await this.getTableStructure(targetDb, targetSchema, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
+      let totalRows: number | undefined;
       if (includeData) {
         const browse = await this.browseTable(targetDb, targetSchema, table, {
           page: 1,
@@ -4163,14 +4390,27 @@ export class HttpSqlDriver implements RelationalDriver {
         });
         columns = browse.columns.map((c) => c.name);
         rows = browse.rows;
+        totalRows = browse.totalRows;
+        truncated = browse.totalRows > browse.rows.length || browse.rows.length >= 1000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({
+        structure,
+        columns,
+        rows,
+        truncated,
+        rowLimit: 1000,
+        totalRows,
+        truncationNote: truncated ? 'first-page sample only (page 1, max 1000 rows)' : undefined,
+      });
     }
     return generateSqlDump(this.dialect, targetDb, targetSchema, dumpTables, includeData);
   }
 
   diffSchemas(leftSchema: SchemaSnapshot, rightSchema: SchemaSnapshot): SchemaDiffResult {
-    return runSchemaDiff(leftSchema, rightSchema);
+    return runSchemaDiff(
+      { ...leftSchema, engine: leftSchema.engine ?? this._engine },
+      { ...rightSchema, engine: rightSchema.engine ?? this._engine },
+    );
   }
 
   /** Helper exposing resolved base endpoint URL for diagnostics/tests. */

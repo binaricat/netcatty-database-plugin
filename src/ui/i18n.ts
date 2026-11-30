@@ -4,6 +4,13 @@
  */
 
 export const ZH_TRANSLATIONS: Record<string, string> = {
+  'Vendor compatibility is unverified. Test this product variant before use.': '尚未验证厂商兼容性。请先测试此产品变体再使用。',
+  'Table comments are unsupported by this driver.': '此驱动不支持表注释。',
+  'Open the Database workbench to connect. Saving is available here.': '请打开数据库工作台以连接。此处可保存连接。',
+  'Query cancellation is unsupported by this driver.': '此驱动不支持取消查询。',
+  'Server execution plans are unsupported by this driver.': '此驱动不支持服务端执行计划。',
+  'Manual transactions are unsupported by this driver.': '此驱动不支持手动事务。',
+  'Toggle Auto / Manual Transaction Mode': '切换自动 / 手动事务模式',
   // General & chrome
   'Database': '数据库',
   'Connections': '连接',
@@ -96,7 +103,7 @@ export const ZH_TRANSLATIONS: Record<string, string> = {
   'Connect to PostgreSQL, MySQL, MariaDB, SQLite, ClickHouse, Redis, and MongoDB directly inside Netcatty.': '在 Netcatty 中直接连接 PostgreSQL、MySQL、MariaDB、SQLite、ClickHouse、Redis 与 MongoDB。',
   'Saved Connections': '已保存的连接',
   'Create a connection or open a local SQLite database to start querying.': '新建连接或打开本地 SQLite 文件即可开始查询。',
-  'Configure any of 113 engines with TLS & SSH tunnels': '支持 113 种引擎（76 个原生驱动）、TLS/STARTTLS 与 Vault SSH 隧道',
+  'Configure supported database engines with TLS & SSH tunnels': '配置受支持的数据库引擎，支持 TLS/STARTTLS 与 Vault SSH 隧道',
   'Inspect and edit any .db / .sqlite file locally': '在本地查看并编辑 .db / .sqlite 数据库文件',
   'Explore pre-seeded customers, products, and orders': '体验内置的客户、商品与订单示例库',
   'Import Connections': '导入连接',
@@ -413,7 +420,6 @@ export const ZH_TRANSLATIONS: Record<string, string> = {
   'Namespaces': '命名空间',
   'Filter key prefix...': '按前缀筛选键...',
   'Connect to PostgreSQL, MySQL, SQL Server, SQLite, Neo4j, ClickHouse, Redis, MongoDB, Elasticsearch, Qdrant, InfluxDB, Trino, and etcd directly inside Netcatty.': '在 Netcatty 中直接连接 PostgreSQL、MySQL、SQL Server、SQLite、Neo4j、ClickHouse、Redis、MongoDB、Elasticsearch、Qdrant、InfluxDB、Trino 与 etcd。',
-  'Configure any of 57 engines with TLS & SSH tunnels': '支持 113 种引擎（76 个原生驱动）、TLS/STARTTLS 与 Vault SSH 隧道',
 
   // BI Dashboard & Charting
   'BI Dashboard': 'BI 看板',

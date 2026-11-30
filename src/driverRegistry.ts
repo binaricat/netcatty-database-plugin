@@ -163,15 +163,6 @@ export const drivers = [
         "authPolicy": "mysql",
         "metadata": "mysql",
         "modeCheck": "none"
-      },
-      {
-        "id": "gaussdb-native",
-        "label": "GaussDB native / M-compatible",
-        "defaultPort": 5432,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
       }
     ]
   },
@@ -200,15 +191,6 @@ export const drivers = [
         "wireFamily": "postgres",
         "authPolicy": "postgres",
         "metadata": "sys",
-        "modeCheck": "none"
-      },
-      {
-        "id": "kingbase-oracle",
-        "label": "KingbaseES / Oracle mode",
-        "defaultPort": 54321,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
         "modeCheck": "none"
       }
     ]
@@ -239,15 +221,6 @@ export const drivers = [
         "authPolicy": "postgres",
         "metadata": "pg",
         "modeCheck": "none"
-      },
-      {
-        "id": "highgo-secure",
-        "label": "HighGo / secure or national-crypto edition",
-        "defaultPort": 5866,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
       }
     ]
   },
@@ -277,24 +250,6 @@ export const drivers = [
         "authPolicy": "gauss-legacy",
         "metadata": "pg",
         "modeCheck": "pg-compatibility"
-      },
-      {
-        "id": "vastbase-g100-other",
-        "label": "Vastbase G100 / other modes",
-        "defaultPort": 5432,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
-      },
-      {
-        "id": "vastbase-e100",
-        "label": "Vastbase E100",
-        "defaultPort": 5432,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
       }
     ]
   },
@@ -320,7 +275,7 @@ export const drivers = [
     "id": "gbase8c",
     "label": "GBase",
     "category": "domestic",
-    "wireFamily": "unpackaged",
+    "wireFamily": "postgres",
     "defaultPort": 5432,
     "fields": [
       "hostname",
@@ -331,8 +286,8 @@ export const drivers = [
       "tls"
     ],
     "icon": "gbase8c",
-    "source": "plugins/connection-types/profiles/catalog.yaml; Native vendor driver required; PG-compatible variant supported",
-    "qualification": "catalog",
+    "source": "plugins/connection-types/profiles/catalog.yaml; PG-compatible variant supported",
+    "qualification": "alias",
     "variants": [
       {
         "id": "gbase-8c-pg",
@@ -342,33 +297,6 @@ export const drivers = [
         "authPolicy": "gauss-legacy",
         "metadata": "pg",
         "modeCheck": "pg-compatibility"
-      },
-      {
-        "id": "gbase-8c",
-        "label": "GBase 8c",
-        "defaultPort": 5432,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
-      },
-      {
-        "id": "gbase-8a",
-        "label": "GBase 8a",
-        "defaultPort": 5258,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
-      },
-      {
-        "id": "gbase-8s",
-        "label": "GBase 8s",
-        "defaultPort": 9088,
-        "wireFamily": "unpackaged",
-        "authPolicy": "none",
-        "metadata": "none",
-        "modeCheck": "none"
       }
     ]
   },
@@ -407,42 +335,6 @@ export const drivers = [
     "icon": "oceanbase",
     "source": "plugins/connection-types/profiles/catalog.yaml",
     "qualification": "alias"
-  },
-  {
-    "id": "dameng",
-    "label": "Dameng",
-    "category": "domestic",
-    "wireFamily": "unpackaged",
-    "defaultPort": 5236,
-    "fields": [
-      "hostname",
-      "port",
-      "database",
-      "username",
-      "password",
-      "tls"
-    ],
-    "icon": "dameng",
-    "source": "plugins/connection-types/profiles/catalog.yaml",
-    "qualification": "catalog"
-  },
-  {
-    "id": "oracle",
-    "label": "Oracle",
-    "category": "relational",
-    "wireFamily": "unpackaged",
-    "defaultPort": 1521,
-    "fields": [
-      "hostname",
-      "port",
-      "database",
-      "username",
-      "password",
-      "tls"
-    ],
-    "icon": "oracle",
-    "source": "plugins/connection-types/profiles/catalog.yaml",
-    "qualification": "catalog"
   },
   {
     "id": "sqlserver",
@@ -517,37 +409,6 @@ export const drivers = [
     "qualification": "wire"
   },
   {
-    "id": "firebird",
-    "label": "Firebird",
-    "category": "relational",
-    "wireFamily": "unpackaged",
-    "defaultPort": 3050,
-    "fields": [
-      "hostname",
-      "port",
-      "database",
-      "username",
-      "password",
-      "tls"
-    ],
-    "icon": "firebird",
-    "source": "plugins/connection-types/profiles/catalog.yaml",
-    "qualification": "catalog"
-  },
-  {
-    "id": "duckdb",
-    "label": "DuckDB",
-    "category": "analytics",
-    "wireFamily": "unpackaged",
-    "defaultPort": 0,
-    "fields": [
-      "source"
-    ],
-    "icon": "duckdb",
-    "source": "plugins/connection-types/profiles/catalog.yaml",
-    "qualification": "catalog"
-  },
-  {
     "id": "neo4j",
     "label": "Neo4j",
     "category": "graph",
@@ -557,17 +418,6 @@ export const drivers = [
     "icon": "neo4j",
     "source": "plugins/connection-types/neo4j.yaml",
     "qualification": "wire"
-  },
-  {
-    "id": "nebula",
-    "label": "NebulaGraph",
-    "category": "graph",
-    "wireFamily": "unpackaged",
-    "defaultPort": 9669,
-    "fields": ["hostname", "port", "database", "username", "password", "tls"],
-    "icon": "nebula",
-    "source": "plugins/connection-types/nebula.yaml",
-    "qualification": "catalog"
   },
   {
     "id": "qdrant",
@@ -1110,8 +960,6 @@ export const drivers = [
     "source": "plugins/connection-types/profiles/catalog.yaml",
     "qualification": "alias"
   },
-  { "id": "dm", "label": "DM (Dameng Alias)", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 5236, "fields": ["hostname", "port", "database", "username", "password"], "icon": "dameng", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "exasol", "label": "Exasol", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 8563, "fields": ["hostname", "port", "database", "username", "password"], "icon": "exasol", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
   {
     "id": "iotdb",
     "label": "Apache IoTDB (REST)",
@@ -1199,38 +1047,7 @@ export const drivers = [
     "icon": "zookeeper",
     "source": "plugins/connection-types/profiles/catalog.yaml",
     "qualification": "wire"
-  },
-  // --- Wave D (3c): Honest Catalog Entries (JDBC / OCI / Native C / Thrift / gRPC) ---
-  { "id": "yashandb", "label": "YashanDB", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 1688, "fields": ["hostname", "port", "database", "username", "password"], "icon": "yashandb", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "xugu", "label": "XuGuDB", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 5138, "fields": ["hostname", "port", "database", "username", "password"], "icon": "xugu", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "oscar", "label": "ShenTong (Oscar)", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 2003, "fields": ["hostname", "port", "database", "username", "password"], "icon": "oscar", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "sundb", "label": "SunDB", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 22000, "fields": ["hostname", "port", "database", "username", "password"], "icon": "sundb", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "gbase", "label": "GBase", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 5258, "fields": ["hostname", "port", "database", "username", "password"], "icon": "gbase8c", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "gbase8a", "label": "GBase 8a", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 5258, "fields": ["hostname", "port", "database", "username", "password"], "icon": "gbase8c", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "gbase8s", "label": "GBase 8s", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 9088, "fields": ["hostname", "port", "database", "username", "password"], "icon": "gbase8s", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "db2", "label": "IBM Db2", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 50000, "fields": ["hostname", "port", "database", "username", "password"], "icon": "db2", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "informix", "label": "IBM Informix", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 9088, "fields": ["hostname", "port", "database", "username", "password"], "icon": "informix", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "saphana", "label": "SAP HANA", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 30015, "fields": ["hostname", "port", "database", "username", "password"], "icon": "saphana", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "teradata", "label": "Teradata", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 1025, "fields": ["hostname", "port", "database", "username", "password"], "icon": "teradata", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "vertica", "label": "Vertica", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 5433, "fields": ["hostname", "port", "database", "username", "password"], "icon": "vertica", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "iris", "label": "InterSystems IRIS", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 1972, "fields": ["hostname", "port", "database", "username", "password"], "icon": "iris", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "cache", "label": "InterSystems Caché", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 1972, "fields": ["hostname", "port", "database", "username", "password"], "icon": "cache", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "h2", "label": "H2 Database", "category": "lightweight", "wireFamily": "unpackaged", "defaultPort": 9092, "fields": ["hostname", "port", "database", "username", "password"], "icon": "h2", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "h2-legacy", "label": "H2 Database (Legacy)", "category": "lightweight", "wireFamily": "unpackaged", "defaultPort": 9092, "fields": ["hostname", "port", "database", "username", "password"], "icon": "h2", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "access", "label": "Microsoft Access", "category": "lightweight", "wireFamily": "unpackaged", "defaultPort": 0, "fields": ["source"], "icon": "access", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "hive", "label": "Apache Hive", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 10000, "fields": ["hostname", "port", "database", "username", "password"], "icon": "hive", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "kyuubi", "label": "Apache Kyuubi", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 10009, "fields": ["hostname", "port", "database", "username", "password"], "icon": "kyuubi", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "impala", "label": "Apache Impala", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 21050, "fields": ["hostname", "port", "database", "username", "password"], "icon": "impala", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "spark", "label": "Apache Spark SQL", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 10015, "fields": ["hostname", "port", "database", "username", "password"], "icon": "spark", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "transwarp-inceptor", "label": "Transwarp Inceptor", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 10000, "fields": ["hostname", "port", "database", "username", "password"], "icon": "transwarp-inceptor", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "argo", "label": "Transwarp ArgoDB", "category": "domestic", "wireFamily": "unpackaged", "defaultPort": 10000, "fields": ["hostname", "port", "database", "username", "password"], "icon": "argo", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "ignite", "label": "Apache Ignite 2", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 10800, "fields": ["hostname", "port", "username", "password"], "icon": "ignite", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "ignite3", "label": "Apache Ignite 3", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 10800, "fields": ["hostname", "port", "username", "password"], "icon": "ignite", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "spanner", "label": "Google Cloud Spanner", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 443, "fields": ["accountId", "database"], "icon": "spanner", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "rocketmq", "label": "Apache RocketMQ", "category": "messaging", "wireFamily": "unpackaged", "defaultPort": 9876, "fields": ["hostname", "port", "username", "password"], "icon": "rocketmq", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "dremio", "label": "Dremio", "category": "analytics", "wireFamily": "unpackaged", "defaultPort": 31010, "fields": ["hostname", "port", "database", "username", "password"], "icon": "dremio", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "jdbc", "label": "Generic JDBC", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 0, "fields": ["hostname", "port", "database", "username", "password"], "icon": "jdbc", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" },
-  { "id": "jdbcx", "label": "Extended JDBC (JDBCx)", "category": "relational", "wireFamily": "unpackaged", "defaultPort": 0, "fields": ["hostname", "port", "database", "username", "password"], "icon": "jdbcx", "source": "plugins/connection-types/profiles/catalog.yaml", "qualification": "catalog" }
+  }
 ] as const satisfies readonly DriverProfile[];
 export type DriverId = typeof drivers[number]['id'];
 export type DriverCategory = DriverProfile['category'];

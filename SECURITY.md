@@ -5,8 +5,9 @@ T314 development host (see README) may expose synthetic memory, allowlisted
 read-only SQLite files and optional read-only PostgreSQL/MySQL TCP sessions.
 Database features default off and require negotiation and permissions. Host
 source ownership, TLS/authentication, lifecycle and query budgets remain
-authoritative. Domestic vendors are NOT_VENDOR_QUALIFIED; native Gauss SHA256/SM3
-authentication and unpackaged product variants remain unsupported.
+authoritative. Domestic vendors are NOT_VENDOR_QUALIFIED; only the 76 live
+wire-compatible engines are exposed, and native Gauss SHA256/SM3 authentication
+and proprietary non-wire engines are omitted rather than simulated.
 
 Report issues in the host service, authorizer, owner binding, process lifecycle,
 package validation or AI context boundary to the maintainers with synthetic

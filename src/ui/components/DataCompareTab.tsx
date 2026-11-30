@@ -83,7 +83,7 @@ export function DataCompareTab({
   const [direction, setDirection] = useState<'sourceToTarget' | 'targetToSource'>('sourceToTarget');
   const [includeInserts, setIncludeInserts] = useState(true);
   const [includeUpdates, setIncludeUpdates] = useState(true);
-  const [includeDeletes, setIncludeDeletes] = useState(true);
+  const [includeDeletes, setIncludeDeletes] = useState(false);
 
   const [comparing, setComparing] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -193,15 +193,26 @@ export function DataCompareTab({
         ignoredColumns: ignoredColumns.filter((c) => sharedCols.includes(c)),
         sourceRows: projectedSrc,
         targetRows: projectedTgt,
+        sourceTotalRows: srcRes.totalRows,
+        targetTotalRows: tgtRes.totalRows,
+        rowLimit,
         looseTypeEquality: looseEquality,
       });
 
       setDiff(result);
-      setSelectedKeys([
-        ...result.added.map((r) => r.key),
-        ...result.modified.map((r) => r.key),
-        ...result.removed.map((r) => r.key),
-      ]);
+      if (result.isPartialSample) {
+        setIncludeDeletes(false);
+        setSelectedKeys([
+          ...result.added.map((r) => r.key),
+          ...result.modified.map((r) => r.key),
+        ]);
+      } else {
+        setSelectedKeys([
+          ...result.added.map((r) => r.key),
+          ...result.modified.map((r) => r.key),
+          ...result.removed.map((r) => r.key),
+        ]);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -333,13 +344,23 @@ export function DataCompareTab({
             if (!next) return;
             setSrcConnId(next.connectionId);
             setSrcSchema(next.activeSchema || next.schemas[0]?.name || 'main');
+            setDiff(null);
+            setSelectedKeys([]);
           }}
         >
           {relationalSessions.map((s) => (
             <option key={s.connectionId} value={s.connectionId}>{s.connection.name}</option>
           ))}
         </select>
-        <select className="ndb-select-sm ndb-mono" value={srcTable} onChange={(e) => setSrcTable(e.currentTarget.value)}>
+        <select
+          className="ndb-select-sm ndb-mono"
+          value={srcTable}
+          onChange={(e) => {
+            setSrcTable(e.currentTarget.value);
+            setDiff(null);
+            setSelectedKeys([]);
+          }}
+        >
           {srcTables.map((tb) => <option key={tb} value={tb}>{tb}</option>)}
         </select>
 
@@ -354,13 +375,23 @@ export function DataCompareTab({
             if (!next) return;
             setTgtConnId(next.connectionId);
             setTgtSchema(next.activeSchema || next.schemas[0]?.name || 'main');
+            setDiff(null);
+            setSelectedKeys([]);
           }}
         >
           {relationalSessions.map((s) => (
             <option key={s.connectionId} value={s.connectionId}>{s.connection.name}</option>
           ))}
         </select>
-        <select className="ndb-select-sm ndb-mono" value={tgtTable} onChange={(e) => setTgtTable(e.currentTarget.value)}>
+        <select
+          className="ndb-select-sm ndb-mono"
+          value={tgtTable}
+          onChange={(e) => {
+            setTgtTable(e.currentTarget.value);
+            setDiff(null);
+            setSelectedKeys([]);
+          }}
+        >
           {tgtTables.map((tb) => <option key={tb} value={tb}>{tb}</option>)}
         </select>
 
@@ -368,7 +399,11 @@ export function DataCompareTab({
           className="ndb-select-sm ndb-mono"
           aria-label={t('Row limit')}
           value={rowLimit}
-          onChange={(e) => setRowLimit(Number(e.currentTarget.value))}
+          onChange={(e) => {
+            setRowLimit(Number(e.currentTarget.value));
+            setDiff(null);
+            setSelectedKeys([]);
+          }}
         >
           <option value={500}>500 rows</option>
           <option value={1000}>1,000 rows</option>
@@ -428,6 +463,14 @@ export function DataCompareTab({
       <div className="ndb-structure-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
         {diff && (
           <>
+            {diff.isPartialSample && (
+              <div className="ndb-banner ndb-banner-warn ndb-banner-inline" role="alert">
+                <Icon name="alert-circle" />
+                <span>
+                  {`Partial first-page sample (${diff.sourceSampledRows}${diff.sourceTotalRows !== undefined ? `/${diff.sourceTotalRows}` : ''} source rows, ${diff.targetSampledRows}${diff.targetTotalRows !== undefined ? `/${diff.targetTotalRows}` : ''} target rows): DELETE statements are disabled because keys past the page limit are not loaded.`}
+                </span>
+              </div>
+            )}
             {/* Summary Bar */}
             <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 8 }}>
               <div className="ndb-segmented">
@@ -529,7 +572,18 @@ export function DataCompareTab({
                 </select>
                 <label className="ndb-checkbox-row"><input type="checkbox" checked={includeInserts} onChange={(e) => setIncludeInserts(e.currentTarget.checked)} /><span>INSERT ({syncPlan?.insertCount ?? 0})</span></label>
                 <label className="ndb-checkbox-row"><input type="checkbox" checked={includeUpdates} onChange={(e) => setIncludeUpdates(e.currentTarget.checked)} /><span>UPDATE ({syncPlan?.updateCount ?? 0})</span></label>
-                <label className="ndb-checkbox-row"><input type="checkbox" checked={includeDeletes} onChange={(e) => setIncludeDeletes(e.currentTarget.checked)} /><span>DELETE ({syncPlan?.deleteCount ?? 0})</span></label>
+                <label
+                  className="ndb-checkbox-row"
+                  title={diff.isPartialSample ? t('DELETEs are disabled on partial first-page samples') : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!diff.isPartialSample && includeDeletes}
+                    disabled={diff.isPartialSample}
+                    onChange={(e) => setIncludeDeletes(e.currentTarget.checked)}
+                  />
+                  <span>DELETE ({syncPlan?.deleteCount ?? 0})</span>
+                </label>
                 <div className="ndb-spacer" />
                 {onOpenSqlInQuery && syncPlan?.sql && (
                   <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => onOpenSqlInQuery(syncPlan.sql, `Sync ${tgtTable}`)}>

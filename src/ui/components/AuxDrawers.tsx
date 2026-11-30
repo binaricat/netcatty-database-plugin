@@ -16,6 +16,7 @@ import type { PluginContext } from '@netcatty/plugin-sdk';
 import { PluginCodeEditor } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import { DraftStream, extractSqlDraft } from '../../domain';
+import { dialectSupportsAutoIncrement } from '../../drivers/sqlDialect';
 import type {
   CellValue,
   CreateColumnSpec,
@@ -33,6 +34,7 @@ import {
   type ImportedTableData,
 } from '../../sql/index';
 import { engineToMonacoLanguage, engineToSqlDialect, schemaCacheKey } from '../sessionManager';
+import { executeTableImport } from '../tableImport';
 import type {
   ActiveSession,
   AiDrawerOptions,
@@ -934,6 +936,7 @@ export function ImportWizardDrawer({
   const [fileName, setFileName] = useState('');
   const [parsedTable, setParsedTable] = useState<ImportedTableData | null>(null);
   const [sqlStatements, setSqlStatements] = useState<string[] | null>(null);
+  const [picking, setPicking] = useState(false);
   const [colMapping, setColMapping] = useState<Record<string, string | null>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -945,6 +948,7 @@ export function ImportWizardDrawer({
   );
 
   const handlePickFile = async () => {
+    setPicking(true);
     setError(null);
     try {
       const res = await context.ui.openFile({
@@ -953,6 +957,9 @@ export function ImportWizardDrawer({
         readAs: 'bytes',
       });
       if (res.cancelled) return;
+      setParsedTable(null);
+      setSqlStatements(null);
+      setColMapping({});
       const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(0);
       setFileName(res.name);
       const lower = res.name.toLowerCase();
@@ -981,6 +988,8 @@ export function ImportWizardDrawer({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPicking(false);
     }
   };
 
@@ -989,26 +998,8 @@ export function ImportWizardDrawer({
     setBusy(true);
     setError(null);
     try {
-      if (sqlStatements && sqlStatements.length > 0) {
-        await driver.applyBatchMutations(sqlStatements);
-      } else if (parsedTable && target.structure) {
-        const inserts = parsedTable.rows.map((row) => {
-          const values: Record<string, CellValue> = {};
-          parsedTable.columns.forEach((srcCol, i) => {
-            const dst = colMapping[srcCol];
-            if (dst) values[dst] = row[i] ?? null;
-          });
-          return { values };
-        });
-        const preview = driver.generateBatchMutations(
-          target.database,
-          target.schema,
-          target.table,
-          target.structure,
-          { inserts },
-        );
-        await driver.applyBatchMutations(preview.statements);
-      }
+      if (session.connection.readOnly) throw new Error(t('Read-only connection: write operation blocked'));
+      await executeTableImport(driver, target, parsedTable, colMapping, sqlStatements);
       onImported();
       onClose();
     } catch (err) {
@@ -1036,7 +1027,7 @@ export function ImportWizardDrawer({
       <div className="ndb-drawer-body ndb-form-body">
         <div className="ndb-file-row">
           <span className="ndb-mono ndb-truncate">{fileName || 'Choose CSV, JSON, SQL, or XLSX file'}</span>
-          <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={() => void handlePickFile()}>
+          <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={busy || picking} onClick={() => void handlePickFile()}>
             <Icon name="folder" />
             Choose File...
           </button>
@@ -1094,7 +1085,7 @@ export function ImportWizardDrawer({
         <button
           type="button"
           className="ndb-btn ndb-btn-primary"
-          disabled={busy || (!parsedTable && !sqlStatements)}
+          disabled={busy || picking || Boolean(session.connection.readOnly) || (!parsedTable && !sqlStatements)}
           onClick={() => void handleExecuteImport()}
         >
           <Icon name={busy ? 'loader' : 'check'} />
@@ -1131,17 +1122,27 @@ export function CreateTableDrawer({
   onClose: () => void;
 }) {
   const driver = session.driver as RelationalDriver;
+  const dialect =
+    (driver as RelationalDriver & { dialect?: SqlDialect }).dialect ??
+    engineToSqlDialect(session.connection.engine);
+  const supportsAutoIncrement = dialectSupportsAutoIncrement(dialect);
   const [tableName, setTableName] = useState('new_table');
   const [columns, setColumns] = useState<CreateColumnSpec[]>([
-    { name: 'id', dataType: session.family === 'sqlite' ? 'INTEGER' : 'BIGINT', isPrimaryKey: true, isAutoIncrement: true, nullable: false },
+    {
+      name: 'id',
+      dataType: session.family === 'sqlite' ? 'INTEGER' : 'BIGINT',
+      isPrimaryKey: true,
+      isAutoIncrement: supportsAutoIncrement,
+      nullable: false,
+    },
     { name: 'name', dataType: session.family === 'sqlite' ? 'TEXT' : 'VARCHAR(255)', nullable: false },
   ]);
   const [foreignKeys, setForeignKeys] = useState<DraftFk[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const previewDdl = useMemo(() => {
-    if (!tableName.trim() || columns.length === 0) return '';
+  const preview = useMemo(() => {
+    if (!tableName.trim() || columns.length === 0) return { ddl: '', error: null };
     try {
       const validFks = foreignKeys
         .filter((f) => f.columns.trim() && f.referencedTable.trim() && f.referencedColumns.trim())
@@ -1152,16 +1153,19 @@ export function CreateTableDrawer({
           referencedColumns: f.referencedColumns.split(',').map((s) => s.trim()).filter(Boolean),
           onDelete: f.onDelete || undefined,
         }));
-      return driver.generateCreateTableDdl(target.database, target.schema, {
+      const ddl = driver.generateCreateTableDdl(target.database, target.schema, {
         name: tableName.trim(),
         columns,
         foreignKeys: validFks.length > 0 ? validFks : undefined,
         ifNotExists: true,
       });
-    } catch {
-      return '';
+      return { ddl, error: null };
+    } catch (err) {
+      return { ddl: '', error: err instanceof Error ? err.message : String(err) };
     }
   }, [driver, target, tableName, columns, foreignKeys]);
+
+  const previewDdl = preview.ddl;
 
   const handleCreate = async () => {
     if (!previewDdl) return;
@@ -1300,6 +1304,7 @@ export function CreateTableDrawer({
                   <input
                     type="checkbox"
                     checked={Boolean(col.isAutoIncrement)}
+                    disabled={!supportsAutoIncrement}
                     onChange={(e) =>
                       setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, isAutoIncrement: e.currentTarget.checked } : c)))
                     }
@@ -1390,10 +1395,10 @@ export function CreateTableDrawer({
           />
         </div>
 
-        {error && (
+        {(error || preview.error) && (
           <div className="ndb-banner ndb-banner-error" role="alert">
             <Icon name="alert-circle" />
-            <span>{error}</span>
+            <span>{error || preview.error}</span>
           </div>
         )}
       </div>

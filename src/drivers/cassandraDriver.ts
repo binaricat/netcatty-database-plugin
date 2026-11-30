@@ -885,19 +885,23 @@ export class CassandraDriver implements RelationalDriver {
   }
 
   async cancelQuery(): Promise<void> {
-    // CQL v4 does not provide an out-of-band cancel opcode.
+    throw new Error('Query cancellation is unsupported by the CQL v4 protocol.');
   }
 
+  readonly supportsCancel = false;
+  readonly supportsTransactions = false;
+  readonly supportsExplain = false;
+
   async beginTransaction(): Promise<void> {
-    this.requireStream();
+    throw new Error('Manual transactions are unsupported by the CQL driver.');
   }
 
   async commitTransaction(): Promise<void> {
-    this.requireStream();
+    await this.beginTransaction();
   }
 
   async rollbackTransaction(): Promise<void> {
-    this.requireStream();
+    await this.beginTransaction();
   }
 
   /* --------------------------------------------------------------------------
@@ -938,20 +942,17 @@ export class CassandraDriver implements RelationalDriver {
   async listViews(db?: string, schema?: string): Promise<ViewSummary[]> {
     const ks = db || schema || this.activeKeyspace;
     if (!ks) return [];
-    try {
-      const res = await this.executeSingle(
-        `SELECT view_name, base_table_name, where_clause FROM system_schema.views WHERE keyspace_name = '${escapeCqlString(ks)}'`,
-      );
-      return res.rows.map((r) => ({
-        name: String(r[0]),
-        schema: ks,
-        database: ks,
-        isMaterialized: true,
-        definition: `Materialized view on ${String(r[1] ?? '')}${r[2] ? ` WHERE ${String(r[2])}` : ''}`,
-      }));
-    } catch {
-      return [];
-    }
+    const res = await this.executeSingle(
+      `SELECT view_name, base_table_name, where_clause FROM system_schema.views WHERE keyspace_name = '${escapeCqlString(ks)}'`,
+    );
+    return res.rows.map((r) => ({
+      name: String(r[0]),
+      schema: ks,
+      database: ks,
+      isMaterialized: true,
+      definition: `Materialized view on ${String(r[1] ?? '')}${r[2] ? ` WHERE ${String(r[2])}` : ''}`,
+      readOnlyDefinition: true,
+    }));
   }
 
   async listRoutines(db?: string, schema?: string): Promise<RoutineSummary[]> {
@@ -975,8 +976,20 @@ export class CassandraDriver implements RelationalDriver {
     }
   }
 
-  async listTriggers(): Promise<TriggerSummary[]> {
-    return [];
+  async listTriggers(db?: string, schema?: string): Promise<TriggerSummary[]> {
+    const ks = db || schema || this.activeKeyspace;
+    if (!ks) return [];
+    const res = await this.executeSingle(
+      `SELECT trigger_name, table_name, options FROM system_schema.triggers WHERE keyspace_name = '${escapeCqlString(ks)}'`,
+    );
+    return res.rows.map((row) => {
+      const options = row[2] as Record<string, unknown> | null;
+      const triggerClass = String(options?.class ?? '');
+      return {
+        name: String(row[0]), database: ks, schema: ks, tableName: String(row[1]),
+        definition: triggerClass ? `CREATE TRIGGER ${quoteIdent(String(row[0]), 'cql')} ON ${quoteIdent(ks, 'cql')}.${quoteIdent(String(row[1]), 'cql')} USING '${escapeCqlString(triggerClass)}';` : undefined,
+      };
+    });
   }
 
   async getTableStructure(db: string, schema: string, table: string): Promise<TableStructure> {
@@ -1029,10 +1042,11 @@ export class CassandraDriver implements RelationalDriver {
       partitionKeys.length > 0
         ? clusteringKeys.length > 0
           ? `PRIMARY KEY ((${partitionKeys.map((k) => quoteIdent(k.name, 'cql')).join(', ')}), ${clusteringKeys.map((k) => quoteIdent(k.name, 'cql')).join(', ')})`
-          : `PRIMARY KEY (${partitionKeys.map((k) => quoteIdent(k.name, 'cql')).join(', ')})`
+          : partitionKeys.length === 1 ? `PRIMARY KEY (${quoteIdent(partitionKeys[0].name, 'cql')})`
+            : `PRIMARY KEY ((${partitionKeys.map((k) => quoteIdent(k.name, 'cql')).join(', ')}))`
         : '';
 
-    const colLines = columns.map((c) => `  ${quoteIdent(c.name, 'cql')} ${c.dataType}`);
+    const colLines = columns.map((c) => `  ${quoteIdent(c.name, 'cql')} ${c.dataType}${c.extra === 'static' ? ' STATIC' : ''}`);
     if (pkClause) colLines.push(`  ${pkClause}`);
     const qTable = ks ? `${quoteIdent(ks, 'cql')}.${quoteIdent(table, 'cql')}` : quoteIdent(table, 'cql');
     const createDdl = `CREATE TABLE ${qTable} (\n${colLines.join(',\n')}\n);`;
@@ -1115,18 +1129,8 @@ export class CassandraDriver implements RelationalDriver {
     };
   }
 
-  async explain(sql: string, analyze = false): Promise<ExplainResult> {
-    return {
-      dialect: 'cql',
-      analyzed: analyze,
-      root: {
-        id: 'plan-1',
-        nodeType: 'CQL Query',
-        detail: `CQL execution: ${stripTrailingSemicolon(sql)}`,
-        children: [],
-      },
-      rawText: `CQL execution: ${stripTrailingSemicolon(sql)}`,
-    };
+  async explain(_sql: string, _analyze = false): Promise<ExplainResult> {
+    throw new Error('EXPLAIN is unsupported by the CQL driver. No server execution plan is available.');
   }
 
   generateAlterTableDdl(db: string, schema: string, table: string, diff: TableStructureDiff): string[] {
@@ -1143,9 +1147,13 @@ export class CassandraDriver implements RelationalDriver {
     name: string,
     kind: DropObjectKind,
     cascade = false,
+    tableName?: string,
   ): Promise<void> {
+    if (kind === 'trigger' && !tableName) {
+      throw new Error('Dropping a Cassandra trigger requires the owning table name.');
+    }
     await this.executeSingle(
-      buildDropObjectSql('cql', db || this.activeKeyspace, schema || db || this.activeKeyspace, name, kind, cascade),
+      buildDropObjectSql('cql', db || this.activeKeyspace, schema || db || this.activeKeyspace, name, kind, cascade, tableName),
     );
   }
 
@@ -1168,12 +1176,24 @@ export class CassandraDriver implements RelationalDriver {
       const structure = await this.getTableStructure(ks, ks, table);
       let columns = structure.columns.map((c) => c.name);
       let rows: CellValue[][] = [];
+      let truncated = false;
+      let totalRows: number | undefined;
       if (includeData) {
         const browse = await this.browseTable(ks, ks, table, { page: 1, pageSize: 1000 });
         columns = browse.columns.map((c) => c.name);
         rows = browse.rows;
+        totalRows = browse.totalRows;
+        truncated = browse.totalRows > browse.rows.length || browse.rows.length >= 1000;
       }
-      dumpTables.push({ structure, columns, rows });
+      dumpTables.push({
+        structure,
+        columns,
+        rows,
+        truncated,
+        rowLimit: 1000,
+        totalRows,
+        truncationNote: truncated ? 'first-page sample only (page 1, max 1000 rows)' : undefined,
+      });
     }
     return generateSqlDump('cql', ks, ks, dumpTables, includeData);
   }
