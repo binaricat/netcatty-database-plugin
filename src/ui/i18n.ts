@@ -607,6 +607,8 @@ export const ZH_TRANSLATIONS: Record<string, string> = {
   'Explore an in-memory property graph fixture without a live server': '无需实时服务，直接体验内存属性图交互画布',
   'Synthetic Fixture': '模拟数据',
   'Synthetic graph fixture is read-only.': '模拟图谱数据为只读模式。',
+  'Local SQLite file binding expired or the file is missing. Please re-select the database file.': '本地 SQLite 文件授权已失效或原文件不存在，请重新选择数据库文件。',
+  'Local SQLite file handle expired on this host version. Please re-select the database file to re-link.': '当前宿主版本下本地 SQLite 文件句柄已过期，请重新选择数据库文件重新关联。',
 };
 
 export function createUiTranslator(locale?: string): (key: string, vars?: Record<string, string | number>) => string {

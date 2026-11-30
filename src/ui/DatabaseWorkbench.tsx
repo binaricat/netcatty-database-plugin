@@ -68,6 +68,14 @@ import {
   schemaCacheKey,
   type ModalBridge,
 } from './sessionManager';
+import {
+  SQLITE_FILE_FILTERS,
+  cacheSqliteRuntimeFile,
+  clearSqliteRuntimeCache,
+  deriveSqliteConnectionName,
+  resolveLocalSqliteSource,
+  tryBindSqliteFileHandle,
+} from './sqliteFileStore';
 import { WorkbenchStorage } from './storage';
 import {
   SYNTHETIC_GRAPH_CONNECTION_ID,
@@ -278,7 +286,6 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
   const [snippets, setSnippets] = useState<SavedSnippet[]>([]);
 
   // Refs kept synchronously up-to-date for immediate follow-up callbacks
-  const sqliteBytesRef = useRef<Map<string, Uint8Array>>(new Map());
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const connectionsRef = useRef(connections);
@@ -422,6 +429,16 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         void storage.saveConnections(next);
         return next;
       });
+    },
+    [storage],
+  );
+
+  const persistUpdatedConnection = useCallback(
+    async (updatedConn: SavedConnection) => {
+      const next = connectionsRef.current.map((c) => (c.id === updatedConn.id ? updatedConn : c));
+      connectionsRef.current = next;
+      setConnections(next);
+      await storage.saveConnections(next);
     },
     [storage],
   );
@@ -1660,20 +1677,58 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         if (pw === undefined && conn.hasPassword) {
           pw = await storage.readPassword(conn.id);
         }
-        let sqlBytes = overrideSqliteBytes ?? sqliteBytesRef.current.get(conn.id);
-        if (conn.engine === 'sqlite' && conn.sqliteMode === 'file' && !sqlBytes) {
-          const picked = await context.ui.openFile({
-            title: `Open SQLite File: ${conn.sqliteFileName || conn.name}`,
-            filters: [{ name: 'SQLite Database', extensions: ['sqlite', 'sqlite3', 'db', 's3db'] }],
-            readAs: 'bytes',
-          });
-          if (picked.cancelled) {
-            setConnectingId(null);
-            return;
+        let sqlBytes: Uint8Array | undefined;
+        if (conn.engine === 'sqlite' && conn.sqliteMode === 'file') {
+          const resolved = await resolveLocalSqliteSource(context.ui, conn, overrideSqliteBytes);
+          if (resolved.kind === 'ready') {
+            sqlBytes = resolved.bytes;
+            const bindingToken = resolved.bindingToken
+              ?? (resolved.handleId ? await tryBindSqliteFileHandle(context.ui, resolved.handleId) : undefined);
+            const nextName = resolved.name ?? conn.sqliteFileName;
+            if (
+              resolved.handleId !== conn.sqliteFileHandleId
+              || bindingToken !== conn.sqliteFileBindingToken
+              || nextName !== conn.sqliteFileName
+            ) {
+              conn = {
+                ...conn,
+                sqliteFileName: nextName,
+                sqliteFileHandleId: resolved.handleId,
+                sqliteFileBindingToken: bindingToken,
+              };
+              await persistUpdatedConnection(conn);
+            }
+          } else {
+            notify(
+              'warning',
+              resolved.reason === 'missing-or-moved'
+                ? t('Local SQLite file binding expired or the file is missing. Please re-select the database file.')
+                : t('Local SQLite file handle expired on this host version. Please re-select the database file to re-link.'),
+            );
+            const picked = await context.ui.openFile({
+              title: `Open SQLite File: ${conn.sqliteFileName || conn.name}`,
+              filters: SQLITE_FILE_FILTERS,
+              readAs: 'bytes',
+            });
+            if (picked.cancelled) {
+              setConnectingId(null);
+              return;
+            }
+            sqlBytes = picked.data instanceof Uint8Array ? picked.data : new Uint8Array(0);
+            const bindingToken = await tryBindSqliteFileHandle(context.ui, picked.handleId);
+            cacheSqliteRuntimeFile(conn.id, { bytes: sqlBytes, handleId: picked.handleId });
+            conn = {
+              ...conn,
+              sqliteFileName: picked.name,
+              database: picked.name,
+              sqliteFileHandleId: picked.handleId,
+              sqliteFileBindingToken: bindingToken ?? conn.sqliteFileBindingToken,
+              updatedAt: Date.now(),
+            };
+            await persistUpdatedConnection(conn);
           }
-          sqlBytes = picked.data instanceof Uint8Array ? picked.data : new Uint8Array(0);
-          sqliteBytesRef.current.set(conn.id, sqlBytes);
-          conn = { ...conn, sqliteFileName: picked.name, sqliteFileHandleId: picked.handleId };
+        } else {
+          sqlBytes = overrideSqliteBytes;
         }
 
         const wasReconnecting = Boolean(sessionsRef.current[conn.id]);
@@ -1737,6 +1792,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
       openSearchIndexTab,
       openSqlTab,
       persistBindingToken,
+      persistUpdatedConnection,
       storage,
       t,
     ],
@@ -1783,12 +1839,13 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         hasPassword = await storage.savePassword(conn.id, password);
       }
       if (sqliteBytes) {
-        sqliteBytesRef.current.set(conn.id, sqliteBytes);
+        cacheSqliteRuntimeFile(conn.id, { bytes: sqliteBytes, handleId: conn.sqliteFileHandleId });
       }
       const finalConn: SavedConnection = { ...conn, hasPassword };
       const next = connectionsRef.current.some((c) => c.id === finalConn.id)
         ? connectionsRef.current.map((c) => (c.id === finalConn.id ? finalConn : c))
         : [...connectionsRef.current, finalConn];
+      connectionsRef.current = next;
       setConnections(next);
       await storage.saveConnections(next);
       if (sessionsRef.current[finalConn.id]) {
@@ -1841,7 +1898,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         }
         const pendingBytes = takePendingSqliteBytes(req.connectionId);
         if (pendingBytes) {
-          sqliteBytesRef.current.set(req.connectionId, pendingBytes);
+          cacheSqliteRuntimeFile(req.connectionId, { bytes: pendingBytes, handleId: target.sqliteFileHandleId });
         }
         await connectToRef.current(target, undefined, pendingBytes);
       })();
@@ -1900,18 +1957,20 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     try {
       const res = await context.ui.openFile({
         title: t('Open Local SQLite File'),
-        filters: [{ name: 'SQLite Database', extensions: ['sqlite', 'sqlite3', 'db', 's3db'] }],
+        filters: SQLITE_FILE_FILTERS,
         readAs: 'bytes',
       });
       if (res.cancelled) return;
       const bytes = res.data instanceof Uint8Array ? res.data : new Uint8Array(0);
+      const bindingToken = await tryBindSqliteFileHandle(context.ui, res.handleId);
       const base = makeDefaultConnection('sqlite');
       const conn: SavedConnection = {
         ...base,
-        name: res.name.replace(/\.(sqlite3?|db|s3db)$/i, '') || res.name,
+        name: deriveSqliteConnectionName(res.name),
         sqliteMode: 'file',
         sqliteFileName: res.name,
         sqliteFileHandleId: res.handleId,
+        sqliteFileBindingToken: bindingToken,
         database: res.name,
       };
       await handleSaveConnection(conn, undefined, true, bytes);
@@ -1954,21 +2013,36 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         const bytes = sess.driver.exportBytes();
         if (!forceSaveAs && sess.sqliteFileHandleId && typeof context.ui.writeFileHandle === 'function') {
           await context.ui.writeFileHandle(sess.sqliteFileHandleId, bytes);
+          cacheSqliteRuntimeFile(connectionId, { bytes, handleId: sess.sqliteFileHandleId });
           updateSession(connectionId, (cur) => ({ ...cur, sqliteDirty: false }));
           notify('success', `Saved ${sess.connection.sqliteFileName || 'database.sqlite'}`);
         } else {
           const saved = await context.ui.saveFile({
             title: forceSaveAs ? t('Save SQLite As...') : t('Save SQLite File'),
             defaultName: sess.connection.sqliteFileName || `${sess.connection.name}.sqlite`,
-            filters: [{ name: 'SQLite Database', extensions: ['sqlite', 'db'] }],
+            filters: SQLITE_FILE_FILTERS,
             data: bytes,
           });
           if (!saved.cancelled) {
+            const bindingToken = await tryBindSqliteFileHandle(context.ui, saved.handleId);
+            const nextHandleId = saved.handleId || sess.sqliteFileHandleId;
+            cacheSqliteRuntimeFile(connectionId, { bytes, handleId: nextHandleId });
+            const updatedConn: SavedConnection = {
+              ...sess.connection,
+              sqliteMode: 'file',
+              sqliteFileName: saved.name,
+              database: saved.name,
+              sqliteFileHandleId: nextHandleId,
+              sqliteFileBindingToken: bindingToken ?? sess.connection.sqliteFileBindingToken,
+              updatedAt: Date.now(),
+            };
             updateSession(connectionId, (cur) => ({
               ...cur,
+              connection: updatedConn,
               sqliteDirty: false,
-              sqliteFileHandleId: saved.handleId || cur.sqliteFileHandleId,
+              sqliteFileHandleId: nextHandleId,
             }));
+            await persistUpdatedConnection(updatedConn);
             notify('success', `Saved ${saved.name}`);
           }
         }
@@ -1976,7 +2050,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
         notify('error', err instanceof Error ? err.message : String(err));
       }
     },
-    [context.ui, notify, t, updateSession],
+    [context.ui, notify, persistUpdatedConnection, t, updateSession],
   );
 
   // Switch active database (uses RelationalDriver.switchDatabase for PG/MySQL/ClickHouse — P0-1)
@@ -3592,6 +3666,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                   id: uid('conn'),
                   name: `${conn.name} (Copy)`,
                   hasPassword: false,
+                  sqliteFileHandleId: undefined,
                   sshTunnel: { ...conn.sshTunnel, hostBindingToken: undefined },
                   createdAt: Date.now(),
                   updatedAt: Date.now(),
@@ -3602,6 +3677,10 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
               onDeleteConnection={async (conn) => {
                 if (sessionsRef.current[conn.id]) {
                   await disconnectConnection(conn.id);
+                }
+                clearSqliteRuntimeCache(conn.id);
+                if (conn.sqliteFileBindingToken) {
+                  void context.ui.revokeFileBinding?.(conn.sqliteFileBindingToken).catch(() => {});
                 }
                 await storage.deletePassword(conn.id);
                 await storage.deleteTabDrafts(conn.id);

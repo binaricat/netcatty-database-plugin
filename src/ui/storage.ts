@@ -218,6 +218,7 @@ function sanitizeConnection(raw: Record<string, JsonValue>): SavedConnection {
     httpPath: String(raw.httpPath ?? '/'),
     sqliteMode: (typeof raw.sqliteMode === 'string' ? raw.sqliteMode : 'demo') as SavedConnection['sqliteMode'],
     sqliteFileName: typeof raw.sqliteFileName === 'string' ? raw.sqliteFileName : undefined,
+    sqliteFileBindingToken: typeof raw.sqliteFileBindingToken === 'string' ? raw.sqliteFileBindingToken : undefined,
     sshTunnel: {
       enabled: Boolean(ssh.enabled),
       hostLabel: typeof ssh.hostLabel === 'string' ? ssh.hostLabel : undefined,
