@@ -830,9 +830,20 @@ export function GraphWorkbenchTab({
                   <div className="ndb-graph-inspector">
                     <div className="ndb-graph-inspector-head">
                       <strong className="ndb-mono">{buildNodeCardName(selectedNode)}</strong>
-                      <span className="ndb-muted ndb-mono">
-                        {`${Object.keys(selectedNode.properties).length} props · ${selectedNodeRels.length} edges`}
-                      </span>
+                      <div className="ndb-inline-row">
+                        <span className="ndb-muted ndb-mono">
+                          {`${Object.keys(selectedNode.properties).length} props · ${selectedNodeRels.length} edges`}
+                        </span>
+                        <button
+                          type="button"
+                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                          aria-label={t('Close')}
+                          title={t('Close')}
+                          onClick={() => onUpdateTab({ selectedNodeId: null })}
+                        >
+                          {t('Close')}
+                        </button>
+                      </div>
                     </div>
                     {editingNodeId === selectedNode.id ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>

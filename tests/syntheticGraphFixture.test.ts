@@ -42,6 +42,31 @@ function decodeHtmlAttr(raw: string): string {
     .replaceAll('&amp;', '&');
 }
 
+function getDirectChildDivClasses(html: string, parentClass: string): string[] {
+  const startMatch = new RegExp(`<div\\b[^>]*class="[^"]*\\b${parentClass}\\b[^"]*"[^>]*>`).exec(html);
+  assert.ok(startMatch, `Expected container .${parentClass} in rendered HTML`);
+  const tagRe = /<\/?div\b[^>]*>/g;
+  tagRe.lastIndex = startMatch.index + startMatch[0].length;
+  let depth = 1;
+  const directChildren: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(html)) !== null) {
+    const token = match[0];
+    if (token.startsWith('</div')) {
+      depth -= 1;
+      if (depth === 0) break;
+    } else {
+      if (depth === 1) {
+        const cls = token.match(/\bclass="([^"]*)"/)?.[1] ?? '';
+        directChildren.push(cls);
+      }
+      depth += 1;
+    }
+  }
+  assert.equal(depth, 0, `Expected balanced <div> tags inside .${parentClass}`);
+  return directChildren;
+}
+
 test('synthetic graph fixture session is clearly labeled, read-only, and engine-agnostic at input level', async () => {
   const session = createSyntheticGraphFixtureSession();
   assert.equal(session.connectionId, SYNTHETIC_GRAPH_CONNECTION_ID);
@@ -143,6 +168,34 @@ test('synthetic graph fixture paints the real GraphResultCanvas through GraphWor
   assert.match(html, /ndb-graph-edge-line/);
   assert.match(html, /KNOWS/);
   assert.match(html, /WORKS_AT/);
+
+  // Node inspector renders as a sibling of ndb-graph-canvas-host inside ndb-graph-result-wrap with a Close control
+  assert.deepEqual(
+    getDirectChildDivClasses(html, 'ndb-graph-result-wrap'),
+    ['ndb-subtoolbar', 'ndb-graph-canvas-host', 'ndb-graph-inspector'],
+  );
+  const inspectorHtml = html.slice(html.indexOf('<div class="ndb-graph-inspector">'));
+  assert.match(inspectorHtml, /ndb-graph-inspector-head/);
+  assert.match(inspectorHtml, /<strong[^>]*>Alice Chen \(:Person #1\)<\/strong>/);
+  assert.match(inspectorHtml, /<button[^>]*aria-label="Close"[^>]*>Close<\/button>/);
+
+  // When no node is selected, the inspector is absent and only the toolbar + canvas host remain
+  const unselectedHtml = renderToStaticMarkup(
+    React.createElement(GraphWorkbenchTab, {
+      tab: { ...tab, selectedNodeId: null },
+      driver,
+      readOnly: true,
+      t,
+      onUpdateTab() {},
+      onRunCypher: async () => {},
+      onRefreshSchema: async () => {},
+    }),
+  );
+  assert.equal(unselectedHtml.includes('ndb-graph-inspector'), false);
+  assert.deepEqual(
+    getDirectChildDivClasses(unselectedHtml, 'ndb-graph-result-wrap'),
+    ['ndb-subtoolbar', 'ndb-graph-canvas-host'],
+  );
 
   // Host Remote DOM safety invariants: zero er-canvas, zero <svg>, zero <canvas>
   assert.equal(html.includes('er-canvas'), false, 'Synthetic graph must use GraphResultCanvas, not er-canvas');

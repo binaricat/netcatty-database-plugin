@@ -1005,9 +1005,34 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
   assert.match(graphHtml, /Alice \(:Person #1\)/);
   assert.match(graphHtml, /Bob \(:Person #2\)/);
   assert.match(graphHtml, /Drag nodes to arrange/);
+  assert.match(graphHtml, /class="ndb-graph-inspector"/);
+  assert.match(
+    graphHtml.slice(graphHtml.indexOf('<div class="ndb-graph-inspector">')),
+    /<strong[^>]*>Alice \(:Person #1\)<\/strong>/,
+  );
+  assert.match(
+    graphHtml.slice(graphHtml.indexOf('<div class="ndb-graph-inspector">')),
+    /<button[^>]*aria-label="Close"[^>]*>Close<\/button>/,
+  );
+  assert.ok(
+    graphHtml.indexOf('</div></div><div class="ndb-graph-inspector">') > 0,
+    'Graph inspector must be a sibling after ndb-graph-canvas-host, not nested inside the canvas stage',
+  );
   assert.equal(graphHtml.includes('data-plugin-widget="er-canvas"'), false, 'Graph view must use GraphResultCanvas, not er-canvas');
   assert.equal(/<svg\b/i.test(graphHtml), false, 'Graph view must not emit inline <svg>');
   assert.equal(/<canvas\b/i.test(graphHtml), false, 'Graph view must not emit inline <canvas>');
+
+  const unselectedGraphHtml = renderToStaticMarkup(
+    React.createElement(GraphWorkbenchTab, {
+      tab: { ...graphTab, selectedNodeId: null },
+      driver: new Neo4jDriver(),
+      t,
+      onUpdateTab() {},
+      onRunCypher: async () => {},
+      onRefreshSchema: async () => {},
+    }),
+  );
+  assert.equal(unselectedGraphHtml.includes('ndb-graph-inspector'), false, 'Graph inspector must be absent when selectedNodeId is null');
 
   const neutralGraphHtml = renderToStaticMarkup(
     React.createElement(GraphWorkbenchTab, {
