@@ -401,9 +401,11 @@ export function ConnectionDrawer({
                     <EngineIcon engine={eng.id} theme={theme} size={26} />
                   </span>
                   <strong className="ndb-engine-tile-name">{eng.label}</strong>
-                  <span className={`ndb-engine-tile-badge ${supported ? 'is-ready' : ''}`}>
-                    {supported ? t('Ready') : t('Catalog')}
-                  </span>
+                  {!supported && (
+                    <span className="ndb-engine-tile-badge">
+                      {t('Catalog')}
+                    </span>
+                  )}
                 </button>
               );
             })}

@@ -490,6 +490,7 @@ test('DatabaseWorkbench & ConnectionModalView render full-bleed chrome, ⌘K tri
   }
   const tileCount = (modalHtml.match(/class="ndb-engine-tile(?:\s|")/g) ?? []).length;
   assert.equal(tileCount, 24, `expected bounded 24 tiles on page 1, got ${tileCount}`);
+  assert.doesNotMatch(modalHtml, /ndb-engine-tile-badge/, 'Supported engine tiles must not render redundant Ready badges');
 
   const lightDrawerHtml = renderToStaticMarkup(
     React.createElement(ConnectionDrawer, {
