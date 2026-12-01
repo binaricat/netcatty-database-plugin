@@ -43,13 +43,13 @@ export function WelcomeView({
     <div className="ndb-welcome">
       <div className="ndb-welcome-inner">
         <header className="ndb-welcome-hero">
-          <div className="ndb-welcome-mark">
-            <Icon name="database" />
-          </div>
-          <div className="ndb-welcome-copy">
+          <div className="ndb-welcome-title-row">
+            <span className="ndb-welcome-icon" aria-hidden="true">
+              <Icon name="database" />
+            </span>
             <h1>{t('Database Workbench')}</h1>
-            <p>{t('Connect to PostgreSQL, MySQL, SQL Server, SQLite, Neo4j, ClickHouse, Redis, MongoDB, Elasticsearch, Qdrant, InfluxDB, Trino, and etcd directly inside Netcatty.')}</p>
           </div>
+          <p className="ndb-welcome-desc">{t('Connect to PostgreSQL, MySQL, SQL Server, SQLite, Neo4j, ClickHouse, Redis, MongoDB, Elasticsearch, Qdrant, InfluxDB, Trino, and etcd directly inside Netcatty.')}</p>
         </header>
 
         <section className="ndb-quick-actions" aria-label={t('Quick start')}>
