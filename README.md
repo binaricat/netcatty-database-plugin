@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/binaricat/netcatty-database-plugin/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/binaricat/netcatty-database-plugin/ci.yml?branch=main&style=flat-square&label=CI&color=10b981" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/version-v0.3.1-0ea5e9?style=flat-square" alt="Version v0.3.1">
+  <img src="https://img.shields.io/badge/version-v0.3.5-0ea5e9?style=flat-square" alt="Version v0.3.5">
   <img src="https://img.shields.io/badge/Netcatty%20Plugin-Host--Rendered-334155?style=flat-square" alt="Netcatty Host-Rendered Plugin">
   <img src="https://img.shields.io/badge/engines-76%20live-2563eb?style=flat-square" alt="76 Live Database Engines">
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-475569?style=flat-square" alt="EN | 简体中文">
@@ -41,7 +41,7 @@
    ```text
    binaricat/netcatty-database-plugin
    ```
-2. Or download `netcatty-database-0.3.1.ncpkg` from the [latest GitHub Release](https://github.com/binaricat/netcatty-database-plugin/releases/latest) and import it via **Settings → Plugins → Manage → Import**.
+2. Or download `netcatty-database-0.3.5.ncpkg` from the [latest GitHub Release](https://github.com/binaricat/netcatty-database-plugin/releases/latest) and import it via **Settings → Plugins → Manage → Import**.
 
 ---
 
@@ -162,7 +162,7 @@ npm run pack
 npm run validate
 ```
 
-The packaged plugin is written to `dist/netcatty-database-0.3.1.ncpkg`. Install it in Netcatty via **Settings → Plugins → Manage → Import**.
+The packaged plugin is written to `dist/netcatty-database-0.3.5.ncpkg`. Install it in Netcatty via **Settings → Plugins → Manage → Import**.
 
 ---
 

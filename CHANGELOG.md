@@ -1,3 +1,7 @@
+# 0.3.5
+
+- Refreshed vendored `@netcatty/plugin-sdk`, `@netcatty/plugin-contract`, and `@netcatty/plugin-cli` snapshots (version `0.1.0-internal.1`) and `vendor/host-policy/pluginViewStylePolicy.cjs` to Netcatty `#4616` (`960cc05219ae5480ee7b9054042156f36468f760`): `hostDom` now omits unchanged CSS after sequence 1 on `host-ui.update` when the host advertises `supportsOptionalCss`, and advances the sequence number only after `postMessage` succeeds.
+
 # Unreleased main-compatible iteration
 
 Clean homepage, high-resolution semantic icons, bounded query library and result inspection, SQLite structure metadata, optional host Agent sessions and Vault host selection. Native modal integration remains under real-app verification. No Docker or remote database acceptance claim.
