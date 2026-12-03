@@ -1175,6 +1175,39 @@ input[type="checkbox"] {
   flex-wrap: wrap;
 }
 
+.ndb-mqtt-toolbar {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.ndb-mqtt-context,
+.ndb-mqtt-publish-controls,
+.ndb-mqtt-publish-options,
+.ndb-mqtt-retain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ndb-mqtt-publish-controls {
+  flex: 1 1 282px;
+  flex-wrap: wrap;
+}
+.ndb-mqtt-toolbar .ndb-mqtt-topic {
+  flex: 1 1 150px;
+  min-width: 110px;
+  width: 0;
+}
+.ndb-mqtt-publish-options { flex: 0 0 auto; }
+.ndb-mqtt-retain { white-space: nowrap; font-size: 12px; }
+.ndb-mqtt-toolbar :is(.ndb-btn-sm, .ndb-select-sm, .ndb-input-compact) {
+  box-sizing: border-box;
+  min-height: 28px;
+  height: 28px;
+}
+.ndb-mqtt-toolbar > .ndb-btn { margin-inline-start: auto; }
+.ndb-mqtt-toolbar :is(button, select) { white-space: nowrap; }
+
 .ndb-context-chip {
   padding: 3px 9px;
   border-radius: var(--plugin-radius);
@@ -1521,6 +1554,63 @@ input[type="checkbox"] {
 /* ============================================================================
  * Redis & MongoDB Specialist Workbenches
  * ============================================================================ */
+
+.ndb-redis-toolbar {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--plugin-border);
+  background: hsl(var(--card) / 0.35);
+}
+.ndb-redis-toolbar-nav {
+  overflow-x: auto;
+  padding: 2px; /* Leave room for keyboard focus on the outer tabs. */
+  margin: -2px;
+}
+.ndb-redis-toolbar-controls,
+.ndb-redis-toolbar-filters,
+.ndb-redis-toolbar-query,
+.ndb-redis-toolbar-match,
+.ndb-redis-toolbar-view,
+.ndb-redis-toolbar-separator,
+.ndb-redis-toolbar-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.ndb-redis-toolbar-controls {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.ndb-redis-toolbar-filters {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.ndb-redis-toolbar-query { flex: 1 1 235px; }
+.ndb-redis-toolbar-match { flex: 1 1 auto; }
+.ndb-redis-toolbar-match input { flex: 1 1 100px; width: 0; }
+.ndb-redis-toolbar-match button { flex: 0 0 auto; }
+.ndb-redis-toolbar-view,
+.ndb-redis-toolbar-actions {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px;
+  margin: -2px;
+}
+.ndb-redis-toolbar-actions { margin-inline-start: auto; }
+.ndb-redis-toolbar-actions > *,
+.ndb-redis-toolbar-view > * { flex-shrink: 0; }
+.ndb-redis-toolbar :is(.ndb-btn-sm, .ndb-select-sm, .ndb-input-compact, .ndb-input-xs) {
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 28px;
+}
+.ndb-redis-toolbar :is(button, select, .ndb-tag) { white-space: nowrap; }
+.ndb-redis-toolbar .ndb-count-pill { flex-shrink: 0; }
+.ndb-redis-toolbar .ndb-input-xs { width: 54px; }
 
 .ndb-segmented {
   display: inline-flex;
@@ -2864,9 +2954,8 @@ input[type="checkbox"] {
 }
 
 .ndb-graph-canvas-stage {
-  --plugin-graph-edge: color-mix(in srgb, hsl(var(--muted-foreground)) 62%, hsl(var(--border)));
+  --plugin-graph-edge: color-mix(in srgb, hsl(var(--muted-foreground)) 54%, hsl(var(--border)));
   --plugin-graph-edge-active: hsl(var(--primary));
-  --plugin-graph-dot: color-mix(in srgb, hsl(var(--border)) 60%, transparent);
 
   position: relative;
   flex: 1;
@@ -2877,9 +2966,7 @@ input[type="checkbox"] {
   user-select: none;
   touch-action: none;
   cursor: grab;
-  background-color: color-mix(in srgb, hsl(var(--muted)) 16%, hsl(var(--background)));
-  background-image: radial-gradient(circle, var(--plugin-graph-dot) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-color: hsl(var(--background));
 }
 
 .ndb-graph-canvas-stage.is-panning,
@@ -2919,8 +3006,8 @@ input[type="checkbox"] {
   position: absolute;
   left: 0;
   top: 0;
-  height: 2px;
-  margin-top: -1px;
+  height: 1.5px;
+  margin-top: -0.75px;
   transform-origin: 0 50%;
   background: var(--plugin-graph-edge);
   border-radius: 999px;
@@ -2935,13 +3022,13 @@ input[type="checkbox"] {
 
 .ndb-graph-edge-arrow {
   position: absolute;
-  right: -6px;
+  right: -4px;
   top: 50%;
   width: 0;
   height: 0;
-  border-top: 5px solid transparent;
-  border-bottom: 5px solid transparent;
-  border-left: 8px solid var(--plugin-graph-edge);
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  border-left: 6px solid var(--plugin-graph-edge);
   transform: translateY(-50%);
 }
 
@@ -2994,75 +3081,61 @@ input[type="checkbox"] {
 .ndb-graph-node-tone-4 { --plugin-node-accent: #f43f5e; }
 .ndb-graph-node-tone-5 { --plugin-node-accent: #06b6d4; }
 
+/* Compact dots, with names below like the graph explorers in DBX. */
 .ndb-graph-node {
   position: absolute;
   left: 0;
   top: 0;
-  width: 80px;
-  height: 80px;
-  padding: 6px;
-  border: 2px solid color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 78%, hsl(var(--border)));
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 76%, hsl(var(--foreground)));
   border-radius: 50%;
-  background: color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 18%, hsl(var(--card)));
-  color: hsl(var(--foreground));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  text-align: center;
+  background: color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 78%, hsl(var(--card)));
   cursor: grab;
   touch-action: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  transition: background 120ms ease, box-shadow 120ms ease;
   z-index: 3;
 }
 
-.ndb-graph-node:hover {
-  background: color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 28%, hsl(var(--card)));
-  border-color: var(--plugin-node-accent, hsl(var(--primary)));
+.ndb-graph-node:hover,
+.ndb-graph-node:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 25%, transparent);
   z-index: 5;
 }
 
 .ndb-graph-node.is-selected {
-  border-color: var(--plugin-node-accent, hsl(var(--primary)));
-  background: color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 30%, hsl(var(--card)));
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 38%, transparent),
-    0 8px 20px rgba(0, 0, 0, 0.28);
+  background: var(--plugin-node-accent, hsl(var(--primary)));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--plugin-node-accent, hsl(var(--primary))) 34%, transparent);
   z-index: 7;
 }
 
 .ndb-graph-node.is-dragging {
   cursor: grabbing;
-  border-color: hsl(var(--primary));
-  box-shadow:
-    0 0 0 4px hsl(var(--primary) / 0.36),
-    0 12px 26px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 0 0 5px hsl(var(--primary) / 0.35);
   z-index: 10;
 }
 
-.ndb-graph-node-label {
-  max-width: 66px;
+.ndb-graph-node-title {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-top: 5px;
+  transform: translateX(-50%);
+  max-width: 108px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 9px;
-  font-weight: 600;
-  color: var(--plugin-node-accent, hsl(var(--primary)));
-  line-height: 1.2;
-}
-
-.ndb-graph-node-title {
-  max-width: 68px;
-  max-height: 28px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1.2;
   color: hsl(var(--foreground));
-  overflow-wrap: anywhere;
+  text-shadow: 0 1px 2px hsl(var(--background)), 0 0 4px hsl(var(--background));
+  pointer-events: none;
+}
+
+.ndb-graph-node.is-selected .ndb-graph-node-title {
+  font-weight: 700;
 }
 
 .ndb-graph-truncation {

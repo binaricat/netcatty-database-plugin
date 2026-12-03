@@ -126,6 +126,7 @@ export interface GraphCanvasOptions {
 }
 
 export const GRAPH_NODE_RADIUS = 40;
+const GRAPH_NODE_RENDER_RADIUS = 16;
 export const GRAPH_MIN_ZOOM = 0.25;
 export const GRAPH_MAX_ZOOM = 2.5;
 export const GRAPH_DEFAULT_BOUNDS: GraphBounds = { width: 820, height: 500 };
@@ -229,6 +230,12 @@ const SIM_SLEEP_SPEED = 1.5;
 const SIM_SLEEP_ACCEL = 18;
 const SIM_MAX_STEP_MS = 100;
 const SIM_MAX_SUBSTEP_MS = 16;
+// A single drag should not animate an entire large connected graph over the
+// Remote DOM bridge. Breadth-first discovery gives priority to near neighbors.
+const SIM_LOCAL_SCOPE_THRESHOLD = 96;
+const SIM_LOCAL_SCOPE_MAX_NODES = 32;
+const simulationScopeLimit = (nodeCount: number) =>
+  nodeCount >= SIM_LOCAL_SCOPE_THRESHOLD ? SIM_LOCAL_SCOPE_MAX_NODES : Infinity;
 
 // Bounded, heavily damped short-range contact between active component and unrelated nodes
 const SIM_UNRELATED_CONTACT_RANGE = GRAPH_NODE_RADIUS * 2 + 16;
@@ -244,6 +251,7 @@ function collectConnectedComponent(
   rootNodeId: string,
   edges: readonly GraphCanvasEdge[],
   validNodeIds?: ReadonlySet<string>,
+  maxNodes = Infinity,
 ): string[] {
   if (validNodeIds && !validNodeIds.has(rootNodeId)) {
     return [];
@@ -279,6 +287,7 @@ function collectConnectedComponent(
       if (!visited.has(nextId)) {
         visited.add(nextId);
         queue.push(nextId);
+        if (queue.length >= maxNodes) return queue;
       }
     }
   }
@@ -838,7 +847,7 @@ export function syncGraphCanvasResult(
 
   if (nodes.length > 1) {
     if (nextDrag?.kind === 'node' && nextDrag.nodeId && nextDrag.moved) {
-      nextComponentIds = collectConnectedComponent(nextDrag.nodeId, edges, validNodeIds);
+      nextComponentIds = collectConnectedComponent(nextDrag.nodeId, edges, validNodeIds, simulationScopeLimit(nodes.length));
       const activeSet = new Set(nextComponentIds);
       nextAnchors = buildUnrelatedAnchorRecord(nextPositions, activeSet, state.simulationAnchorPositions);
       delete finalVelocities[nextDrag.nodeId];
@@ -982,7 +991,7 @@ export function moveNodeDrag(
     nextAlpha = 1;
     const alreadyInActiveComponent = state.simulationComponentIds.includes(nodeId);
     if (!drag.moved || !alreadyInActiveComponent) {
-      nextComponentIds = collectConnectedComponent(nodeId, state.edges);
+      nextComponentIds = collectConnectedComponent(nodeId, state.edges, undefined, simulationScopeLimit(state.nodes.length));
       const activeSet = new Set(nextComponentIds);
       if (!alreadyInActiveComponent) {
         // Switching to a different component clears residual velocity outside the new component
@@ -1019,8 +1028,25 @@ export function moveNodeDrag(
   };
 }
 
-export function endNodeDrag(state: GraphCanvasState): GraphCanvasState {
+export function endNodeDrag(state: GraphCanvasState, pointerVelocity?: GraphVelocity): GraphCanvasState {
   if (!state.drag) return state;
+  const drag = state.drag;
+  if (drag.kind === 'node' && drag.nodeId && drag.moved && pointerVelocity) {
+    const speed = Math.hypot(pointerVelocity.vx, pointerVelocity.vy);
+    if (Number.isFinite(speed) && speed >= 100) {
+      const scale = Math.min(0.4, 640 / speed);
+      const velocities = Object.assign(createVelocityRecord(), state.velocities);
+      velocities[drag.nodeId] = { vx: pointerVelocity.vx * scale, vy: pointerVelocity.vy * scale };
+      return {
+        ...state,
+        drag: null,
+        velocities,
+        simulationComponentIds: state.simulationComponentIds.length > 0
+          ? state.simulationComponentIds
+          : [drag.nodeId],
+      };
+    }
+  }
   const isSettled = state.simulationAlpha <= 0 && getGraphMaxSpeed(state) < SIM_SLEEP_SPEED;
   return {
     ...state,
@@ -1054,7 +1080,7 @@ export function getGraphKineticEnergy(state: GraphCanvasState): number {
 }
 
 export function isGraphSimulationActive(state: GraphCanvasState): boolean {
-  if (state.nodes.length <= 1) return false;
+  if (state.nodes.length === 0) return false;
   return state.simulationAlpha > 0 || getGraphMaxSpeed(state) >= SIM_SLEEP_SPEED;
 }
 
@@ -1062,7 +1088,7 @@ export function isGraphSimulationActive(state: GraphCanvasState): boolean {
  * Pure, deterministic elastic simulation stepper.
  *
  * Scopes edge springs and full repulsion to the dragged node's connected
- * component (while pinned and through post-release settle). Unrelated
+ * component (nearest connected neighborhood for large graphs) (while pinned and through post-release settle). Unrelated
  * components are never re-relaxed, and short-range contact with unrelated nodes
  * is heavily damped and displacement-capped per substep and per gesture.
  */
@@ -1076,7 +1102,7 @@ export function stepGraphSimulation(
 
   const isPinned = state.drag?.kind === 'node' && Boolean(state.drag.nodeId);
   const count = state.nodes.length;
-  if (count <= 1) {
+  if (count === 0) {
     if (
       state.simulationAlpha === 0 &&
       Object.keys(state.velocities).length === 0 &&
@@ -1135,7 +1161,7 @@ export function stepGraphSimulation(
     state.simulationComponentIds.length > 0
       ? state.simulationComponentIds
       : isPinned && state.drag?.nodeId
-        ? collectConnectedComponent(state.drag.nodeId, state.edges)
+        ? collectConnectedComponent(state.drag.nodeId, state.edges, undefined, simulationScopeLimit(count))
         : [];
   const activeSet = new Set(activeIds);
   const activeMask = new Uint8Array(count);
@@ -1190,6 +1216,10 @@ export function stepGraphSimulation(
   const forcesX = new Float64Array(count);
   const forcesY = new Float64Array(count);
   const touched = new Uint8Array(count);
+  // With a finite repulsion radius, an exact sweep eliminates distant pairs
+  // without changing the force law (or approximating adjacent nodes).
+  const repulsionOrder = Array.from({ length: count }, (_, i) => i);
+  const useRepulsionSweep = count >= 96;
   let alpha = clamp(Number.isFinite(state.simulationAlpha) ? state.simulationAlpha : 0, 0, 1);
 
   for (let step = 0; step < substeps; step++) {
@@ -1204,9 +1234,13 @@ export function stepGraphSimulation(
     forcesY.fill(0);
 
     if (forceScale > 0 && activeCount > 0) {
-      for (let i = 0; i < count; i++) {
+      if (useRepulsionSweep) repulsionOrder.sort((a, b) => xs[a] - xs[b] || a - b);
+      for (let left = 0; left < count; left++) {
+        const i = repulsionOrder[left];
         const iActive = activeMask[i] === 1;
-        for (let j = i + 1; j < count; j++) {
+        for (let right = left + 1; right < count; right++) {
+          const j = repulsionOrder[right];
+          if (useRepulsionSweep && xs[j] - xs[i] >= SIM_REPEL_RANGE) break;
           const jActive = activeMask[j] === 1;
           if (!iActive && !jActive) continue;
 
@@ -1217,7 +1251,10 @@ export function stepGraphSimulation(
           let dist = Math.hypot(dx, dy);
           if (dist >= range) continue;
           if (dist < 0.5) {
-            const fallbackAngle = ((i * 7 + j * 13 + state.layoutSeed) % 360) * (Math.PI / 180);
+            const reverse = i > j;
+            const a = Math.min(i, j);
+            const b = Math.max(i, j);
+            const fallbackAngle = ((a * 7 + b * 13 + state.layoutSeed + (reverse ? 180 : 0)) % 360) * (Math.PI / 180);
             dx = Math.cos(fallbackAngle);
             dy = Math.sin(fallbackAngle);
             dist = 1;
@@ -1427,7 +1464,7 @@ export function stepGraphSimulation(
     const item = state.nodes[i];
     if (i === pinnedIdx && hasGraphPosition(state.positions, item.id)) {
       const pinnedPos = state.positions[item.id];
-      nextPositions[item.id] = { x: pinnedPos.x, y: pinnedPos.y };
+      nextPositions[item.id] = pinnedPos;
       nextNodes[i] =
         item.x === pinnedPos.x && item.y === pinnedPos.y
           ? item
@@ -1437,14 +1474,15 @@ export function stepGraphSimulation(
 
     if (activeMask[i] === 0 && touched[i] === 0 && hasGraphPosition(state.positions, item.id)) {
       const origPos = state.positions[item.id];
-      nextPositions[item.id] = { x: origPos.x, y: origPos.y };
+      nextPositions[item.id] = origPos;
       nextNodes[i] = item.x === origPos.x && item.y === origPos.y ? item : { ...item, x: origPos.x, y: origPos.y };
       continue;
     }
 
     const nextX = roundCoord(xs[i]);
     const nextY = roundCoord(ys[i]);
-    nextPositions[item.id] = { x: nextX, y: nextY };
+    const prior = state.positions[item.id];
+    nextPositions[item.id] = prior?.x === nextX && prior.y === nextY ? prior : { x: nextX, y: nextY };
     nextNodes[i] = item.x === nextX && item.y === nextY ? item : { ...item, x: nextX, y: nextY };
 
     if (alpha > 0 || Math.hypot(vxs[i], vys[i]) >= SIM_SLEEP_SPEED) {
@@ -1654,7 +1692,9 @@ export function fitGraphToViewport(
  * Derives live geometric endpoints, rotation, length, and upright label angles
  * for every edge directly from the current node positions.
  */
-export function computeEdgeGeometries(state: GraphCanvasState): GraphEdgeGeometry[] {
+export function computeEdgeGeometries(
+  state: Pick<GraphCanvasState, 'edges' | 'positions'>,
+): GraphEdgeGeometry[] {
   const geometries: GraphEdgeGeometry[] = [];
 
   for (const edge of state.edges) {
@@ -1664,8 +1704,8 @@ export function computeEdgeGeometries(state: GraphCanvasState): GraphEdgeGeometr
 
     if (edge.isSelfLoop) {
       const loopOffset = edge.parallelIndex * 14;
-      const anchorX = roundCoord(src.x + GRAPH_NODE_RADIUS * 0.65);
-      const anchorY = roundCoord(src.y - GRAPH_NODE_RADIUS * 0.65);
+      const anchorX = roundCoord(src.x + GRAPH_NODE_RENDER_RADIUS * 0.65);
+      const anchorY = roundCoord(src.y - GRAPH_NODE_RENDER_RADIUS * 0.65);
       geometries.push({
         id: edge.id,
         type: edge.type,
@@ -1679,8 +1719,8 @@ export function computeEdgeGeometries(state: GraphCanvasState): GraphEdgeGeometr
         startY: anchorY,
         endX: anchorX,
         endY: anchorY,
-        midX: roundCoord(src.x + GRAPH_NODE_RADIUS + 20 + loopOffset),
-        midY: roundCoord(src.y - GRAPH_NODE_RADIUS - 14 - loopOffset),
+        midX: roundCoord(src.x + GRAPH_NODE_RENDER_RADIUS + 20 + loopOffset),
+        midY: roundCoord(src.y - GRAPH_NODE_RENDER_RADIUS - 14 - loopOffset),
         length: 0,
         angleDeg: 0,
         labelAngleDeg: 0,
@@ -1706,9 +1746,9 @@ export function computeEdgeGeometries(state: GraphCanvasState): GraphEdgeGeometr
         ? (edge.parallelIndex - (edge.parallelCount - 1) / 2) * PARALLEL_EDGE_SPACING
         : 0;
 
-    const clampedOffset = clamp(offset, -(GRAPH_NODE_RADIUS - 10), GRAPH_NODE_RADIUS - 10);
+    const clampedOffset = clamp(offset, -(GRAPH_NODE_RENDER_RADIUS - 4), GRAPH_NODE_RENDER_RADIUS - 4);
     const chordRadius = Math.sqrt(
-      Math.max(16, GRAPH_NODE_RADIUS * GRAPH_NODE_RADIUS - clampedOffset * clampedOffset),
+      Math.max(16, GRAPH_NODE_RENDER_RADIUS * GRAPH_NODE_RENDER_RADIUS - clampedOffset * clampedOffset),
     );
     const trimStart = chordRadius + SOURCE_RIM_GAP;
     const trimEnd = chordRadius + ARROW_TIP_TRIM;

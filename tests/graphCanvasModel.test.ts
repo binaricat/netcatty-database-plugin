@@ -748,3 +748,65 @@ test('relayoutGraphCanvas resets velocities and stops active simulation motion',
   assert.equal(getGraphMaxSpeed(relaid), 0);
   assert.equal(getGraphKineticEnergy(relaid), 0);
 });
+
+test('a quick flick gives the released node bounded momentum, then sleeps', () => {
+  const initial = createGraphCanvasState([TWO_NODES[0]], []);
+  const dragged = moveNodeDrag(beginNodeDrag(initial, 'n1', 0, 0), 100, 20);
+  let released = endNodeDrag(dragged, { vx: 9000, vy: 1800 });
+  assert.equal(released.drag, null);
+  assert.ok(Math.hypot(released.velocities.n1.vx, released.velocities.n1.vy) <= 640.0001);
+  const moved = stepGraphSimulation(released, 16);
+  assert.ok(moved.positions.n1.x > released.positions.n1.x);
+  assert.ok(moved.positions.n1.y > released.positions.n1.y);
+  for (let i = 0; i < 150 && isGraphSimulationActive(released); i++) {
+    released = stepGraphSimulation(released, 16);
+  }
+  assert.equal(isGraphSimulationActive(released), false);
+  assert.ok(released.positions.n1.x > dragged.positions.n1.x);
+});
+
+test('slow release and pointer cancellation do not launch an isolated node', () => {
+  const initial = createGraphCanvasState([TWO_NODES[0]], []);
+  const dragged = moveNodeDrag(beginNodeDrag(initial, 'n1', 0, 0), 100, 20);
+  for (const velocity of [undefined, { vx: 30, vy: 25 }, { vx: Infinity, vy: 0 }]) {
+    const released = endNodeDrag(dragged, velocity);
+    assert.deepEqual(released.positions, dragged.positions);
+    assert.equal(isGraphSimulationActive(released), false);
+  }
+});
+
+test('large sparse graph keeps disconnected nodes still and connected springs responsive', () => {
+  const nodes = Array.from({length:160}, (_, i): GraphNode => ({
+    id: 'node-' + i,
+    labels: ['GraphNode'],
+    properties: {},
+  }));
+  const initialPositions = Object.fromEntries(nodes.map(({id}, i) => [
+    id, { x: 230 * (i % 16), y: 230 * Math.floor(i / 16) },
+  ]));
+  const edges = [{id: 'near', type: 'MATCH', startNodeId: 'node-0', endNodeId: 'node-1', properties: {}}];
+  const initial = createGraphCanvasState(nodes, edges, { initialPositions });
+  let state = moveNodeDrag(beginNodeDrag(initial, 'node-0', 0, 0), -135, 0);
+  for (let i = 0; i < 12; i++) state = stepGraphSimulation(state, 16);
+  assert.ok(state.positions['node-1'].x < initial.positions['node-1'].x);
+  assert.equal(state.positions['node-159'], initial.positions['node-159']);
+});
+
+test('large connected graphs animate only a local connected neighborhood during a drag', () => {
+  const nodes = Array.from({ length: 120 }, (_, i): GraphNode => ({
+    id: 'n' + i, labels: ['GraphNode'], properties: {},
+  }));
+  const initialPositions = Object.fromEntries(nodes.map(({ id }, i) => [
+    id, { x: 230 * i, y: 100 },
+  ]));
+  const edges = nodes.slice(1).map((node, i) => ({
+    id: 'e' + i, type: 'MATCH', startNodeId: nodes[i].id, endNodeId: node.id, properties: {},
+  }));
+  const initial = createGraphCanvasState(nodes, edges, { initialPositions });
+  let state = moveNodeDrag(beginNodeDrag(initial, 'n0', 0, 0), -135, 0);
+  assert.equal(state.simulationComponentIds.length, 32);
+  assert.ok(state.simulationComponentIds.includes('n1'));
+  for (let i = 0; i < 12; i++) state = stepGraphSimulation(state, 16);
+  assert.ok(state.positions.n1.x < initial.positions.n1.x);
+  assert.deepEqual(state.positions.n60, initial.positions.n60);
+});

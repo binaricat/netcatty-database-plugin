@@ -32,6 +32,7 @@ import {
   zoomAt,
   type GraphCanvasState,
   type GraphPoint,
+  type GraphVelocity,
 } from '../graphCanvasModel';
 
 export interface GraphResultCanvasProps {
@@ -45,17 +46,11 @@ export interface GraphResultCanvasProps {
 }
 
 const IDENTITY_T = (key: string): string => key;
-const POINTER_MOVE_INITIAL_STEP_MS = 64;
-const MIN_SIM_STEP_INTERVAL_MS = 4;
-const MAX_SIM_FRAME_STEP_MS = 48;
-const SYNC_JUMP_STEP_THRESHOLD = 24;
+const MAX_SIM_FRAME_STEP_MS = 32;
+const REMOTE_GRAPH_STEP_MS = 16;
+const FLICK_HISTORY_MS = 100;
 
-function getNowMs(): number {
-  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
-    return performance.now();
-  }
-  return Date.now();
-}
+type PointerSample = { x: number; y: number; time: number; id: number };
 
 function createKnownPositionRecord(): Record<string, GraphPoint> {
   return Object.create(null) as Record<string, GraphPoint>;
@@ -74,6 +69,11 @@ export function GraphResultCanvas({
   const knownPositionsRef = useRef<Record<string, GraphPoint>>(createKnownPositionRecord());
   const lastDragMovedRef = useRef(false);
   const lastSimStepTimeRef = useRef<number | null>(null);
+  const pendingPointerRef = useRef<PointerSample | null>(null);
+  const pointerHistoryRef = useRef<PointerSample[]>([]);
+  const frameIdRef = useRef<number | null>(null);
+  const positionChangeRef = useRef(onNodePositionChange);
+  positionChangeRef.current = onNodePositionChange;
   const initialFitDoneRef = useRef(false);
   const prevNodeIdsRef = useRef<Set<string>>(new Set(nodes.map((n) => n.id)));
   const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
@@ -210,165 +210,149 @@ export function GraphResultCanvas({
     };
   }, [measureStage, commitState]);
 
-  const applyPointerMove = useCallback(
-    (clientX: number, clientY: number, pointerId?: number) => {
-      const prev = stateRef.current;
-      if (!prev.drag) return;
-      if (pointerId !== undefined && prev.drag.pointerId !== pointerId) return;
-      if (prev.drag.lastScreenX === clientX && prev.drag.lastScreenY === clientY) return;
-
-      if (prev.drag.kind === 'node') {
-        const next = commitState((current) => {
-          let updated = moveNodeDrag(current, clientX, clientY);
-          const nodeId = updated.drag?.nodeId;
-          if (nodeId && hasGraphPosition(updated.positions, nodeId) && updated.drag?.moved) {
-            lastDragMovedRef.current = true;
-            const now = getNowMs();
-            const lastStep = lastSimStepTimeRef.current;
-            const elapsed = lastStep === null ? POINTER_MOVE_INITIAL_STEP_MS : Math.max(0, now - lastStep);
-            const prevPos = hasGraphPosition(current.positions, nodeId)
-              ? current.positions[nodeId]
-              : updated.positions[nodeId];
-            const dragJump = Math.hypot(
-              updated.positions[nodeId].x - prevPos.x,
-              updated.positions[nodeId].y - prevPos.y,
-            );
-            let stepMs = 0;
-            if (lastStep === null) {
-              stepMs = POINTER_MOVE_INITIAL_STEP_MS;
-            } else if (elapsed >= MIN_SIM_STEP_INTERVAL_MS) {
-              stepMs = Math.min(MAX_SIM_FRAME_STEP_MS, elapsed);
-            } else if (dragJump >= SYNC_JUMP_STEP_THRESHOLD) {
-              stepMs = 16;
-            }
-            if (stepMs > 0) {
-              updated = stepGraphSimulation(updated, stepMs);
-              lastSimStepTimeRef.current = now;
-            }
-          }
-          return updated;
-        });
-        const nodeId = next.drag?.nodeId;
-        if (nodeId && hasGraphPosition(next.positions, nodeId)) {
-          persistKnownPositions(next.positions);
-          onNodePositionChange?.(nodeId, next.positions[nodeId]);
+  // The host forwards high-rate pointer events into the sandbox. Take only the
+  // latest position for each frame, then publish exactly one Remote DOM update
+  // for the node, its neighbors and edges. Pointerup is flushed separately.
+  // Use an on-demand timer because the isolated, host-drawn plugin window is
+  // never shown and its requestAnimationFrame can be suspended by Chromium.
+  const requestGraphFrame = useCallback(function schedule() {
+    if (frameIdRef.current !== null) return;
+    frameIdRef.current = window.setTimeout(() => {
+      const now = performance.now();
+      frameIdRef.current = null;
+      const pending = pendingPointerRef.current;
+      pendingPointerRef.current = null;
+      const before = stateRef.current;
+      const elapsed = lastSimStepTimeRef.current === null
+        ? 16
+        : Math.min(MAX_SIM_FRAME_STEP_MS, Math.max(0, now - lastSimStepTimeRef.current));
+      const next = commitState((current) => {
+        let moved = current;
+        const drag = current.drag;
+        if (pending && drag?.pointerId === pending.id) {
+          moved = drag.kind === 'node'
+            ? moveNodeDrag(current, pending.x, pending.y)
+            : moveCanvasPan(current, pending.x, pending.y);
+          if (moved.drag?.moved) lastDragMovedRef.current = true;
         }
-        return;
+        return isGraphSimulationActive(moved) ? stepGraphSimulation(moved, elapsed) : moved;
+      });
+      if (next.positions !== before.positions) {
+        const id = next.drag?.nodeId ?? next.selectedNodeId;
+        if (id && next.positions[id] !== before.positions[id]) {
+          const pos = next.positions[id];
+          const old = before.positions[id];
+          if (pos && (pos.x !== old?.x || pos.y !== old?.y)) positionChangeRef.current?.(id, pos);
+        }
       }
+      if (isGraphSimulationActive(next) || pendingPointerRef.current) {
+        lastSimStepTimeRef.current = now;
+        schedule();
+      } else {
+        lastSimStepTimeRef.current = null;
+        if (next.positions !== before.positions || isGraphSimulationActive(before)) {
+          persistKnownPositions(next.positions);
+        }
+      }
+    }, REMOTE_GRAPH_STEP_MS);
+  }, [commitState, persistKnownPositions]);
 
-      const next = commitState((current) => moveCanvasPan(current, clientX, clientY));
-      if (next.drag?.moved) {
-        lastDragMovedRef.current = true;
+  const applyPointerMove = useCallback(
+    (clientX: number, clientY: number, pointerId: number) => {
+      const drag = stateRef.current.drag;
+      if (!drag || drag.pointerId !== pointerId || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
+      const last = pendingPointerRef.current ?? { x: drag.lastScreenX, y: drag.lastScreenY };
+      if (last.x === clientX && last.y === clientY) return;
+      const sample = { x: clientX, y: clientY, time: performance.now(), id: pointerId };
+      pendingPointerRef.current = sample;
+      if (drag.kind === 'node') {
+        const history = pointerHistoryRef.current;
+        while (history.length && sample.time - history[0].time > FLICK_HISTORY_MS) history.shift();
+        history.push(sample);
       }
+      requestGraphFrame();
     },
-    [onNodePositionChange, persistKnownPositions, commitState],
+    [requestGraphFrame],
   );
 
   const applyPointerEnd = useCallback(
-    (pointerId?: number) => {
+    (pointerId: number, clientX?: number, clientY?: number, cancelled = false) => {
       const current = stateRef.current;
-      if (!current.drag) return;
-      if (pointerId !== undefined && current.drag.pointerId !== pointerId) return;
+      const drag = current.drag;
+      if (!drag || drag.pointerId !== pointerId) return;
 
-      const wasUnmovedBackgroundClick = current.drag.kind === 'pan' && !current.drag.moved;
-      commitState((prev) => {
-        const ended = endNodeDrag(prev);
-        return wasUnmovedBackgroundClick ? selectNode(ended, null) : ended;
-      });
-      if (wasUnmovedBackgroundClick) {
-        onSelectNode?.(null);
+      if (!cancelled && clientX !== undefined && clientY !== undefined) {
+        applyPointerMove(clientX, clientY, pointerId);
       }
+      const pending = pendingPointerRef.current;
+      pendingPointerRef.current = null;
+      const history = pointerHistoryRef.current;
+      pointerHistoryRef.current = [];
+      let velocity: GraphVelocity | undefined;
+      const first = history[0];
+      const last = history[history.length - 1];
+      const span = first && last ? last.time - first.time : 0;
+      if (!cancelled && span >= 12 && last && performance.now() - last.time < 65) {
+        const worldPerSec = 1000 / (span * current.viewport.zoom);
+        velocity = { vx: (last.x - first.x) * worldPerSec, vy: (last.y - first.y) * worldPerSec };
+      }
+      let ended = current;
+      if (!cancelled && pending?.id === pointerId) {
+        ended = drag.kind === 'node'
+          ? moveNodeDrag(current, pending.x, pending.y)
+          : moveCanvasPan(current, pending.x, pending.y);
+      }
+      if (ended.drag?.moved || cancelled) lastDragMovedRef.current = true;
+      const clickedBackground = !cancelled && drag.kind === 'pan' && !ended.drag?.moved;
+      commitState(() => {
+        const next = endNodeDrag(ended, velocity);
+        return clickedBackground ? selectNode(next, null) : next;
+      });
+      persistKnownPositions(ended.positions);
+      if (drag.nodeId && ended.positions[drag.nodeId] && ended.positions[drag.nodeId] !== current.positions[drag.nodeId]) {
+        positionChangeRef.current?.(drag.nodeId, ended.positions[drag.nodeId]);
+      }
+      if (clickedBackground) onSelectNode?.(null);
+      if (isGraphSimulationActive(stateRef.current)) requestGraphFrame();
     },
-    [onSelectNode, commitState],
+    [applyPointerMove, onSelectNode, commitState, persistKnownPositions, requestGraphFrame],
   );
 
-  // Track pointer move/up on window while dragging so fast pointer motions never drop
+  // Real browser fallback for pointer capture, while Remote DOM uses the
+  // forwarded stage or button events. Suppress duplicate coordinates.
   const isDragging = state.drag !== null;
   useEffect(() => {
-    if (!isDragging || typeof window === 'undefined') return;
-    const handleWindowPointerMove = (event: PointerEvent) => {
-      applyPointerMove(event.clientX, event.clientY, event.pointerId);
+    if (!isDragging) return;
+    const move = (e: PointerEvent) => applyPointerMove(e.clientX, e.clientY, e.pointerId);
+    const up = (e: PointerEvent) => applyPointerEnd(e.pointerId, e.clientX, e.clientY);
+    const cancel = (e: PointerEvent) => applyPointerEnd(e.pointerId, undefined, undefined, true);
+    const blur = () => {
+      const drag = stateRef.current.drag;
+      if (drag) applyPointerEnd(drag.pointerId, undefined, undefined, true);
     };
-    const handleWindowPointerUp = (event: PointerEvent) => {
-      applyPointerEnd(event.pointerId);
-    };
-    window.addEventListener('pointermove', handleWindowPointerMove);
-    window.addEventListener('pointerup', handleWindowPointerUp);
-    window.addEventListener('pointercancel', handleWindowPointerUp);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', blur);
     return () => {
-      window.removeEventListener('pointermove', handleWindowPointerMove);
-      window.removeEventListener('pointerup', handleWindowPointerUp);
-      window.removeEventListener('pointercancel', handleWindowPointerUp);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('blur', blur);
     };
   }, [isDragging, applyPointerMove, applyPointerEnd]);
 
-  // Step elastic neighbor follow while dragging and settle to rest after pointer release
-  const isSimActive = isGraphSimulationActive(state);
-  useEffect(() => {
-    if (!isSimActive) {
-      lastSimStepTimeRef.current = null;
-      return;
-    }
-    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
-      return;
-    }
-
-    let cancelled = false;
-    let rafId = 0;
-
-    const runFrame = () => {
-      if (cancelled) return;
-      const before = stateRef.current;
-      if (!isGraphSimulationActive(before)) {
-        lastSimStepTimeRef.current = null;
-        return;
-      }
-
-      const now = getNowMs();
-      const lastStep = lastSimStepTimeRef.current;
-      const rawElapsed = lastStep === null ? 16 : now - lastStep;
-      const elapsed = rawElapsed < 0 ? 16 : rawElapsed;
-
-      if (elapsed >= MIN_SIM_STEP_INTERVAL_MS) {
-        const dtMs = Math.min(MAX_SIM_FRAME_STEP_MS, elapsed);
-        lastSimStepTimeRef.current = now;
-        const next = commitState((current) => stepGraphSimulation(current, dtMs));
-        persistKnownPositions(next.positions);
-
-        const selId = next.selectedNodeId;
-        if (
-          selId &&
-          hasGraphPosition(before.positions, selId) &&
-          hasGraphPosition(next.positions, selId)
-        ) {
-          const prevPos = before.positions[selId];
-          const nextPos = next.positions[selId];
-          if (prevPos.x !== nextPos.x || prevPos.y !== nextPos.y) {
-            onNodePositionChange?.(selId, nextPos);
-          }
-        }
-
-        if (!isGraphSimulationActive(next)) {
-          lastSimStepTimeRef.current = null;
-          return;
-        }
-      }
-
-      rafId = window.requestAnimationFrame(runFrame);
-    };
-
-    rafId = window.requestAnimationFrame(runFrame);
-    return () => {
-      cancelled = true;
-      if (rafId !== 0 && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId);
-      }
-    };
-  }, [isSimActive, persistKnownPositions, onNodePositionChange, commitState]);
+  useEffect(() => () => {
+    if (frameIdRef.current !== null) window.clearTimeout(frameIdRef.current);
+    frameIdRef.current = null;
+    pendingPointerRef.current = null;
+    pointerHistoryRef.current = [];
+  }, []);
 
   const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || stateRef.current.drag) return;
     lastDragMovedRef.current = false;
+    pendingPointerRef.current = null;
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -381,21 +365,26 @@ export function GraphResultCanvas({
     event: React.PointerEvent<HTMLButtonElement>,
     nodeId: string,
   ) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || stateRef.current.drag) return;
     event.stopPropagation();
     lastDragMovedRef.current = false;
+    pendingPointerRef.current = null;
     lastSimStepTimeRef.current = null;
+    pointerHistoryRef.current = [{
+      x: event.clientX, y: event.clientY, time: performance.now(), id: event.pointerId,
+    }];
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
       // Synthetic or unsupported pointer capture environments fall back to window/stage handlers
     }
     commitState((prev) => beginNodeDrag(prev, nodeId, event.clientX, event.clientY, event.pointerId));
-    onSelectNode?.(nodeId);
   };
 
   const handleNodeClick = (event: React.MouseEvent<HTMLButtonElement>, nodeId: string) => {
     event.stopPropagation();
+    // A drag should not open the inspector or resize the stage under the pointer.
+    if (lastDragMovedRef.current) return;
     commitState((prev) => selectNode(prev, nodeId));
     onSelectNode?.(nodeId);
   };
@@ -470,7 +459,8 @@ export function GraphResultCanvas({
     persistKnownPositions(fitted.positions);
   };
 
-  const edgeGeometries = useMemo(() => computeEdgeGeometries(state), [state]);
+  const { edges, positions } = state;
+  const edgeGeometries = useMemo(() => computeEdgeGeometries({ edges, positions }), [edges, positions]);
 
   const distinctLabels = useMemo(() => {
     const seen = new Map<string, number>();
@@ -500,8 +490,8 @@ export function GraphResultCanvas({
       aria-label={t('Graph result canvas')}
       onPointerDown={handleStagePointerDown}
       onPointerMove={(e) => applyPointerMove(e.clientX, e.clientY, e.pointerId)}
-      onPointerUp={(e) => applyPointerEnd(e.pointerId)}
-      onPointerCancel={(e) => applyPointerEnd(e.pointerId)}
+      onPointerUp={(e) => applyPointerEnd(e.pointerId, e.clientX, e.clientY)}
+      onPointerCancel={(e) => applyPointerEnd(e.pointerId, undefined, undefined, true)}
     >
       {state.truncation && (
         <div className="ndb-graph-truncation ndb-muted" role="status">
@@ -535,14 +525,16 @@ export function GraphResultCanvas({
                       transform: `translate(${edge.startX}px, ${edge.startY}px) translate(-22%, -78%)`,
                     }}
                   />
-                  <span
-                    className={`ndb-graph-edge-label ndb-mono${isHighlighted ? ' is-highlighted' : ''}`}
-                    style={{
-                      transform: `translate(${edge.midX}px, ${edge.midY}px) translate(-50%, -50%)`,
-                    }}
-                  >
-                    {edge.type}
-                  </span>
+                  {isHighlighted && (
+                    <span
+                      className="ndb-graph-edge-label ndb-mono is-highlighted"
+                      style={{
+                        transform: `translate(${edge.midX}px, ${edge.midY}px) translate(-50%, -50%)`,
+                      }}
+                    >
+                      {edge.type}
+                    </span>
+                  )}
                 </React.Fragment>
               );
             }
@@ -560,7 +552,7 @@ export function GraphResultCanvas({
                 >
                   <span className="ndb-graph-edge-arrow" />
                 </div>
-                {edge.showLabel && (
+                {isHighlighted && edge.showLabel && (
                   <span
                     className={`ndb-graph-edge-label ndb-mono${isHighlighted ? ' is-highlighted' : ''}`}
                     style={{
@@ -605,9 +597,6 @@ export function GraphResultCanvas({
                 onDoubleClick={(e) => handleNodeDoubleClick(e, item.node)}
                 onKeyDown={(e) => handleNodeKeyDown(e, item.node)}
               >
-                <span className="ndb-graph-node-label ndb-mono">
-                  {`:${item.primaryLabel}`}
-                </span>
                 <span className="ndb-graph-node-title">{item.displayLabel}</span>
               </button>
             );

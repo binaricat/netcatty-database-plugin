@@ -387,6 +387,9 @@ try {
   await fireEvent(aliceBeforeNode, { type: 'pointerdown', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1, x: 400, y: 240 });
   await fireEvent(aliceBeforeNode, { type: 'pointermove', pointerId: 7, pointerType: 'mouse', button: -1, buttons: 1, x: 520, y: 310 });
 
+  // Allow multiple animation frames; a synchronous pointer handler is no longer required.
+  await waitSimMs(66);
+
   // While Alice is pinned to the pointer, Alice tracks (+120, +70) and connected neighbor Bob already begins elastic follow
   const aliceMidNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Alice Chen'));
   const bobMidNode = find((n) => n.element === 'button' && String(n.attributes?.['aria-label'] ?? '').startsWith('Bob Patel'));
@@ -399,7 +402,25 @@ try {
   assert.ok(bobMidDelta > 0.5, `Expected connected neighbor Bob to move on pointermove, got delta=${bobMidDelta}`);
   assert.ok(bobMidDelta < 100, `Expected connected neighbor Bob to follow elastically rather than teleport, got delta=${bobMidDelta}`);
 
-  await fireEvent(aliceBeforeNode, { type: 'pointerup', pointerId: 7, pointerType: 'mouse', button: 0, buttons: 0, x: 520, y: 310 });
+  // Validate that pointerup flushes the final position even if the last move
+  // has not reached an animation frame. The new coordinates must be visible
+  // in the first host mutation; a settle frame may already move the node slightly.
+  await act(() => {
+    for (let i = 1; i <= 20; i++) {
+      receive({ kind: 'host-ui.event', event: {
+        nodeId: aliceBeforeNode.id, type: 'pointermove', pointerId: 7,
+        pointerType: 'mouse', button: -1, buttons: 1, x: 520 + i, y: 310 + i,
+      } });
+    }
+    receive({ kind: 'host-ui.event', event: {
+      nodeId: aliceBeforeNode.id, type: 'pointerup', pointerId: 7,
+      pointerType: 'mouse', button: 0, buttons: 0, x: 550, y: 335,
+    } });
+  });
+  const aliceRelease = parseTranslate(find((n) => n.id === aliceBeforeNode.id)?.attributes?.style);
+  assert.ok(aliceRelease, 'Expected valid coords immediately upon release');
+  assert.ok(Math.abs(aliceRelease.x - aliceBeforePos.x - 150) < 8, `release X=${aliceRelease.x}, start=${aliceBeforePos.x}, drag mid=${aliceMidPos.x}`);
+  assert.ok(Math.abs(aliceRelease.y - aliceBeforePos.y - 95) < 8, `release Y=${aliceRelease.y}, start=${aliceBeforePos.y}, drag mid=${aliceMidPos.y}`);
 
   // Sample across two consecutive post-release windows so freezing immediately or after a couple rAF callbacks fails
   const nodesPostRelease0 = sampleGraphNodes();

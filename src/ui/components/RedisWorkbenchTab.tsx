@@ -599,8 +599,8 @@ export function RedisWorkbenchTab({
   return (
     <div className="ndb-tab-pane">
       {/* Top Bar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-toolbar-group">
+      <div className="ndb-redis-toolbar">
+        <div className="ndb-redis-toolbar-nav">
           <div className="ndb-segmented">
             <button
               type="button"
@@ -674,153 +674,161 @@ export function RedisWorkbenchTab({
             )}
           </div>
 
-          {activeSubTab === 'keys' && (
-            <>
-              <select
-                aria-label="Redis database"
-                className="ndb-mono ndb-select-sm"
-                value={tab.db}
-                onChange={(e) => {
-                  setSelectedKeys([]);
-                  setValueSearchHits(null);
-                  void onScan({ db: Number(e.currentTarget.value) });
-                }}
-              >
-                {Array.from({ length: 16 }, (_, i) => {
-                  const cnt = keyspaceCounts.get(i);
-                  return (
-                    <option key={i} value={i}>
-                      {cnt !== undefined ? `DB ${i} (${cnt})` : `DB ${i}`}
-                    </option>
-                  );
-                })}
-              </select>
-
-              <form
-                className="ndb-inline-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void onScan({ match: tab.matchPattern });
-                }}
-              >
-                <input
-                  type="text"
-                  className="ndb-mono ndb-input-compact"
-                  placeholder="MATCH *"
-                  value={tab.matchPattern}
-                  onChange={(e) => onUpdateTab({ matchPattern: e.currentTarget.value })}
-                />
-                <button type="submit" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.loading}>
-                  <Icon name="search" />
-                  Scan
-                </button>
-              </form>
-
-              <div className="ndb-segmented">
-                <button
-                  type="button"
-                  className={tab.viewMode === 'tree' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ viewMode: 'tree' })}
-                >
-                  {`${t('Tree')} (${keySeparator || ':'})`}
-                </button>
-                <button
-                  type="button"
-                  className={tab.viewMode === 'flat' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ viewMode: 'flat' })}
-                >
-                  {t('Flat')}
-                </button>
-              </div>
-
-              {tab.viewMode === 'tree' && (
-                <div className="ndb-inline-row">
-                  <select
-                    aria-label="Key separator"
-                    className="ndb-mono ndb-select-sm"
-                    value={customSepMode ? '__custom__' : keySeparator}
-                    onChange={(e) => {
-                      const val = e.currentTarget.value;
-                      if (val === '__custom__') {
-                        setCustomSepMode(true);
-                      } else {
-                        setCustomSepMode(false);
-                        setKeySeparator(val);
-                      }
-                    }}
-                  >
-                    <option value=":">Sep :</option>
-                    <option value="/">Sep /</option>
-                    <option value=".">Sep .</option>
-                    <option value="__custom__">Custom...</option>
-                  </select>
-                  {customSepMode && (
-                    <input
-                      type="text"
-                      className="ndb-mono ndb-input-xs"
-                      placeholder="sep"
-                      value={keySeparator}
-                      onChange={(e) => setKeySeparator(e.currentTarget.value)}
-                    />
-                  )}
-                </div>
-              )}
-            </>
-          )}
         </div>
 
-        <div className="ndb-spacer" />
+        <div className="ndb-redis-toolbar-controls">
+          {activeSubTab === 'keys' && (
+            <div className="ndb-redis-toolbar-filters">
+              <div className="ndb-redis-toolbar-query">
+                <select
+                  aria-label="Redis database"
+                  className="ndb-mono ndb-select-sm"
+                  value={tab.db}
+                  onChange={(e) => {
+                    setSelectedKeys([]);
+                    setValueSearchHits(null);
+                    void onScan({ db: Number(e.currentTarget.value) });
+                  }}
+                >
+                  {Array.from({ length: 16 }, (_, i) => {
+                    const cnt = keyspaceCounts.get(i);
+                    return (
+                      <option key={i} value={i}>
+                        {cnt !== undefined ? `DB ${i} (${cnt})` : `DB ${i}`}
+                      </option>
+                    );
+                  })}
+                </select>
 
-        <div className="ndb-toolbar-group">
-          {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-          {activeSubTab === 'keys' && !readOnly && (
-            <>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                onClick={() => setShowNewKey((v) => !v)}
-              >
-                <Icon name="plus" />
-                {t('New Key')}
-              </button>
-              <button
-                type="button"
-                className={`ndb-btn ndb-btn-sm ${showBatchPanel ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-                onClick={() => {
-                  setShowBatchPanel((v) => !v);
-                  setConfirmFlushDb(false);
-                  setConfirmBatchPattern(false);
-                }}
-              >
-                {'Batch / Flush'}
-                {selectedKeys.length > 0 && (
-                  <span className="ndb-count-pill ndb-mono">{selectedKeys.length}</span>
+                <form
+                  className="ndb-redis-toolbar-match"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void onScan({ match: tab.matchPattern });
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="ndb-mono ndb-input-compact"
+                    aria-label="MATCH"
+                    placeholder="MATCH *"
+                    value={tab.matchPattern}
+                    onChange={(e) => onUpdateTab({ matchPattern: e.currentTarget.value })}
+                  />
+                  <button type="submit" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.loading}>
+                    <Icon name="search" />
+                    Scan
+                  </button>
+                </form>
+              </div>
+
+              <div className="ndb-redis-toolbar-view">
+                <div className="ndb-segmented">
+                  <button
+                    type="button"
+                    className={tab.viewMode === 'tree' ? 'is-active' : ''}
+                    onClick={() => onUpdateTab({ viewMode: 'tree' })}
+                  >
+                    {t('Tree')}
+                  </button>
+                  <button
+                    type="button"
+                    className={tab.viewMode === 'flat' ? 'is-active' : ''}
+                    onClick={() => onUpdateTab({ viewMode: 'flat' })}
+                  >
+                    {t('Flat')}
+                  </button>
+                </div>
+
+                {tab.viewMode === 'tree' && (
+                  <div className="ndb-redis-toolbar-separator">
+                    <select
+                      aria-label="Key separator"
+                      className="ndb-mono ndb-select-sm"
+                      value={customSepMode ? '__custom__' : keySeparator}
+                      onChange={(e) => {
+                        const val = e.currentTarget.value;
+                        if (val === '__custom__') {
+                          setCustomSepMode(true);
+                        } else {
+                          setCustomSepMode(false);
+                          setKeySeparator(val);
+                        }
+                      }}
+                    >
+                      <option value=":">Sep :</option>
+                      <option value="/">Sep /</option>
+                      <option value=".">Sep .</option>
+                      <option value="__custom__">Custom...</option>
+                    </select>
+                    {customSepMode && (
+                      <input
+                        type="text"
+                        className="ndb-mono ndb-input-xs"
+                        aria-label="Custom key separator"
+                        placeholder="sep"
+                        value={keySeparator}
+                        onChange={(e) => setKeySeparator(e.currentTarget.value)}
+                      />
+                    )}
+                  </div>
                 )}
-              </button>
-            </>
+              </div>
+            </div>
           )}
-          <button
-            type="button"
-            className={`ndb-btn ndb-btn-sm ${tab.showCli ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-            onClick={() => onUpdateTab({ showCli: !tab.showCli })}
-          >
-            <Icon name="file-code" />
-            {t('CLI Console')}
-          </button>
-          <button
-            type="button"
-            className="ndb-icon-btn"
-            title={t('Refresh')}
-            disabled={tab.loading}
-            onClick={() => {
-              if (activeSubTab === 'slowlog') void loadSlowlog();
-              else if (activeSubTab === 'clients') void loadClients();
-              else if (activeSubTab === 'monitor') void loadCommandStats();
-              else void onScan();
-            }}
-          >
-            <Icon name={tab.loading ? 'loader' : 'refresh'} />
-          </button>
+
+          <div className="ndb-redis-toolbar-actions">
+            {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
+            {activeSubTab === 'keys' && !readOnly && (
+              <>
+                <button
+                  type="button"
+                  className="ndb-btn ndb-btn-primary ndb-btn-sm"
+                  onClick={() => setShowNewKey((v) => !v)}
+                >
+                  <Icon name="plus" />
+                  {t('New Key')}
+                </button>
+                <button
+                  type="button"
+                  className={`ndb-btn ndb-btn-sm ${showBatchPanel ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
+                  onClick={() => {
+                    setShowBatchPanel((v) => !v);
+                    setConfirmFlushDb(false);
+                    setConfirmBatchPattern(false);
+                  }}
+                >
+                  {'Batch / Flush'}
+                  {selectedKeys.length > 0 && (
+                    <span className="ndb-count-pill ndb-mono">{selectedKeys.length}</span>
+                  )}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className={`ndb-btn ndb-btn-sm ${tab.showCli ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
+              onClick={() => onUpdateTab({ showCli: !tab.showCli })}
+            >
+              <Icon name="file-code" />
+              {t('CLI Console')}
+            </button>
+            <button
+              type="button"
+              className="ndb-icon-btn"
+              aria-label={t('Refresh')}
+              title={t('Refresh')}
+              disabled={tab.loading}
+              onClick={() => {
+                if (activeSubTab === 'slowlog') void loadSlowlog();
+                else if (activeSubTab === 'clients') void loadClients();
+                else if (activeSubTab === 'monitor') void loadCommandStats();
+                else void onScan();
+              }}
+            >
+              <Icon name={tab.loading ? 'loader' : 'refresh'} />
+            </button>
+          </div>
         </div>
       </div>
 
