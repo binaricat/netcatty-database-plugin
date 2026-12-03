@@ -270,7 +270,7 @@ export function MqWorkbenchTab({
       onNotify('warning', t('Connection is in Read-Only mode.'));
       return;
     }
-    const target = pubTarget.trim() || pubRoutingKey.trim();
+    const target = pubTarget.trim() || (isMqtt ? '' : pubRoutingKey.trim());
     if (!target) {
       onNotify('warning', t('Specify a target queue or topic first.'));
       return;
@@ -280,7 +280,7 @@ export function MqWorkbenchTab({
       const res = await driver.publishMessage(target, pubPayload, {
         vhost: tab.vhost,
         exchange: pubExchange.trim() || undefined,
-        routingKey: pubRoutingKey.trim() || target,
+        routingKey: isMqtt ? undefined : pubRoutingKey.trim() || target,
         qos: pubQos,
         retain: pubRetain,
       });
@@ -378,10 +378,10 @@ export function MqWorkbenchTab({
   return (
     <div className="ndb-tab-pane">
       {/* Top borderless toolbar */}
-      <div className="ndb-toolbar">
-        <div className="ndb-toolbar-group">
+      <div className={isMqtt ? "ndb-toolbar ndb-mqtt-toolbar" : "ndb-toolbar"}>
+        <div className={isMqtt ? "ndb-mqtt-context" : "ndb-toolbar-group"}>
           <span className="ndb-tag ndb-mono">{engine.toUpperCase()}</span>
-          {tab.vhosts.length > 0 && (
+          {!isMqtt && tab.vhosts.length > 0 && (
             <select
               className="ndb-input ndb-mono"
               value={tab.vhost}
@@ -775,11 +775,12 @@ export function MqWorkbenchTab({
       {/* Publish Composer */}
       {tab.activeSubTab === 'publish' && (
         <div className="ndb-split-host" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div className="ndb-toolbar ndb-toolbar-wrap">
-            <div className="ndb-toolbar-group">
+          <div className={isMqtt ? "ndb-toolbar ndb-mqtt-toolbar" : "ndb-toolbar ndb-toolbar-wrap"}>
+            <div className={isMqtt ? "ndb-mqtt-publish-controls" : "ndb-toolbar-group"}>
               <input
                 type="text"
-                className="ndb-input ndb-mono"
+                className={isMqtt ? "ndb-input ndb-input-compact ndb-mono ndb-mqtt-topic" : "ndb-input ndb-mono"}
+                aria-label={isMqtt ? t('Target Topic') : undefined}
                 placeholder={isRabbit ? 'Target Queue' : 'Target Topic'}
                 value={pubTarget}
                 onChange={(e) => setPubTarget(e.currentTarget.value)}
@@ -793,35 +794,38 @@ export function MqWorkbenchTab({
                   onChange={(e) => setPubExchange(e.currentTarget.value)}
                 />
               )}
-              <input
-                type="text"
-                className="ndb-input ndb-mono"
-                placeholder={isKafka ? 'Message Key (optional)' : 'Routing Key (optional)'}
-                value={pubRoutingKey}
-                onChange={(e) => setPubRoutingKey(e.currentTarget.value)}
-              />
+              {!isMqtt && (
+                <input
+                  type="text"
+                  className="ndb-input ndb-mono"
+                  placeholder={isKafka ? 'Message Key (optional)' : 'Routing Key (optional)'}
+                  value={pubRoutingKey}
+                  onChange={(e) => setPubRoutingKey(e.currentTarget.value)}
+                />
+              )}
               {isMqtt && (
-                <>
+                <div className="ndb-mqtt-publish-options">
                   <select
-                    className="ndb-input ndb-mono"
+                    className="ndb-select-sm ndb-mono"
+                    aria-label="QoS"
                     value={String(pubQos)}
                     onChange={(e) => setPubQos(e.currentTarget.value === '1' ? 1 : 0)}
                   >
                     <option value="0">QoS 0</option>
                     <option value="1">QoS 1</option>
                   </select>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px' }}>
+                  <label className="ndb-mqtt-retain">
                     <input
                       type="checkbox"
                       checked={pubRetain}
                       onChange={(e) => setPubRetain(e.currentTarget.checked)}
                     />
-                    Retain
+                    {t('Retain')}
                   </label>
-                </>
+                </div>
               )}
             </div>
-            <div className="ndb-spacer" />
+            {!isMqtt && <div className="ndb-spacer" />}
             <button
               type="button"
               className="ndb-btn ndb-btn-primary ndb-btn-sm"
