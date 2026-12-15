@@ -7,16 +7,55 @@
 import {
   buildCreateTableDdl,
   buildDropObjectSql,
+  dialectSupportsAutoIncrement,
   qualifiedTableName,
   quoteIdent,
   quoteSqlLiteral,
 } from '../drivers/sqlDialect';
 import type {
+  AddForeignKeySpec,
   CellValue,
+  ForeignKeyStructure,
   RelationalDriver,
   SqlDialect,
+  TableStructureDiff,
 } from '../drivers/types';
 import { splitSqlStatements } from './splitter';
+
+/** Dialects whose CREATE TABLE column definition accepts an inline COMMENT clause. */
+const COLUMN_COMMENT_DIALECTS: readonly SqlDialect[] = ['postgres', 'mysql', 'clickhouse'];
+/** Dialects where a plain CREATE [UNIQUE] INDEX statement is valid. */
+const SECONDARY_INDEX_DIALECTS: readonly SqlDialect[] = ['postgres', 'mysql', 'sqlite', 'mssql'];
+/** Dialects where ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY is valid. */
+const FOREIGN_KEY_DIALECTS: readonly SqlDialect[] = ['postgres', 'mysql', 'mssql'];
+
+/**
+ * MySQL `INFORMATION_SCHEMA.COLUMNS.COLUMN_DEFAULT` returns string/default-expression
+ * values without quoting (e.g. `abc`, `CURRENT_TIMESTAMP`, `(uuid())`), so a raw copy
+ * into a DDL statement produces invalid SQL. Normalise those values into a SQL expression.
+ */
+function normalizeTransferDefault(
+  raw: string | null | undefined,
+  sourceDialect: SqlDialect,
+  targetDialect: SqlDialect,
+): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  // Only MySQL metadata is unquoted; PostgreSQL/SQLite already return a SQL expression.
+  if (sourceDialect !== 'mysql') return raw === '' ? undefined : raw;
+  if (raw === '') return quoteSqlLiteral('', targetDialect);
+  const value = raw.trim();
+  if (!value || /^null$/i.test(value)) return undefined;
+  if (/^(?:current_(?:timestamp|date|time|user)\b.*|now\(\)|uuid\(\)|localtime(?:stamp)?\b.*|\(.*\))$/i.test(value)) {
+    return value;
+  }
+  if (/^(?:-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)$/i.test(value)) return value;
+  // Date/time literals must stay quoted even though MySQL omits the quotes.
+  if (/^\d{4}-\d{2}-\d{2}(?:[ t]\d{2}:\d{2}:\d{2}(?:\.\d+)?)?$/i.test(value)) {
+    return quoteSqlLiteral(value, targetDialect);
+  }
+  if (/^(?:b'[01]+'|x'[0-9a-f]*'|0x[0-9a-f]+|true|false)$/i.test(value)) return value;
+  return quoteSqlLiteral(value, targetDialect);
+}
 
 export interface RestoreProgress {
   completed: number;
@@ -237,6 +276,8 @@ export interface TransferTableResult {
   table: string;
   rowsCopied: number;
   ddlExecuted?: string;
+  /** Non-fatal attribute losses or post-DDL failures (indexes, foreign keys, ...). */
+  warnings?: string[];
   error?: string;
 }
 
@@ -292,10 +333,34 @@ export async function transferTables(
     }
   }
 
+  const supportsColumnComment = COLUMN_COMMENT_DIALECTS.includes(tgtDialect);
+  const supportsAutoIncrement = dialectSupportsAutoIncrement(tgtDialect);
+  const canCreateIndexes = createTables && SECONDARY_INDEX_DIALECTS.includes(tgtDialect);
+  const transfersForeignKeys = createTables && FOREIGN_KEY_DIALECTS.includes(tgtDialect);
+  const pendingForeignKeys: Array<{ tableIndex: number; foreignKeys: ForeignKeyStructure[] }> = [];
+
   for (let tIdx = 0; tIdx < tables.length; tIdx++) {
     if (options?.signal?.aborted) throw new Error('Data transfer aborted');
     const tableName = tables[tIdx];
     const structure = await sourceDriver.getTableStructure(srcDb, srcSchema, tableName);
+
+    const warnings: string[] = [];
+    const runGeneratedDdl = async (diff: TableStructureDiff, label: string) => {
+      let statements: string[];
+      try {
+        statements = targetDriver.generateAlterTableDdl(tgtDb, tgtSchema, tableName, diff);
+      } catch (err) {
+        warnings.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      for (const stmt of statements) {
+        try {
+          await targetDriver.query(stmt, { signal: options?.signal });
+        } catch (err) {
+          warnings.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    };
 
     let ddlExecuted: string | undefined;
     if (createTables) {
@@ -313,24 +378,46 @@ export async function transferTables(
         await targetDriver.query(dropSql, { signal: options?.signal });
       }
 
+      const tableComment = structure.comment ?? undefined;
       const ddl = buildCreateTableDdl(tgtDialect, tgtDb, tgtSchema, {
         name: tableName,
         ifNotExists: !options?.dropTargetIfExists,
-        columns: structure.columns.map((c) => ({
-          name: c.name,
-          dataType: translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable),
-          nullable: c.isPrimaryKey ? false : c.nullable,
-          isPrimaryKey: c.isPrimaryKey,
-          isAutoIncrement: false,
-        })),
+        ...(tableComment ? { comment: tableComment } : {}),
+        columns: structure.columns.map((c) => {
+          const isAutoIncrement = Boolean(c.isAutoIncrement) && supportsAutoIncrement;
+          return {
+            name: c.name,
+            dataType: translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable),
+            nullable: c.isPrimaryKey ? false : c.nullable,
+            // Auto-increment columns derive their default from the sequence identity.
+            defaultValue: isAutoIncrement
+              ? undefined
+              : normalizeTransferDefault(c.defaultValue, srcDialect, tgtDialect),
+            isPrimaryKey: c.isPrimaryKey,
+            isAutoIncrement,
+            ...(supportsColumnComment && c.comment ? { comment: c.comment } : {}),
+          };
+        }),
       });
       await targetDriver.query(ddl, { signal: options?.signal });
       ddlExecuted = ddl;
+
+      if (structure.hasGeneratedColumns) {
+        warnings.push('Generated column expressions are not recreated; their computed values were copied as plain columns.');
+      }
+
+      // Physical table options (engine / charset / collation) must be in place before rows land.
+      if (tgtDialect === 'mysql') {
+        const physical: TableStructureDiff = {};
+        if (structure.engine) physical.tableEngine = structure.engine;
+        if (structure.charset) physical.tableCharset = structure.charset;
+        if (structure.collation) physical.tableCollation = structure.collation;
+        if (Object.keys(physical).length > 0) await runGeneratedDdl(physical, 'Table options');
+      }
     }
 
     let rowsCopied = 0;
     if (includeData) {
-      const tgtDialect = resolveDriverDialect(targetDriver);
       const qTarget = qualifiedTableName(tgtDb, tgtSchema, tableName, tgtDialect);
       let page = 1;
       let totalEstimate = 0;
@@ -372,6 +459,31 @@ export async function transferTables(
       }
     }
 
+    if (createTables && tgtDialect === 'mysql' && typeof structure.autoIncrement === 'number' && structure.autoIncrement > 0) {
+      await runGeneratedDdl({ tableAutoIncrement: structure.autoIncrement }, 'AUTO_INCREMENT');
+    }
+
+    // Secondary indexes are rebuilt after the rows land (cheaper and avoids unique conflicts).
+    if (canCreateIndexes && structure.indexes.length > 0) {
+      const addIndexes: Array<{ name: string; columns: string[]; unique?: boolean }> = [];
+      for (const idx of structure.indexes) {
+        if (idx.primary || idx.columns.length === 0) continue;
+        // SQLite internal indexes cannot be created explicitly; they come from the constraints.
+        if (idx.name.startsWith('sqlite_autoindex_')) continue;
+        if (idx.type && /^(?:fulltext|spatial)$/i.test(idx.type)) {
+          warnings.push(`Index "${idx.name}" skipped: ${idx.type.toUpperCase()} indexes cannot be recreated with CREATE INDEX.`);
+          continue;
+        }
+        addIndexes.push({ name: idx.name, columns: idx.columns, unique: idx.unique });
+      }
+      if (addIndexes.length > 0) await runGeneratedDdl({ addIndexes }, 'Indexes');
+    }
+
+    // Foreign keys are deferred until every selected table exists in the target.
+    if (transfersForeignKeys && structure.foreignKeys.length > 0) {
+      pendingForeignKeys.push({ tableIndex: tIdx, foreignKeys: structure.foreignKeys });
+    }
+
     onProgress?.({
       table: tableName,
       tableIndex: tIdx,
@@ -381,7 +493,56 @@ export async function transferTables(
       stage: 'done',
     });
 
-    results.push({ table: tableName, rowsCopied, ddlExecuted });
+    results.push({
+      table: tableName,
+      rowsCopied,
+      ddlExecuted,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    });
+  }
+
+  if (transfersForeignKeys && pendingForeignKeys.length > 0) {
+    const transferred = new Set(tables);
+    for (const pending of pendingForeignKeys) {
+      const tableName = tables[pending.tableIndex];
+      const result = results[pending.tableIndex];
+      if (!result) continue;
+      const applicable: AddForeignKeySpec[] = [];
+      for (const fk of pending.foreignKeys) {
+        if (!transferred.has(fk.referencedTable)) {
+          (result.warnings ??= []).push(
+            `Foreign key "${fk.name}" skipped: referenced table "${fk.referencedTable}" is not part of this transfer.`,
+          );
+          continue;
+        }
+        applicable.push({
+          name: fk.name,
+          columns: fk.columns,
+          referencedSchema: tgtDialect === 'mysql' ? tgtDb : tgtSchema,
+          referencedTable: fk.referencedTable,
+          referencedColumns: fk.referencedColumns,
+          ...(fk.onDelete ? { onDelete: fk.onDelete } : {}),
+          ...(fk.onUpdate ? { onUpdate: fk.onUpdate } : {}),
+        });
+      }
+      if (applicable.length === 0) continue;
+      let statements: string[];
+      try {
+        statements = targetDriver.generateAlterTableDdl(tgtDb, tgtSchema, tableName, {
+          addForeignKeys: applicable,
+        });
+      } catch (err) {
+        (result.warnings ??= []).push(`Foreign keys: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+      for (const stmt of statements) {
+        try {
+          await targetDriver.query(stmt, { signal: options?.signal });
+        } catch (err) {
+          (result.warnings ??= []).push(`Foreign key: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
   }
 
   return {

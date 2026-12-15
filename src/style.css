@@ -38,9 +38,10 @@ h1, h2, h3, p { margin: 0; }
 .engine-mark,.engine-icon,.engine-fallback { border: 0; background: transparent; border-radius: 0; box-shadow: none; opacity: 1; filter: none; }
 
 .ndb-workbench {
-  --plugin-radius: 0px;
-  --plugin-radius-sm: 0px;
-  --plugin-radius-lg: 0px;
+  /* Netcatty host radius scale (index.html --radius: 0.65rem; rounded-md/sm/lg). */
+  --plugin-radius: calc(var(--radius, 0.65rem) - 2px);
+  --plugin-radius-sm: calc(var(--radius, 0.65rem) - 4px);
+  --plugin-radius-lg: var(--radius, 0.65rem);
   --plugin-border: color-mix(in srgb, hsl(var(--border)) 46%, transparent);
   --plugin-border-strong: hsl(var(--border));
   --plugin-hairline: color-mix(in srgb, hsl(var(--border)) 34%, transparent);
@@ -106,7 +107,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid hsl(var(--ring));
-  outline-offset: -1px;
+  outline-offset: 1px;
 }
 
 /* ============================================================================
@@ -122,17 +123,17 @@ textarea:focus-visible {
   padding: 0 12px;
   border: 1px solid transparent;
   border-radius: var(--plugin-radius);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   background: transparent;
   color: hsl(var(--foreground));
-  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
 }
 
 .ndb-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -142,54 +143,62 @@ textarea:focus-visible {
 .ndb-btn-primary {
   background: hsl(var(--primary));
   color: hsl(var(--primary-foreground));
-  border-color: hsl(var(--primary));
+  border-color: transparent;
 }
-.ndb-btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
-.ndb-workbench[data-theme="dark"] .ndb-btn-primary .host-icon {
-  filter: brightness(0.14) contrast(1.5);
-}
-.ndb-workbench[data-theme="light"] .ndb-btn-primary .host-icon {
+.ndb-btn-primary:hover:not(:disabled) { background: hsl(var(--primary) / 0.9); }
+/* Icons are fixed-color raster/SVG assets, so force host primary-foreground contrast. */
+.ndb-btn-primary .host-icon,
+.ndb-btn-danger .host-icon {
   filter: brightness(0) invert(1);
 }
-.ndb-btn-ok:hover:not(:disabled) .host-icon,
-.ndb-btn-danger:hover:not(:disabled) .host-icon {
+.ndb-btn-ok:hover:not(:disabled) .host-icon {
   filter: brightness(0) invert(1);
 }
 
 .ndb-btn-secondary {
-  background: color-mix(in srgb, hsl(var(--muted)) 48%, transparent);
-  color: hsl(var(--foreground));
-  border: 0;
+  background: hsl(var(--secondary));
+  color: hsl(var(--secondary-foreground));
+  border-color: transparent;
 }
 .ndb-btn-secondary:hover:not(:disabled) {
-  background: color-mix(in srgb, hsl(var(--muted)) 82%, transparent);
+  background: hsl(var(--secondary) / 0.8);
+  color: hsl(var(--secondary-foreground));
+}
+
+.ndb-btn-outline {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  border-color: hsl(var(--input));
+}
+.ndb-btn-outline:hover:not(:disabled) {
+  background: hsl(var(--muted));
   color: hsl(var(--foreground));
 }
 
 .ndb-btn-ghost {
   background: transparent;
-  color: hsl(var(--muted-foreground));
-  border: 0;
+  color: hsl(var(--foreground));
+  border-color: transparent;
 }
 .ndb-btn-ghost:hover:not(:disabled) {
-  background: color-mix(in srgb, hsl(var(--muted)) 56%, transparent);
+  background: hsl(var(--muted));
   color: hsl(var(--foreground));
 }
 
 .ndb-btn-danger {
-  background: hsl(var(--destructive) / 0.12);
-  color: hsl(var(--destructive));
-  border: 0;
+  background: hsl(var(--destructive));
+  color: hsl(var(--destructive-foreground));
+  border-color: transparent;
 }
 .ndb-btn-danger:hover:not(:disabled) {
-  background: hsl(var(--destructive));
+  background: hsl(var(--destructive) / 0.9);
   color: hsl(var(--destructive-foreground));
 }
 
 .ndb-btn-ok {
   background: rgba(16, 185, 129, 0.13);
   color: var(--plugin-ok);
-  border: 0;
+  border-color: transparent;
 }
 .ndb-btn-ok:hover:not(:disabled) {
   background: var(--plugin-ok);
@@ -199,7 +208,72 @@ textarea:focus-visible {
 .ndb-btn-amber {
   background: rgba(245, 158, 11, 0.14);
   color: var(--plugin-warn);
-  border: 0;
+  border-color: transparent;
+}
+
+/* Destructive affordance must win over the variant text color. */
+.ndb-btn.ndb-text-danger { color: hsl(var(--destructive)); }
+
+/* Fixed-color icon assets follow the host secondary-foreground per theme. */
+.ndb-workbench[data-theme="light"] .ndb-btn-secondary .host-icon { filter: brightness(0); }
+.ndb-workbench[data-theme="dark"] .ndb-btn-secondary .host-icon { filter: brightness(0) invert(1); }
+
+/* Legacy control aliases: older panels predate `.ndb-btn` and used bare
+ * `toolbar-button` / `secondary` / `primary` / `ghost` / `danger` class names.
+ * Map them onto the same Netcatty button scale so no surface drifts. */
+:is(button.toolbar-button, button.secondary, button.primary, button.ghost, button.danger) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--plugin-radius);
+  background: transparent;
+  color: hsl(var(--foreground));
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+:is(button.toolbar-button, button.secondary, button.primary, button.ghost, button.danger):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+:is(button.toolbar-button, button.secondary, button.primary, button.ghost, button.danger):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 1px;
+}
+:is(button.toolbar-button, button.secondary, button.ghost) {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  border-color: hsl(var(--input));
+}
+:is(button.toolbar-button, button.secondary, button.ghost):hover:not(:disabled) {
+  background: hsl(var(--muted));
+  color: hsl(var(--foreground));
+}
+button.toolbar-button.primary {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  border-color: transparent;
+}
+button.toolbar-button.primary:hover:not(:disabled) {
+  background: hsl(var(--primary) / 0.9);
+}
+button.toolbar-button.danger {
+  background: hsl(var(--destructive));
+  color: hsl(var(--destructive-foreground));
+  border-color: transparent;
+}
+button.toolbar-button.danger:hover:not(:disabled) {
+  background: hsl(var(--destructive) / 0.9);
+}
+:is(button.toolbar-button.primary, button.toolbar-button.danger, button.primary, button.danger) .host-icon {
+  filter: brightness(0) invert(1);
 }
 
 .ndb-icon-btn {
@@ -217,10 +291,10 @@ textarea:focus-visible {
   flex-shrink: 0;
 }
 .ndb-icon-btn:hover:not(:disabled) {
-  background: hsl(var(--foreground) / 0.08);
+  background: hsl(var(--muted));
   color: hsl(var(--foreground));
 }
-.ndb-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ndb-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .ndb-icon-flip .host-icon { transform: rotate(180deg); }
 
 input[type="text"],
@@ -236,7 +310,7 @@ textarea {
   border-radius: var(--plugin-radius);
   background: hsl(var(--background));
   color: hsl(var(--foreground));
-  font-size: 12px;
+  font-size: 13px;
 }
 
 textarea {
@@ -296,7 +370,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 4px;
   padding: 2px 6px;
-  border-radius: 0;
+  border-radius: 999px;
   border: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 62%, transparent);
   color: hsl(var(--muted-foreground));
@@ -316,7 +390,7 @@ input[type="checkbox"] {
 .ndb-count-pill {
   padding: 1px 6px;
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   background: color-mix(in srgb, hsl(var(--muted)) 65%, transparent);
   color: hsl(var(--muted-foreground));
   font-size: 10.5px;
@@ -334,7 +408,7 @@ input[type="checkbox"] {
 .ndb-online-pill {
   padding: 1px 6px;
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   background: color-mix(in srgb, var(--plugin-ok) 14%, transparent);
   color: var(--plugin-ok);
   font-size: 10px;
@@ -343,7 +417,7 @@ input[type="checkbox"] {
 
 .ndb-ssh-mini {
   padding: 0 5px;
-  border-radius: 0;
+  border-radius: 999px;
   background: rgba(59, 130, 246, 0.15);
   color: var(--plugin-ssh);
   font-size: 9px;
@@ -368,7 +442,7 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   padding: 0 4px;
-  border-radius: 0;
+  border-radius: 999px;
   background: rgba(245, 158, 11, 0.18);
   color: var(--plugin-warn);
   font-size: 9px;
@@ -380,7 +454,7 @@ input[type="checkbox"] {
   display: inline-flex;
   align-items: center;
   padding: 0 4px;
-  border-radius: 0;
+  border-radius: 999px;
   background: rgba(59, 130, 246, 0.18);
   color: var(--plugin-ssh);
   font-size: 9px;
@@ -435,7 +509,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 7px;
   padding: 3px 8px;
-  border-radius: 0;
+  border-radius: var(--plugin-radius);
   border: 0;
   background: color-mix(in srgb, hsl(var(--muted)) 34%, transparent);
   font-size: 12px;
@@ -482,7 +556,7 @@ input[type="checkbox"] {
   height: 22px;
   padding: 0 6px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-sm);
   background: transparent;
   color: hsl(var(--muted-foreground));
   font-size: 10.5px;
@@ -737,7 +811,7 @@ input[type="checkbox"] {
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-sm);
   background: transparent;
   color: hsl(var(--muted-foreground));
   cursor: pointer;
@@ -868,7 +942,7 @@ input[type="checkbox"] {
   height: 24px;
   margin-right: 4px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-sm);
   background: transparent;
   color: hsl(var(--muted-foreground));
   cursor: pointer;
@@ -1371,7 +1445,7 @@ input[type="checkbox"] {
   padding: 8px 12px;
   border: 0;
   border-top: 1px solid rgba(245, 158, 11, 0.45);
-  border-radius: 0;
+  border-radius: var(--plugin-radius);
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
   box-shadow: none;
@@ -1440,7 +1514,7 @@ input[type="checkbox"] {
   margin-bottom: 6px;
   border: 0;
   border-left: 2px solid var(--plugin-hairline-strong);
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 .ndb-explain-card.is-warn { border-left-color: var(--plugin-warn); }
@@ -1484,7 +1558,7 @@ input[type="checkbox"] {
   gap: 10px;
   padding: 10px 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 
@@ -1521,7 +1595,7 @@ input[type="checkbox"] {
 
 .ndb-type-chip {
   padding: 1px 6px;
-  border-radius: 0;
+  border-radius: 999px;
   background: hsl(var(--primary) / 0.1);
   color: hsl(var(--primary));
   font-size: 11px;
@@ -1539,7 +1613,7 @@ input[type="checkbox"] {
   gap: 8px;
   padding: 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 
@@ -1617,7 +1691,7 @@ input[type="checkbox"] {
   align-items: center;
   padding: 2px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius);
   background: color-mix(in srgb, hsl(var(--muted)) 42%, transparent);
 }
 .ndb-segmented button {
@@ -1627,7 +1701,7 @@ input[type="checkbox"] {
   min-height: 24px;
   padding: 0 9px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-sm);
   background: transparent;
   color: hsl(var(--muted-foreground));
   font-size: 11.5px;
@@ -1638,6 +1712,10 @@ input[type="checkbox"] {
   background: hsl(var(--card));
   color: hsl(var(--foreground));
   box-shadow: none;
+}
+.ndb-segmented button:hover:not(.is-active) {
+  background: color-mix(in srgb, hsl(var(--muted)) 70%, transparent);
+  color: hsl(var(--foreground));
 }
 
 .ndb-newkey-bar {
@@ -1690,7 +1768,7 @@ input[type="checkbox"] {
 
 .ndb-rtype {
   padding: 1px 5px;
-  border-radius: 0;
+  border-radius: 999px;
   font-family: var(--font-mono, monospace);
   font-size: 9px;
   font-weight: 700;
@@ -1827,7 +1905,7 @@ input[type="checkbox"] {
 
 .ndb-mongo-doc-card {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
   overflow: hidden;
 }
@@ -1999,7 +2077,7 @@ input[type="checkbox"] {
   min-height: 26px;
   padding: 0 10px;
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   background: color-mix(in srgb, hsl(var(--muted)) 34%, transparent);
   color: hsl(var(--muted-foreground));
   font-size: 11.5px;
@@ -2027,7 +2105,7 @@ input[type="checkbox"] {
   gap: 5px;
   padding: 10px 6px 9px;
   border: 1px solid transparent;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
   color: hsl(var(--card-foreground));
   cursor: pointer;
@@ -2057,7 +2135,7 @@ input[type="checkbox"] {
   gap: 10px;
   padding: 10px 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 .ndb-selected-engine-info {
@@ -2076,7 +2154,7 @@ input[type="checkbox"] {
   gap: 8px;
   padding: 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 
@@ -2167,7 +2245,7 @@ input[type="checkbox"] {
   align-items: flex-start;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 0;
+  border-radius: var(--plugin-radius);
   font-size: 12px;
   border: 0;
   border-left: 2px solid var(--plugin-hairline-strong);
@@ -2198,7 +2276,7 @@ input[type="checkbox"] {
   padding: 10px 12px 8px;
   border: 0;
   border-top: none;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: color-mix(in srgb, hsl(var(--muted)) 36%, transparent);
   transition: background 140ms ease;
 }
@@ -2233,7 +2311,7 @@ input[type="checkbox"] {
   margin: 0;
   padding: 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius);
   background: color-mix(in srgb, hsl(var(--muted)) 30%, transparent);
   font-size: 12px;
   line-height: 1.55;
@@ -2253,7 +2331,7 @@ input[type="checkbox"] {
   gap: 8px;
   padding: 10px 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 .ndb-history-meta {
@@ -2356,7 +2434,7 @@ input[type="checkbox"] {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   border: 1px solid var(--plugin-border-strong);
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
@@ -2398,7 +2476,7 @@ input[type="checkbox"] {
 
 .ndb-ro-mini {
   padding: 0 5px;
-  border-radius: 0;
+  border-radius: 999px;
   background: rgba(245, 158, 11, 0.16);
   color: var(--plugin-warn);
   font-size: 9px;
@@ -2411,7 +2489,7 @@ input[type="checkbox"] {
   align-items: center;
   padding: 1px 5px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-sm);
   background: color-mix(in srgb, hsl(var(--muted)) 62%, transparent);
   color: hsl(var(--muted-foreground));
   font-size: 10px;
@@ -2671,7 +2749,7 @@ input[type="checkbox"] {
   gap: 8px;
   padding: 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 
@@ -2829,7 +2907,7 @@ input[type="checkbox"] {
   gap: 5px;
   padding: 3px 8px;
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   background: var(--plugin-surface-subtle);
   font-size: 11px;
   cursor: pointer;
@@ -2879,7 +2957,7 @@ input[type="checkbox"] {
   gap: 6px;
   padding: 8px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   background: var(--plugin-surface-subtle);
 }
 
@@ -2903,7 +2981,7 @@ input[type="checkbox"] {
 
 .ndb-graph-chip {
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   padding: 2px 8px;
   font-size: 11px;
   background: var(--plugin-surface-subtle);
@@ -3265,7 +3343,7 @@ input[type="checkbox"] {
 
 .ndb-doc-card {
   border: 0;
-  border-radius: 0;
+  border-radius: var(--plugin-radius-lg);
   margin: 8px 10px;
   overflow: hidden;
   background: var(--plugin-surface-subtle);

@@ -30,10 +30,19 @@ import {
   restoreSqlDump,
   splitSqlStatements,
   statementAtOffset,
+  transferTables,
   translateColumnType,
 } from '../../src/sql/index';
-import { SqliteDriver } from '../../src/drivers/index';
-import type { SchemaSnapshot } from '../../src/drivers/types';
+import { SqliteDriver, buildAlterTableDdl } from '../../src/drivers/index';
+import type {
+  BrowseTableResult,
+  CellValue,
+  MultiQueryResult,
+  RelationalDriver,
+  SchemaSnapshot,
+  TableStructure,
+  TableStructureDiff,
+} from '../../src/drivers/types';
 
 test('splitSqlStatements handles strings, comments, dollar-quotes, and dialects', () => {
   const pgSql = `
@@ -451,4 +460,149 @@ test('diffSchemas diffs foreign keys and restoreSqlDump restores into SQLite', a
   const rows = await sqlite.query('SELECT COUNT(*) FROM t1');
   assert.equal(rows.results[0].rows[0][0], 2);
   await sqlite.close();
+});
+
+class FakeMysqlTransferDriver {
+  readonly family = 'mysql' as const;
+  readonly engine = 'mysql' as const;
+  readonly queries: string[] = [];
+
+  constructor(
+    private readonly structures: Record<string, TableStructure>,
+    private readonly data: Record<string, CellValue[][]>,
+  ) {}
+
+  async getTableStructure(_db: string, _schema: string, table: string): Promise<TableStructure> {
+    return this.structures[table];
+  }
+
+  async browseTable(
+    db: string,
+    schema: string,
+    table: string,
+    options?: { page?: number; pageSize?: number },
+  ): Promise<BrowseTableResult> {
+    const rows = (options?.page ?? 1) === 1 ? (this.data[table] ?? []) : [];
+    const allRows = this.data[table] ?? [];
+    return {
+      database: db,
+      schema,
+      table,
+      columns: this.structures[table].columns.map((c) => ({ name: c.name, dataType: c.dataType })),
+      rows,
+      page: options?.page ?? 1,
+      pageSize: options?.pageSize ?? 500,
+      totalRows: allRows.length,
+      totalEstimated: false,
+      executionMs: 0,
+      sql: '',
+    };
+  }
+
+  async query(sql: string): Promise<MultiQueryResult> {
+    this.queries.push(sql);
+    return { results: [], totalExecutionMs: 0 };
+  }
+
+  generateAlterTableDdl(db: string, schema: string, table: string, diff: TableStructureDiff): string[] {
+    return buildAlterTableDdl('mysql', db, schema, table, diff);
+  }
+}
+
+test('transferTables preserves MySQL table attributes across databases', async () => {
+  const customers: TableStructure = {
+    database: 'src',
+    schema: 'src',
+    table: 'customers',
+    objectKind: 'table',
+    columns: [
+      { name: 'id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: true },
+      {
+        name: 'tier',
+        dataType: 'varchar(16)',
+        nullable: false,
+        defaultValue: 'free',
+        isPrimaryKey: false,
+        isAutoIncrement: false,
+        comment: 'customer tier',
+      },
+    ],
+    indexes: [
+      { name: 'PRIMARY', columns: ['id'], unique: true, primary: true },
+      { name: 'idx_tier', columns: ['tier'], unique: false, primary: false, type: 'BTREE' },
+    ],
+    foreignKeys: [],
+    checkConstraints: [],
+    createDdl: '',
+    engine: 'InnoDB',
+    charset: 'utf8mb4',
+    collation: 'utf8mb4_bin',
+    autoIncrement: 42,
+    comment: 'customers table',
+  };
+  const orders: TableStructure = {
+    database: 'src',
+    schema: 'src',
+    table: 'orders',
+    objectKind: 'table',
+    columns: [
+      { name: 'id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: true, isAutoIncrement: true },
+      { name: 'customer_id', dataType: 'int', nullable: false, defaultValue: null, isPrimaryKey: false, isAutoIncrement: false },
+    ],
+    indexes: [{ name: 'PRIMARY', columns: ['id'], unique: true, primary: true }],
+    foreignKeys: [
+      {
+        name: 'fk_orders_customer',
+        columns: ['customer_id'],
+        referencedSchema: 'src',
+        referencedTable: 'customers',
+        referencedColumns: ['id'],
+        onDelete: 'CASCADE',
+      },
+      {
+        name: 'fk_orders_missing',
+        columns: ['id'],
+        referencedSchema: 'src',
+        referencedTable: 'missing_table',
+        referencedColumns: ['id'],
+      },
+    ],
+    checkConstraints: [],
+    createDdl: '',
+    comment: null,
+  };
+  const source = new FakeMysqlTransferDriver(
+    { customers, orders },
+    { customers: [[1, 'pro'], [2, 'free']], orders: [[10, 1]] },
+  );
+  const target = new FakeMysqlTransferDriver({}, {});
+  const result = await transferTables(
+    source as unknown as RelationalDriver,
+    target as unknown as RelationalDriver,
+    ['customers', 'orders'],
+    { sourceDatabase: 'src', targetDatabase: 'dst' },
+  );
+
+  const sql = target.queries.join('\n');
+  // Column attributes
+  assert.match(sql, /DEFAULT 'free'/);
+  assert.match(sql, /COMMENT 'customer tier'/);
+  assert.match(sql, /AUTO_INCREMENT/);
+  // Table attributes
+  assert.match(sql, /COMMENT='customers table'/);
+  assert.match(sql, /ENGINE = InnoDB/);
+  assert.match(sql, /DEFAULT CHARACTER SET = utf8mb4/);
+  assert.match(sql, /COLLATE = utf8mb4_bin/);
+  assert.match(sql, /AUTO_INCREMENT = 42/);
+  // Secondary index and deferred foreign key
+  assert.match(sql, /CREATE INDEX `idx_tier` ON `dst`\.`customers` \(`tier`\)/);
+  assert.match(
+    sql,
+    /ADD CONSTRAINT `fk_orders_customer` FOREIGN KEY \(`customer_id`\) REFERENCES `dst`\.`customers` \(`id`\) ON DELETE CASCADE/,
+  );
+  assert.equal(result.tables[0].warnings, undefined);
+  assert.deepEqual(result.tables[1].warnings, [
+    'Foreign key "fk_orders_missing" skipped: referenced table "missing_table" is not part of this transfer.',
+  ]);
+  assert.equal(result.totalRowsCopied, 3);
 });

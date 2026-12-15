@@ -704,6 +704,10 @@ export function SchemaDiffTab({
                       <td>
                         {r.error ? (
                           <span className="ndb-tag ndb-tag-danger">{r.error}</span>
+                        ) : r.warnings?.length ? (
+                          <span className="ndb-tag ndb-tag-warn" title={r.warnings.join('\n')}>
+                            {`OK (${r.warnings.length} warning${r.warnings.length > 1 ? 's' : ''})`}
+                          </span>
                         ) : (
                           <span className="ndb-tag ndb-tag-ok">OK</span>
                         )}
