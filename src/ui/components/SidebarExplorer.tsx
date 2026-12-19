@@ -2118,7 +2118,7 @@ export function SidebarExplorer({
     const sysOpen = isExpanded(sysGroupKey, false);
 
     return (
-      <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
+      <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4, border: 'left' }}>
         {session.databases.length > 1 && (
           <S.Select
             size="xs"
@@ -2159,7 +2159,8 @@ export function SidebarExplorer({
         height: '100%',
         minHeight: 0,
         surface: 'subtle',
-        border: 'right',
+        border: 'none',
+        radius: 'none',
       }}
     >
       <S.Stack direction="col" gap={6} layout={{ p: 8, flexShrink: 0, border: 'bottom' }}>

@@ -579,7 +579,7 @@ export function MqWorkbenchTab({
 
           <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             <S.Stack direction="col" layout={{ p: 12 }}>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col">
                   <S.Stack
                     direction="row"
@@ -727,7 +727,7 @@ export function MqWorkbenchTab({
                   count={partitions.length}
                 />
                 {partitions.length > 0 ? (
-                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Box surface="card" border="all" radius="none" overflow="hidden">
                     <S.Table
                       compact
                       striped
@@ -758,7 +758,7 @@ export function MqWorkbenchTab({
             {tab.exchanges.length > 0 && (
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Exchanges')} count={tab.exchanges.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -785,7 +785,7 @@ export function MqWorkbenchTab({
                 count={tab.bindings.length}
               />
               {tab.bindings.length > 0 ? (
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -1028,7 +1028,7 @@ export function MqWorkbenchTab({
             <S.Stack direction="col" gap={8}>
               <SectionHeader title={t('Cluster Nodes')} count={nodes.length} />
               {nodes.length > 0 ? (
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Stack direction="col">
                     <S.Stack
                       direction="row"
@@ -1083,7 +1083,7 @@ export function MqWorkbenchTab({
             {connections.length > 0 && (
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Connections')} count={connections.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -1109,7 +1109,7 @@ export function MqWorkbenchTab({
             {channels.length > 0 && (
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Channels')} count={channels.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -1133,7 +1133,7 @@ export function MqWorkbenchTab({
             {consumerGroups.length > 0 && (
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Consumer Groups')} count={consumerGroups.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -1153,7 +1153,7 @@ export function MqWorkbenchTab({
             {users.length > 0 && (
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Users & Permissions')} count={users.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -1175,7 +1175,7 @@ export function MqWorkbenchTab({
             {policies.length > 0 && (
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Policies')} count={policies.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped

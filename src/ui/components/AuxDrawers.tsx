@@ -188,7 +188,7 @@ export function AiAssistantDrawer({
       <S.Stack
         direction="col"
         gap={8}
-        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
       >
         <S.Textarea
           rows={4}
@@ -331,7 +331,7 @@ export function HistorySnippetsDrawer({
         <S.Stack
           direction="col"
           gap={8}
-          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
         >
           <S.Text variant="h3" size="sm" weight="semibold">
             {`Save New Snippet (${currentDialect})`}
@@ -566,7 +566,7 @@ export function CellInspectorDrawer({
         </S.Button>
       </S.Stack>
 
-      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 360 }}>
+      <S.Box border="all" radius="none" overflow="hidden" layout={{ flex: 1, minHeight: 360 }}>
         {viewMode === 'cell' ? (
           <S.CodeEditor
             value={isNull ? '' : draft}
@@ -652,7 +652,7 @@ export function SqlPreviewDrawer({
       }
     >
       {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
-      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 380 }}>
+      <S.Box border="all" radius="none" overflow="hidden" layout={{ flex: 1, minHeight: 380 }}>
         <S.CodeEditor value={target.sql} language={lang} readOnly wordWrap="on" height={400} />
       </S.Box>
     </DrawerShell>
@@ -730,7 +730,7 @@ export function ConfirmSqlDrawer({
 
       {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
 
-      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 320 }}>
+      <S.Box border="all" radius="none" overflow="hidden" layout={{ flex: 1, minHeight: 320 }}>
         <S.CodeEditor value={target.sql} language={lang} readOnly wordWrap="on" height={340} />
       </S.Box>
     </DrawerShell>
@@ -818,7 +818,7 @@ export function SqlParameterDrawer({
       <S.Stack
         direction="col"
         gap={8}
-        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
       >
         {target.parameters.map((param) => (
           <S.Stack key={param.name} direction="row" align="center" gap={8}>
@@ -842,7 +842,7 @@ export function SqlParameterDrawer({
         ))}
       </S.Stack>
 
-      <S.Box border="all" radius="md" overflow="hidden">
+      <S.Box border="all" radius="none" overflow="hidden">
         <S.CodeEditor value={boundSql} language={lang} readOnly height={160} wordWrap="on" />
       </S.Box>
     </DrawerShell>
@@ -979,7 +979,7 @@ export function ImportWizardDrawer({
         direction="row"
         align="center"
         gap={8}
-        layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'md' }}
+        layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'none' }}
       >
         <S.Text variant="mono" size="xs" tone={fileName ? 'default' : 'muted'} truncate layout={{ flex: 1 }}>
           {fileName || 'Choose CSV, JSON, SQL, or XLSX file'}
@@ -996,7 +996,7 @@ export function ImportWizardDrawer({
         <S.Stack
           direction="col"
           gap={8}
-          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
         >
           <S.Text variant="h3" size="sm" weight="semibold">
             {`${sqlStatements.length} SQL statements ready to execute`}
@@ -1009,7 +1009,7 @@ export function ImportWizardDrawer({
         <S.Stack
           direction="col"
           gap={8}
-          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
         >
           <S.Text variant="h3" size="sm" weight="semibold">
             {`Column Mapping (${parsedTable.rows.length} rows parsed)`}
@@ -1168,7 +1168,7 @@ export function CreateTableDrawer({
       <S.Stack
         direction="col"
         gap={8}
-        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
       >
         <SectionHeader
           title={t('Columns')}
@@ -1195,7 +1195,7 @@ export function CreateTableDrawer({
             key={idx}
             direction="col"
             gap={6}
-            layout={{ p: 8, surface: 'card', border: 'all', radius: 'md' }}
+            layout={{ p: 8, surface: 'card', border: 'all', radius: 'none' }}
           >
             <S.Stack direction="row" align="center" gap={6}>
               <S.Input
@@ -1287,7 +1287,7 @@ export function CreateTableDrawer({
       <S.Stack
         direction="col"
         gap={8}
-        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'none' }}
       >
         <SectionHeader
           title={t('Foreign Keys')}
@@ -1348,7 +1348,7 @@ export function CreateTableDrawer({
         ))}
       </S.Stack>
 
-      <S.Box border="all" radius="md" overflow="hidden">
+      <S.Box border="all" radius="none" overflow="hidden">
         <S.CodeEditor
           value={previewDdl}
           language={engineToMonacoLanguage(session.connection.engine)}

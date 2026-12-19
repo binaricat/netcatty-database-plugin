@@ -268,7 +268,7 @@ export function MockDataDrawer({
         </S.Text>
       ) : (
         structure && (
-          <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+          <S.Box surface="card" border="all" radius="none" layout={{ p: 10 }}>
             <S.Stack direction="col" gap={8}>
               <SectionHeader title={t('Column Rules')} count={`${rules.length} cols`} />
 
@@ -403,13 +403,13 @@ export function MockDataDrawer({
 
       {/* Live Sample Preview */}
       {previewData.columns.length > 0 && (
-        <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+        <S.Box surface="card" border="all" radius="none" layout={{ p: 10 }}>
           <S.Stack direction="col" gap={8}>
             <SectionHeader
               title={t('Live Preview')}
               subtitle={`Showing ${previewData.rows.length} of ${rowCount}`}
             />
-            <S.ScrollArea axis="x" layout={{ border: 'all', radius: 'sm' }}>
+            <S.ScrollArea axis="x" layout={{ border: 'all', radius: 'none' }}>
               <S.Table
                 compact
                 striped

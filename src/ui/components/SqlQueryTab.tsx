@@ -587,7 +587,7 @@ export function SqlQueryTab({
             completionSchema={completionSchema}
             diagnostics={liveDiagnostics}
             placeholder="-- Write SQL here and press Cmd+Enter to execute"
-            layout={{ width: '100%', height: '100%' }}
+            layout={{ width: '100%', height: '100%', border: 'none', radius: 'none' }}
             onChange={({ value }) =>
               onUpdateTab({ sql: value, dirty: true, serverDiagnostics: [] })
             }
@@ -753,10 +753,11 @@ export function SqlQueryTab({
                       {t('Close')}
                     </S.Button>
                   </S.Stack>
-                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Box surface="card" border="all" radius="none" overflow="hidden">
                     <S.Table
                       compact
                       striped
+                      layout={{ border: 'none', radius: 'none' }}
                       columns={pinDiffTableData.columns}
                       rows={pinDiffTableData.rows}
                     />
@@ -922,7 +923,7 @@ export function SqlQueryTab({
                       language={tab.explainResult.rawJson ? 'json' : 'plaintext'}
                       readOnly
                       wordWrap="on"
-                      layout={{ width: '100%', height: '100%' }}
+                      layout={{ width: '100%', height: '100%', border: 'none', radius: 'none' }}
                       onShortcut={onShortcut}
                     />
                   </S.Box>
@@ -941,7 +942,7 @@ export function SqlQueryTab({
                   editable={false}
                   loading={tab.running}
                   emptyMessage={tab.resultFilter ? t('No results') : t('Query returned 0 rows')}
-                  layout={{ flex: 1, minHeight: 0, width: '100%' }}
+                  layout={{ flex: 1, minHeight: 0, width: '100%', border: 'none', radius: 'none' }}
                   onSortChange={(nextSort) => onUpdateTab({ resultSort: nextSort })}
                   onCellDoubleClick={({ rowIndex, colName, value }) => {
                     onInspectCell(rowIndex, colName, value, buildRowObj(rowIndex));

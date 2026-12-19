@@ -535,7 +535,7 @@ export function UserAdminTab({
                             key={i}
                             surface="subtle"
                             border="all"
-                            radius="sm"
+                            radius="none"
                             layout={{ px: 10, py: 6 }}
                           >
                             <S.Text variant="mono" size="xs" selectable>
@@ -719,7 +719,7 @@ export function UserAdminTab({
                     </S.Stack>
 
                     {availablePrivileges.length > 0 && (
-                      <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                      <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
                         <S.Stack direction="row" align="center" gap={6} wrap>
                           {availablePrivileges.map((priv) => {
                             const checked = privSelected.includes(priv);
@@ -728,7 +728,7 @@ export function UserAdminTab({
                                 key={priv}
                                 surface={checked ? 'card' : 'transparent'}
                                 border="all"
-                                radius="sm"
+                                radius="none"
                                 layout={{ px: 8, py: 4 }}
                               >
                                 <S.Checkbox
@@ -784,7 +784,7 @@ export function UserAdminTab({
                         </>
                       }
                     />
-                    <S.Box border="all" radius="sm" overflow="hidden" layout={{ height: 130 }}>
+                    <S.Box border="all" radius="none" overflow="hidden" layout={{ height: 130 }}>
                       <S.CodeEditor
                         value={previewSql}
                         language={monacoLang}

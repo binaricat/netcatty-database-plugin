@@ -781,7 +781,7 @@ export function SearchWorkbenchTab({
                 </S.Button>
               </S.Stack>
             )}
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
               <S.Text variant="mono" size="xs" selectable>
                 {JSON.stringify(tab.mapping ?? {}, null, 2)}
               </S.Text>
@@ -848,7 +848,7 @@ export function SearchWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
               <S.Text variant="mono" size="xs" selectable>
                 {JSON.stringify(statsData ?? {}, null, 2)}
               </S.Text>
@@ -876,7 +876,7 @@ export function SearchWorkbenchTab({
             />
 
             {aliasNames.length > 0 ? (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col">
                   {aliasNames.map((alias, idx) => (
                     <S.Stack
@@ -909,7 +909,7 @@ export function SearchWorkbenchTab({
                 </S.Stack>
               </S.Box>
             ) : (
-              <S.Box surface="subtle" border="all" radius="md" layout={{ p: 12 }}>
+              <S.Box surface="subtle" border="all" radius="none" layout={{ p: 12 }}>
                 <S.Text variant="caption" size="sm" tone="muted">
                   {'No aliases assigned to this index.'}
                 </S.Text>
@@ -985,7 +985,7 @@ export function SearchWorkbenchTab({
             </S.Stack>
 
             {clusterNodeRows.length > 0 && (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Table
                   compact
                   striped
@@ -1004,7 +1004,7 @@ export function SearchWorkbenchTab({
               </S.Box>
             )}
 
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
               <S.Text variant="mono" size="xs" selectable>
                 {JSON.stringify(clusterHealth ?? {}, null, 2)}
               </S.Text>
@@ -1030,7 +1030,7 @@ export function SearchWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Table
                 compact
                 striped
@@ -1066,7 +1066,7 @@ export function SearchWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Table
                 compact
                 striped
@@ -1126,7 +1126,7 @@ export function SearchWorkbenchTab({
           <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             {rawResult ? (
               <S.Box layout={{ p: 12 }}>
-                <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
                   <S.Text variant="mono" size="xs" selectable>
                     {`HTTP ${rawResult.status}\n\n${rawResult.body}`}
                   </S.Text>

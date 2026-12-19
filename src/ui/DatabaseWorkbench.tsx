@@ -2985,7 +2985,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
   return (
     <S.Stack
       direction="col"
-      layout={{ width: '100%', height: '100%', surface: 'background' }}
+      layout={{ width: '100%', height: '100%', surface: 'background', radius: 'none' }}
     >
       {/* Sleek Full-Bleed Top Chrome Bar */}
       <S.Stack
@@ -3665,9 +3665,9 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
               {tabs.length > 0 && (
                 <S.ScrollArea
                   axis="x"
-                  layout={{ flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+                  layout={{ flexShrink: 0, surface: 'subtle', border: 'bottom', radius: 'none' }}
                 >
-                  <S.Stack direction="row" align="center" gap={4} layout={{ px: 8, py: 4 }}>
+                  <S.Stack direction="row" align="stretch" gap={0} layout={{ px: 4, py: 0 }}>
                     {[...tabs]
                       .sort((a, b) => Number(pinnedTabIds.includes(b.id)) - Number(pinnedTabIds.includes(a.id)))
                       .map((tab) => {
@@ -3712,10 +3712,10 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                         return (
                           <S.Box
                             key={tab.id}
-                            surface={isActive ? 'card' : 'transparent'}
-                            border={isActive ? 'all' : 'none'}
-                            radius="sm"
-                            layout={{ flexShrink: 0 }}
+                            surface={isActive ? 'background' : 'transparent'}
+                            border="right"
+                            radius="none"
+                            layout={{ flexShrink: 0, px: 2, py: 2 }}
                           >
                             <S.Stack direction="row" align="center" gap={2}>
                               <S.Button

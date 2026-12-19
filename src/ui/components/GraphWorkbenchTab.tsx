@@ -768,7 +768,7 @@ export function GraphWorkbenchTab({
                       maxHeight={480}
                     />
                   ) : planResult.plan ? (
-                    <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+                    <S.Box surface="card" border="all" radius="none" layout={{ p: 12 }}>
                       <CypherPlanBranch node={planResult.plan} />
                     </S.Box>
                   ) : (
@@ -978,7 +978,7 @@ export function GraphWorkbenchTab({
                                   py: 2,
                                   surface: 'subtle',
                                   border: 'all',
-                                  radius: 'md',
+                                  radius: 'none',
                                 }}
                               >
                                 <S.Text variant="mono" size="xs">
@@ -1016,7 +1016,7 @@ export function GraphWorkbenchTab({
             ) : (
               <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
                 <S.Box layout={{ p: 12 }}>
-                  <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                  <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
                     <S.Text variant="mono" size="xs" selectable>
                       {JSON.stringify(
                         tab.result

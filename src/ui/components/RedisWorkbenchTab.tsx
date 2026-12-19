@@ -609,7 +609,7 @@ export function RedisWorkbenchTab({
           pr: 4,
           py: 1,
           surface: active ? 'primary-soft' : 'transparent',
-          radius: 'sm',
+          radius: 'none',
         }}
       >
         {!readOnly && (
@@ -715,7 +715,7 @@ export function RedisWorkbenchTab({
           direction="row"
           align="center"
           gap={2}
-          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'none' }}
         >
           <S.Button
             variant="ghost"
@@ -837,7 +837,7 @@ export function RedisWorkbenchTab({
               direction="row"
               align="center"
               gap={2}
-              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'none' }}
             >
               <S.Button
                 variant="ghost"
@@ -1212,7 +1212,7 @@ export function RedisWorkbenchTab({
                       />
                     }
                   />
-                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Box surface="card" border="all" radius="none" overflow="hidden">
                     <S.Table
                       compact
                       striped
@@ -1326,7 +1326,7 @@ export function RedisWorkbenchTab({
                     {t('No messages received yet')}
                   </S.Text>
                 ) : (
-                  <S.Box surface="subtle" border="all" radius="md" layout={{ p: 8 }}>
+                  <S.Box surface="subtle" border="all" radius="none" layout={{ p: 8 }}>
                     <S.Stack direction="col" gap={4}>
                       {tab.pubsubLog.map((m, idx) => (
                         <S.Stack key={idx} direction="row" align="center" gap={8}>
@@ -1411,7 +1411,7 @@ export function RedisWorkbenchTab({
                 title={slowlogLoading ? t('Loading...') : 'No slowlog entries recorded.'}
               />
             ) : (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Table
                   compact
                   striped
@@ -1471,7 +1471,7 @@ export function RedisWorkbenchTab({
                 title={clientsLoading ? t('Loading...') : 'No connected clients.'}
               />
             ) : readOnly || !driver.killClient ? (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Table
                   compact
                   striped
@@ -1496,7 +1496,7 @@ export function RedisWorkbenchTab({
                 />
               </S.Box>
             ) : (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col" gap={0}>
                   <S.Stack
                     direction="row"
@@ -1704,7 +1704,7 @@ export function RedisWorkbenchTab({
                   <S.Stack
                     direction="col"
                     gap={4}
-                    layout={{ p: 6, my: 2, surface: 'card', border: 'all', radius: 'md' }}
+                    layout={{ p: 6, my: 2, surface: 'card', border: 'all', radius: 'none' }}
                   >
                     <S.Text variant="mono" size="xs" tone="muted">
                       {`Value matches: ${valueSearchHits.length}`}
@@ -1875,7 +1875,7 @@ export function RedisWorkbenchTab({
                           direction="row"
                           align="center"
                           gap={2}
-                          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+                          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'none' }}
                         >
                           {(['raw', 'json', 'hex', 'base64', 'gzip'] as RedisValueCodec[]).map((c) => (
                             <S.Button
@@ -1959,7 +1959,7 @@ export function RedisWorkbenchTab({
                   {detail.type === 'hash' && (
                     <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
                       <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
-                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                        <S.Box surface="card" border="all" radius="none" overflow="hidden">
                           <S.Stack direction="col" gap={0}>
                             <S.Stack
                               direction="row"
@@ -2063,7 +2063,7 @@ export function RedisWorkbenchTab({
                         </S.Box>
 
                         {!readOnly && (
-                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'none' }}>
                             <S.Input
                               size="xs"
                               placeholder="field"
@@ -2097,7 +2097,7 @@ export function RedisWorkbenchTab({
                   {detail.type === 'list' && (
                     <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
                       <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
-                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                        <S.Box surface="card" border="all" radius="none" overflow="hidden">
                           <S.Stack direction="col" gap={0}>
                             <S.Stack
                               direction="row"
@@ -2201,7 +2201,7 @@ export function RedisWorkbenchTab({
                         </S.Box>
 
                         {!readOnly && (
-                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'none' }}>
                             <S.Input
                               size="xs"
                               placeholder="new element"
@@ -2235,7 +2235,7 @@ export function RedisWorkbenchTab({
                   {detail.type === 'set' && (
                     <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
                       <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
-                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                        <S.Box surface="card" border="all" radius="none" overflow="hidden">
                           <S.Stack direction="col" gap={0}>
                             <S.Stack
                               direction="row"
@@ -2282,7 +2282,7 @@ export function RedisWorkbenchTab({
                         </S.Box>
 
                         {!readOnly && (
-                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'none' }}>
                             <S.Input
                               size="xs"
                               placeholder="member"
@@ -2308,7 +2308,7 @@ export function RedisWorkbenchTab({
                   {detail.type === 'zset' && (
                     <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
                       <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
-                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                        <S.Box surface="card" border="all" radius="none" overflow="hidden">
                           <S.Stack direction="col" gap={0}>
                             <S.Stack
                               direction="row"
@@ -2413,7 +2413,7 @@ export function RedisWorkbenchTab({
                         </S.Box>
 
                         {!readOnly && (
-                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'none' }}>
                             <S.Input
                               size="xs"
                               type="number"
@@ -2448,7 +2448,7 @@ export function RedisWorkbenchTab({
                   {detail.type === 'stream' && (
                     <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
                       <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
-                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                        <S.Box surface="card" border="all" radius="none" overflow="hidden">
                           <S.Stack direction="col" gap={0}>
                             <S.Stack
                               direction="row"
@@ -2499,7 +2499,7 @@ export function RedisWorkbenchTab({
                         </S.Box>
 
                         {!readOnly && (
-                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'none' }}>
                             <S.Input
                               size="xs"
                               placeholder="field"
@@ -2542,7 +2542,7 @@ export function RedisWorkbenchTab({
                                   No consumer groups configured for this stream.
                                 </S.Text>
                               ) : (
-                                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                                   <S.Stack direction="col" gap={0}>
                                     <S.Stack
                                       direction="row"
@@ -2597,7 +2597,7 @@ export function RedisWorkbenchTab({
                                       {`Consumers (${streamConsumers.length})`}
                                     </S.Text>
                                     {streamConsumers.length > 0 && (
-                                      <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                                      <S.Box surface="card" border="all" radius="none" overflow="hidden">
                                         <S.Table
                                           compact
                                           striped
@@ -2621,7 +2621,7 @@ export function RedisWorkbenchTab({
                                       {`Pending Entries (${streamPending.length})`}
                                     </S.Text>
                                     {streamPending.length > 0 && (
-                                      <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                                      <S.Box surface="card" border="all" radius="none" overflow="hidden">
                                         <S.Table
                                           compact
                                           striped

@@ -527,7 +527,7 @@ export function DataCompareTab({
               </S.Stack>
 
               {/* Row Diff Table */}
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack
                   direction="row"
                   align="center"
@@ -613,7 +613,7 @@ export function DataCompareTab({
               </S.Box>
 
               {/* Sync SQL Options & Preview */}
-              <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+              <S.Box surface="card" border="all" radius="none" layout={{ p: 12 }}>
                 <S.Stack direction="col" gap={10}>
                   <S.Stack direction="row" align="center" gap={10} wrap>
                     <S.Text variant="h3" size="sm" weight="semibold">
@@ -680,7 +680,7 @@ export function DataCompareTab({
                     </S.Button>
                   </S.Stack>
 
-                  <S.Box border="all" radius="sm" overflow="hidden" layout={{ height: 220 }}>
+                  <S.Box border="all" radius="none" overflow="hidden" layout={{ height: 220 }}>
                     <S.CodeEditor
                       value={syncPlan?.sql || '-- No sync statements selected.'}
                       language={targetMonacoLang}

@@ -625,7 +625,7 @@ export function ServerMonitorTab({
                     title={t('Server Counters')}
                     count={`${snapshot.metrics.length} metrics`}
                   />
-                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Box surface="card" border="all" radius="none" overflow="hidden">
                     <S.Table
                       compact
                       striped
@@ -712,7 +712,7 @@ export function ServerMonitorTab({
               />
             )}
 
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.ScrollArea axis="x">
                 <S.Stack direction="col" layout={{ minWidth: 880 }}>
                   {/* Column Header */}
@@ -885,7 +885,7 @@ export function ServerMonitorTab({
             </S.Stack>
 
             {filteredVariables.length > 0 ? (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Table
                   compact
                   striped

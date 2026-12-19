@@ -409,7 +409,7 @@ export function SchemaDiffTab({
                       layout={{
                         px: 8,
                         py: 5,
-                        radius: 'sm',
+                        radius: 'none',
                         surface: checked ? 'subtle' : 'transparent',
                       }}
                     >
@@ -496,7 +496,7 @@ export function SchemaDiffTab({
                       key={tbl}
                       surface={checked ? 'card' : 'transparent'}
                       border="all"
-                      radius="sm"
+                      radius="none"
                       layout={{ px: 8, py: 4 }}
                     >
                       <S.Checkbox
@@ -561,7 +561,7 @@ export function SchemaDiffTab({
                   direction="row"
                   align="center"
                   gap={10}
-                  layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   <S.Text variant="mono" size="sm" tone={tab.restoreFileName ? 'default' : 'muted'} truncate layout={{ flex: 1, minWidth: 0 }}>
                     {tab.restoreFileName || 'Choose a .sql dump file to restore'}
@@ -607,7 +607,7 @@ export function SchemaDiffTab({
                 )}
 
                 {tab.restoreResult && (
-                  <S.Box surface="subtle" border="all" radius="md" layout={{ p: 12 }}>
+                  <S.Box surface="subtle" border="all" radius="none" layout={{ p: 12 }}>
                     <S.Stack direction="col" gap={8}>
                       <S.Stack direction="row" align="center" gap={8} wrap>
                         <S.Badge tone="success" variant="soft" size="xs">
@@ -632,7 +632,7 @@ export function SchemaDiffTab({
                               key={i}
                               surface="danger-soft"
                               border="all"
-                              radius="sm"
+                              radius="none"
                               layout={{ px: 8, py: 5 }}
                             >
                               <S.Text variant="mono" size="xs" tone="danger" selectable>
@@ -749,7 +749,7 @@ export function SchemaDiffTab({
                   />
                 )}
 
-                <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
                   {leftTables.length > 0 ? (
                     <S.Stack direction="row" align="center" gap={6} wrap>
                       {leftTables.map((tbl) => {
@@ -759,7 +759,7 @@ export function SchemaDiffTab({
                             key={tbl}
                             surface={checked ? 'card' : 'transparent'}
                             border="all"
-                            radius="sm"
+                            radius="none"
                             layout={{ px: 8, py: 4 }}
                           >
                             <S.Checkbox
@@ -795,7 +795,7 @@ export function SchemaDiffTab({
                 )}
 
                 {tab.transferResult && (
-                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Box surface="card" border="all" radius="none" overflow="hidden">
                     <S.Table
                       compact
                       striped

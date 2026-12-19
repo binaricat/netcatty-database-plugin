@@ -558,9 +558,9 @@ export function BiAnalyticsTab({
 
           {/* Inline SQL / Pipeline Inspector */}
           {inspectingSql && (
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 8 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 8 }}>
               <S.Stack direction="col" gap={8}>
-                <S.Box border="all" radius="sm" overflow="hidden" layout={{ height: 110 }}>
+                <S.Box border="all" radius="none" overflow="hidden" layout={{ height: 110 }}>
                   <S.CodeEditor
                     value={card.sql}
                     language={monacoLanguage}
@@ -631,7 +631,7 @@ export function BiAnalyticsTab({
 
           {/* Executive Insights */}
           {card.insights.length > 0 && (
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
               <S.Stack direction="col" gap={6}>
                 <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
                   {t('Executive Insights')}
@@ -739,7 +739,7 @@ export function BiAnalyticsTab({
           gap={12}
           layout={{ flex: 1, p: 24, minHeight: 200 }}
         >
-          <S.Box surface="subtle" border="all" radius="lg" layout={{ p: 12 }}>
+          <S.Box surface="subtle" border="all" radius="none" layout={{ p: 12 }}>
             <Icon name="bar-chart-2" size={22} />
           </S.Box>
           <S.Text variant="h2" size="lg" weight="semibold">

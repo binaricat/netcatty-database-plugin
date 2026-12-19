@@ -635,7 +635,7 @@ export function GraphResultCanvas({
             {edgeTableRows.length > 0 && (
               <S.Stack direction="col" gap={6}>
                 <SectionHeader title={t('Relationships')} count={edgeTableRows.length} />
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped

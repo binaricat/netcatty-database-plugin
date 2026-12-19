@@ -366,7 +366,7 @@ export function DoltVersionTab({
         >
           <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
             {/* Branches */}
-            <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="card" border="all" radius="none" layout={{ p: 10 }}>
               <S.Stack direction="col" gap={8}>
                 <SectionHeader title={t('Branches')} count={branches.length} />
 
@@ -445,7 +445,7 @@ export function DoltVersionTab({
             </S.Box>
 
             {/* Working Tree Status & Commit */}
-            <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="card" border="all" radius="none" layout={{ p: 10 }}>
               <S.Stack direction="col" gap={8}>
                 <SectionHeader
                   title={t('Working Tree (dolt_status)')}
@@ -514,7 +514,7 @@ export function DoltVersionTab({
         {/* Main Content: Commit Log & Diff Viewer */}
         <S.ScrollArea axis="y" layout={{ flex: 1, minWidth: 0, minHeight: 0 }}>
           <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Box surface="subtle" border="bottom" layout={{ px: 12, py: 8 }}>
                 <SectionHeader
                   title={t('Commit History')}
@@ -619,7 +619,7 @@ export function DoltVersionTab({
 
             {/* Diff Summary & Row Diff Grid */}
             {diffSummary.length > 0 && (
-              <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+              <S.Box surface="card" border="all" radius="none" layout={{ p: 12 }}>
                 <S.Stack direction="col" gap={10}>
                   <S.Stack direction="row" align="center" gap={6} wrap>
                     <S.Text variant="h3" size="sm" weight="semibold">
@@ -640,7 +640,7 @@ export function DoltVersionTab({
 
                   {diffRowsResult && (
                     diffRowsResult.rows.length === 0 ? (
-                      <S.Box surface="subtle" border="all" radius="sm" layout={{ p: 16 }}>
+                      <S.Box surface="subtle" border="all" radius="none" layout={{ p: 16 }}>
                         <S.Stack direction="row" justify="center">
                           <S.Text variant="caption" tone="muted" size="sm">
                             {t('No row changes in this table.')}
@@ -648,7 +648,7 @@ export function DoltVersionTab({
                         </S.Stack>
                       </S.Box>
                     ) : (
-                      <S.ScrollArea axis="both" layout={{ maxHeight: 280, border: 'all', radius: 'sm' }}>
+                      <S.ScrollArea axis="both" layout={{ maxHeight: 280, border: 'all', radius: 'none' }}>
                         <S.Table
                           compact
                           striped

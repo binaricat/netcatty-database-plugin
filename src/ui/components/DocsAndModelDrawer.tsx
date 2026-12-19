@@ -263,7 +263,7 @@ export function DocsAndModelDrawer({
       )}
 
       {/* Code Preview */}
-      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 340 }}>
+      <S.Box border="all" radius="none" overflow="hidden" layout={{ flex: 1, minHeight: 340 }}>
         <S.CodeEditor
           value={loading ? '// Loading schema metadata...' : activeCode || '// No tables available in this schema.'}
           language="plaintext"

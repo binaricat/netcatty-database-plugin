@@ -382,7 +382,7 @@ export function StructureDesignerTab({
                   align="center"
                   gap={8}
                   wrap
-                  layout={{ px: 12, py: 8, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ px: 12, py: 8, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   {structure.engine && (
                     <S.Badge tone="muted" variant="soft" size="xs">
@@ -414,7 +414,7 @@ export function StructureDesignerTab({
                   align="center"
                   gap={8}
                   wrap
-                  layout={{ px: 12, py: 8, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ px: 12, py: 8, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   <S.Text variant="caption" tone="muted" weight="medium" size="xs">
                     {t('Rename Table')}
@@ -506,7 +506,7 @@ export function StructureDesignerTab({
               )}
 
               {/* Columns Table */}
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack
                   direction="row"
                   align="center"
@@ -806,7 +806,7 @@ export function StructureDesignerTab({
                 <S.Stack
                   direction="col"
                   gap={8}
-                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   <S.Text variant="h3" size="sm" weight="semibold">
                     {t('Add Column')}
@@ -877,7 +877,7 @@ export function StructureDesignerTab({
         ) : tab.activeSubTab === 'indexes' ? (
           <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack
                   direction="row"
                   align="center"
@@ -1004,7 +1004,7 @@ export function StructureDesignerTab({
                 <S.Stack
                   direction="col"
                   gap={8}
-                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   <S.Text variant="h3" size="sm" weight="semibold">
                     {t('Add Index')}
@@ -1048,7 +1048,7 @@ export function StructureDesignerTab({
         ) : tab.activeSubTab === 'fks' ? (
           <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack
                   direction="row"
                   align="center"
@@ -1183,7 +1183,7 @@ export function StructureDesignerTab({
                 <S.Stack
                   direction="col"
                   gap={8}
-                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   <S.Text variant="h3" size="sm" weight="semibold">
                     {t('Add Foreign Key')}
@@ -1250,7 +1250,7 @@ export function StructureDesignerTab({
         ) : tab.activeSubTab === 'checks' ? (
           <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack
                   direction="row"
                   align="center"
@@ -1366,7 +1366,7 @@ export function StructureDesignerTab({
                 <S.Stack
                   direction="col"
                   gap={8}
-                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'md' }}
+                  layout={{ p: 12, surface: 'subtle', border: 'all', radius: 'none' }}
                 >
                   <S.Text variant="h3" size="sm" weight="semibold">
                     {t('Add Check')}
@@ -1408,7 +1408,7 @@ export function StructureDesignerTab({
               {tab.triggers.length === 0 ? (
                 <EmptyBox icon="file-code" title="No triggers on this table." />
               ) : (
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped
@@ -1435,7 +1435,7 @@ export function StructureDesignerTab({
               {partitions.length === 0 ? (
                 <EmptyBox icon="table" title={t('No partitions defined on this table.')} />
               ) : (
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Table
                     compact
                     striped

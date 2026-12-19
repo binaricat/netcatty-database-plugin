@@ -690,7 +690,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Table
                 compact
                 striped
@@ -729,7 +729,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Stack direction="col">
                 <S.Stack
                   direction="row"
@@ -855,7 +855,7 @@ export function KvWorkbenchTab({
                 }
               />
             ) : (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col">
                   <S.Stack
                     direction="row"
@@ -919,7 +919,7 @@ export function KvWorkbenchTab({
               }
             />
 
-            <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+            <S.Box surface="card" border="all" radius="none" layout={{ p: 12 }}>
               <S.Stack direction="col" gap={8}>
                 <S.Text variant="h3" size="sm" weight="semibold">
                   {'Users'}
@@ -931,7 +931,7 @@ export function KvWorkbenchTab({
                       direction="row"
                       align="center"
                       gap={4}
-                      layout={{ px: 8, py: 3, surface: 'subtle', border: 'all', radius: 'md' }}
+                      layout={{ px: 8, py: 3, surface: 'subtle', border: 'all', radius: 'none' }}
                     >
                       <S.Text variant="mono" size="xs">
                         {u}
@@ -1001,7 +1001,7 @@ export function KvWorkbenchTab({
               </S.Stack>
             </S.Box>
 
-            <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+            <S.Box surface="card" border="all" radius="none" layout={{ p: 12 }}>
               <S.Stack direction="col" gap={8}>
                 <S.Text variant="h3" size="sm" weight="semibold">
                   {'Roles'}
@@ -1013,7 +1013,7 @@ export function KvWorkbenchTab({
                       direction="row"
                       align="center"
                       gap={4}
-                      layout={{ px: 8, py: 3, surface: 'subtle', border: 'all', radius: 'md' }}
+                      layout={{ px: 8, py: 3, surface: 'subtle', border: 'all', radius: 'none' }}
                     >
                       <S.Text variant="mono" size="xs">
                         {r}
@@ -1089,7 +1089,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Table
                 compact
                 striped
@@ -1123,7 +1123,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Stack direction="col">
                 <S.Stack
                   direction="row"
@@ -1209,7 +1209,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Stack direction="col">
                 <S.Stack
                   direction="row"
@@ -1342,7 +1342,7 @@ export function KvWorkbenchTab({
               }
             />
             {historyEntries.length > 0 && (
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col">
                   <S.Stack
                     direction="row"
@@ -1444,7 +1444,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               )}
             </S.Stack>
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Table
                 compact
                 striped
@@ -1476,7 +1476,7 @@ export function KvWorkbenchTab({
                 </S.Button>
               }
             />
-            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+            <S.Box surface="card" border="all" radius="none" overflow="hidden">
               <S.Stack direction="col">
                 <S.Stack
                   direction="row"

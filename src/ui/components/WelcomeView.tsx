@@ -42,20 +42,17 @@ function QuickActionCard({
 }) {
   return (
     <S.Card
-      padding={12}
+      padding={14}
       interactive
       tone={primary ? 'primary' : 'default'}
+      layout={{ radius: 'none' }}
       onClick={onClick}
     >
-      <S.Stack direction="row" align="center" gap={10}>
-        <S.Box
-          surface={primary ? 'primary-soft' : 'subtle'}
-          radius="md"
-          layout={{ p: 8, flexShrink: 0 }}
-        >
-          <Icon name={icon} size={16} />
+      <S.Stack direction="row" align="start" gap={12}>
+        <S.Box layout={{ pt: 2, flexShrink: 0 }}>
+          <Icon name={icon} size={17} />
         </S.Box>
-        <S.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+        <S.Stack direction="col" gap={3} layout={{ flex: 1, minWidth: 0 }}>
           <S.Text variant="body" size="md" weight="semibold" truncate>
             {title}
           </S.Text>
@@ -63,7 +60,9 @@ function QuickActionCard({
             {subtitle}
           </S.Text>
         </S.Stack>
-        <Icon name="arrow-right" size={14} />
+        <S.Box layout={{ pt: 2, flexShrink: 0 }}>
+          <Icon name="arrow-right" size={14} />
+        </S.Box>
       </S.Stack>
     </S.Card>
   );
@@ -92,11 +91,9 @@ export function WelcomeView({
         gap={20}
         layout={{ maxWidth: 960, width: '100%', px: compact ? 16 : 28, py: 24 }}
       >
-        <S.Stack direction="col" gap={6}>
+        <S.Stack direction="col" gap={8} layout={{ pb: 18, border: 'bottom' }}>
           <S.Stack direction="row" align="center" gap={10}>
-            <S.Box surface="primary-soft" radius="md" layout={{ p: 7, flexShrink: 0 }}>
-              <Icon name="database" size={18} />
-            </S.Box>
+            <Icon name="database" size={20} />
             <S.Text variant="h1" size="xl" weight="bold">
               {t('Database Workbench')}
             </S.Text>
@@ -108,7 +105,7 @@ export function WelcomeView({
           </S.Text>
         </S.Stack>
 
-        <S.Grid columns={compact ? 1 : onOpenSyntheticGraph ? 2 : 3} gap={10}>
+        <S.Grid columns={compact ? 1 : 2} gap={10}>
           <QuickActionCard
             icon="plus"
             title={t('New Connection')}
@@ -187,9 +184,9 @@ export function WelcomeView({
                       if (!isConnecting) onConnect(conn);
                     }}
                   >
-                    <S.Stack direction="row" align="start" gap={10}>
-                      <S.Box surface="subtle" radius="md" layout={{ p: 6, flexShrink: 0 }}>
-                        <EngineIcon engine={conn.engine} theme={theme} size={26} />
+                    <S.Stack direction="row" align="start" gap={12}>
+                      <S.Box layout={{ pt: 1, flexShrink: 0 }}>
+                        <EngineIcon engine={conn.engine} theme={theme} size={28} />
                       </S.Box>
                       <S.Stack direction="col" gap={4} layout={{ flex: 1, minWidth: 0 }}>
                         <S.Stack direction="row" align="center" gap={6}>

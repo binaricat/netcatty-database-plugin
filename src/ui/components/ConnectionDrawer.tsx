@@ -477,7 +477,7 @@ export function ConnectionDrawer({
       ) : (
         <S.Stack key="form" direction="col" gap={12}>
           {/* Selected Engine Banner */}
-          <S.Box surface="subtle" border="all" radius="md" layout={{ px: 10, py: 8 }}>
+          <S.Box surface="subtle" border="all" radius="none" layout={{ px: 10, py: 8 }}>
             <S.Stack direction="row" align="center" gap={10}>
               <EngineIcon engine={draft.engine} theme={theme} size={26} />
               <S.Stack direction="col" gap={1} layout={{ flex: 1, minWidth: 0 }}>
@@ -526,7 +526,7 @@ export function ConnectionDrawer({
 
           {/* URI / DSN Quick Import */}
           {isNetworkEngine && (
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
               <FormField label={t('Import from URI / DSN')} error={uriError ?? undefined}>
                 <S.Stack direction="row" align="center" gap={6}>
                   <S.Input
@@ -585,7 +585,7 @@ export function ConnectionDrawer({
           </FormField>
 
           {/* Read-Only / Safe Mode (P0-2) */}
-          <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+          <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
             <S.Stack direction="col" gap={4}>
               <S.Stack direction="row" align="center" gap={6}>
                 <S.Checkbox
@@ -603,7 +603,7 @@ export function ConnectionDrawer({
 
           {/* SQLite Source Picker */}
           {isSqlite && (
-            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
               <S.Stack direction="col" gap={8}>
                 <FormField label={t('SQLite Source')}>
                   <S.Select
@@ -861,7 +861,7 @@ export function ConnectionDrawer({
               </S.Stack>
 
               {/* TLS / STARTTLS Section */}
-              <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
                 <S.Stack direction="col" gap={8}>
                   <FormField label={t('TLS / Encryption')}>
                     <S.Select
@@ -887,7 +887,7 @@ export function ConnectionDrawer({
               </S.Box>
 
               {/* Netcatty Vault SSH Tunnel Section */}
-              <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
                 <S.Stack direction="col" gap={8}>
                   <S.Checkbox
                     checked={draft.sshTunnel.enabled}

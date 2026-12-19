@@ -127,7 +127,7 @@ export function CommandPalette({
       maxHeight={460}
       onClose={onClose}
     >
-      <S.Stack direction="col" layout={{ surface: 'card', radius: 'lg' }}>
+      <S.Stack direction="col" layout={{ surface: 'card', radius: 'none' }}>
         <S.Stack
           direction="row"
           align="center"

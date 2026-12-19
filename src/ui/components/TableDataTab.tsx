@@ -930,7 +930,7 @@ export function TableDataTab({
         editable={isEditable}
         loading={tab.loading}
         emptyMessage={t('Table has no matching rows')}
-        layout={{ flex: 1, minHeight: 0, width: '100%' }}
+        layout={{ flex: 1, minHeight: 0, width: '100%', border: 'none', radius: 'none' }}
         onCellEdit={({ rowIndex, colName, value, isNull }) =>
           handleCellEdit(rowIndex, colName, value, isNull)
         }

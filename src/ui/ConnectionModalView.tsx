@@ -67,7 +67,7 @@ export function ConnectionModalView({
   return (
     <S.Stack
       direction="col"
-      layout={{ width: '100%', height: '100%', surface: 'background' }}
+      layout={{ width: '100%', height: '100%', surface: 'background', radius: 'none' }}
     >
       {doneMessage ? (
         <EmptyBox

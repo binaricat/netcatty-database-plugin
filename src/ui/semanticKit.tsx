@@ -159,7 +159,7 @@ export function StatusBanner({
         py: 7,
         surface,
         border: 'all',
-        radius: 'md',
+        radius: 'none',
         flexShrink: 0,
       }}
     >
@@ -349,7 +349,7 @@ export function KpiTile({
     <S.Box
       surface="subtle"
       border="all"
-      radius="md"
+      radius="none"
       layout={{ px: 10, py: 8, flex: 1, minWidth: 110 }}
     >
       <S.Stack direction="col" gap={3}>
@@ -385,7 +385,7 @@ export function CodeBlock({
         p: 8,
         surface: 'subtle',
         border: 'all',
-        radius: 'md',
+        radius: 'none',
       }}
     >
       <S.Text variant="mono" size="xs" selectable>
@@ -457,10 +457,11 @@ export function KeyValueTable({
   valueLabel?: string;
 }) {
   return (
-    <S.Box surface="card" border="all" radius="md" overflow="hidden">
+    <S.Box surface="card" border="all" radius="none" overflow="hidden">
       <S.Table
         compact
         striped
+        layout={{ border: 'none', radius: 'none' }}
         columns={[
           { key: 'k', label: keyLabel },
           { key: 'v', label: valueLabel },
@@ -493,7 +494,7 @@ export function EmptyBox({
       gap={8}
       layout={{ p: 24, flex: 1, minHeight: 120 }}
     >
-      <S.Box surface="subtle" border="all" radius="lg" layout={{ p: 10 }}>
+      <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
         <Icon name={icon} size={18} />
       </S.Box>
       <S.Text variant="h3" size="md" weight="semibold">

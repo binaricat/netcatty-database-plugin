@@ -594,7 +594,7 @@ export function MongoWorkbenchTab({
           align="center"
           gap={2}
           wrap
-          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'none' }}
         >
           <S.Button
             variant="ghost"
@@ -694,7 +694,7 @@ export function MongoWorkbenchTab({
               direction="row"
               align="center"
               gap={2}
-              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'none' }}
             >
               <S.Button
                 variant="ghost"
@@ -718,7 +718,7 @@ export function MongoWorkbenchTab({
               direction="row"
               align="center"
               gap={2}
-              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'none' }}
             >
               <S.Button
                 variant="ghost"
@@ -918,7 +918,7 @@ export function MongoWorkbenchTab({
                   ))}
                 </S.Stack>
               </S.Stack>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.CodeEditor
                   value={tab.pipelineJson}
                   language="json"
@@ -953,7 +953,7 @@ export function MongoWorkbenchTab({
                 Import Documents
               </S.Button>
             </S.Stack>
-            <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+            <S.Box surface="subtle" border="all" radius="none" overflow="hidden">
               <S.CodeEditor
                 value={bulkImportText}
                 language="json"
@@ -1089,7 +1089,7 @@ export function MongoWorkbenchTab({
                 Insert
               </S.Button>
             </S.Stack>
-            <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+            <S.Box surface="subtle" border="all" radius="none" overflow="hidden">
               <S.CodeEditor
                 value={insertJson}
                 language="json"
@@ -1124,7 +1124,7 @@ export function MongoWorkbenchTab({
                 </S.Button>
               )}
             </S.Stack>
-            <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+            <S.Box surface="subtle" border="all" radius="none" overflow="hidden">
               <S.CodeEditor
                 value={editJson}
                 language="json"
@@ -1226,7 +1226,7 @@ export function MongoWorkbenchTab({
                   </S.Button>
                 )}
               </S.Stack>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.CodeEditor
                   value={validatorJson}
                   language="json"
@@ -1273,7 +1273,7 @@ export function MongoWorkbenchTab({
                 />
               ) : (
                 <>
-                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Box surface="card" border="all" radius="none" overflow="hidden">
                     <S.Stack direction="col" gap={0}>
                       <S.Stack
                         direction="row"
@@ -1399,7 +1399,7 @@ export function MongoWorkbenchTab({
                 </S.Button>
               </S.Stack>
 
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.CodeEditor
                   value={cmdJson}
                   language="json"
@@ -1433,7 +1433,7 @@ export function MongoWorkbenchTab({
                 }
               />
 
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col" gap={0}>
                   <S.Stack
                     direction="row"
@@ -1742,7 +1742,7 @@ export function MongoWorkbenchTab({
                   </S.Badge>
                 </S.Stack>
 
-                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Box surface="card" border="all" radius="none" overflow="hidden">
                   <S.Stack direction="col" gap={0}>
                     <S.Stack
                       direction="row"
@@ -1806,7 +1806,7 @@ export function MongoWorkbenchTab({
         ) : activeSubTab === 'indexes' ? (
           <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
-              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="card" border="all" radius="none" overflow="hidden">
                 <S.Stack direction="col" gap={0}>
                   <S.Stack
                     direction="row"
@@ -2006,7 +2006,7 @@ export function MongoWorkbenchTab({
                         )}
                       </S.Stack>
                       {isEditing ? (
-                        <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+                        <S.Box surface="subtle" border="all" radius="none" overflow="hidden">
                           <S.CodeEditor
                             value={editJson}
                             language="json"

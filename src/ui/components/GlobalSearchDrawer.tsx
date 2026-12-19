@@ -343,7 +343,7 @@ export function GlobalSearchDrawer({
                   key={`${hit.schema}.${hit.tableName}.${hit.columnName || ''}.${idx}`}
                   surface="subtle"
                   border="all"
-                  radius="md"
+                  radius="none"
                   layout={{ px: 10, py: 8 }}
                 >
                   <S.Stack direction="row" align="center" gap={8}>
@@ -418,7 +418,7 @@ export function GlobalSearchDrawer({
       {/* TAB 2: CROSS-TABLE DATA SEARCH */}
       {tab === 'data' && (
         <S.Stack direction="col" gap={10}>
-          <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+          <S.Box surface="subtle" border="all" radius="none" layout={{ p: 10 }}>
             <S.Stack direction="col" gap={8}>
               <S.Stack direction="row" align="center" gap={6} wrap>
                 <S.Text variant="h3" size="xs" weight="semibold">
@@ -478,7 +478,7 @@ export function GlobalSearchDrawer({
                 key={tblSummary.tableName}
                 surface="card"
                 border="all"
-                radius="md"
+                radius="none"
                 layout={{ p: 10 }}
               >
                 <S.Stack direction="col" gap={6}>
@@ -521,7 +521,7 @@ export function GlobalSearchDrawer({
                       key={idx}
                       surface="subtle"
                       border="all"
-                      radius="sm"
+                      radius="none"
                       layout={{ px: 8, py: 6 }}
                     >
                       <S.Stack direction="row" align="center" gap={8}>
