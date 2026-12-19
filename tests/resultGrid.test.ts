@@ -15,7 +15,7 @@ test('filter searches all columns, including null, without truncating values',()
 });
 
 import React from 'react';
-import {renderToStaticMarkup} from 'react-dom/server';
+import {renderSemantic} from './_semanticTestHelper';
 import {ResultGrid,InspectedCellValue} from '../src/ResultGrid';
 import {resultCellDisplay} from '../src/resultCellDisplay';
 import type {Translate} from '../src/i18n';
@@ -28,7 +28,7 @@ test('unsafe characters display as reversible explicit JSON, distinct from liter
 test('grid flags escaped display without modifying raw results or ordinary inspector behavior',()=>{
  const rows=[['a\0b'],['\\u0000'],['\ufeff中文😀']],before=structuredClone(rows);
  const result={columns:['value'],rows,rowCount:3,truncated:false,changes:0,elapsedMs:0};
- const html=renderToStaticMarkup(React.createElement(ResultGrid,{result,t}));assert.match(html,/JSON-escaped/);assert.match(html,/\\u0000/);assert.match(html,/\\ufeff/);assert.doesNotMatch(html,/\0/);assert.deepEqual(rows,before);
- const escaped=renderToStaticMarkup(React.createElement(InspectedCellValue,{value:rows[0][0],offset:0,t}));assert.match(escaped,/JSON-escaped cell value/);assert.match(escaped,/raw exports retain the original value/);assert.match(escaped,/\\u0000/);
- const normal=renderToStaticMarkup(React.createElement(InspectedCellValue,{value:'\\u0000中文😀',offset:0,t}));assert.match(normal,/Full cell value/);assert.doesNotMatch(normal,/Display escaping only|JSON-escaped/);assert.deepEqual(rows,before);
+ const grid=renderSemantic(React.createElement(ResultGrid,{result,t}));assert.match(grid.text,/JSON-escaped/);assert.match(grid.text,/\\u0000/);assert.match(grid.text,/\\ufeff/);assert.doesNotMatch(grid.text,/\0/);assert.deepEqual(rows,before);
+ const escaped=renderSemantic(React.createElement(InspectedCellValue,{value:rows[0][0],offset:0,t}));assert.match(escaped.text,/JSON-escaped cell value/);assert.match(escaped.text,/raw exports retain the original value/);assert.match(escaped.text,/\\u0000/);
+ const normal=renderSemantic(React.createElement(InspectedCellValue,{value:'\\u0000中文😀',offset:0,t}));assert.match(normal.text,/Full cell value/);assert.doesNotMatch(normal.text,/Display escaping only|JSON-escaped/);assert.deepEqual(rows,before);
 });

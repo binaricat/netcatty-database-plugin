@@ -2,9 +2,11 @@
  * Clean, generous Netcatty-native Welcome / Empty State screen when no tab is active.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React from 'react';
-import { Icon } from '../../Icon';
+import { Icon, type IconName } from '../../Icon';
 import { driverById } from '../../driverRegistry';
+import { EmptyBox, SectionHeader, Spacer } from '../semanticKit';
 import type { SavedConnection } from '../types';
 import { EngineIcon, EnvColorDot } from './EngineBadge';
 
@@ -13,6 +15,7 @@ export interface WelcomeViewProps {
   connectedIds: Set<string>;
   connectingId: string | null;
   theme: string;
+  compact?: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onNewConnection: () => void;
   onOpenSqliteFile: () => void;
@@ -24,11 +27,54 @@ export interface WelcomeViewProps {
   onEdit: (conn: SavedConnection) => void;
 }
 
+function QuickActionCard({
+  icon,
+  title,
+  subtitle,
+  primary = false,
+  onClick,
+}: {
+  icon: IconName;
+  title: string;
+  subtitle: string;
+  primary?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <S.Card
+      padding={12}
+      interactive
+      tone={primary ? 'primary' : 'default'}
+      onClick={onClick}
+    >
+      <S.Stack direction="row" align="center" gap={10}>
+        <S.Box
+          surface={primary ? 'primary-soft' : 'subtle'}
+          radius="md"
+          layout={{ p: 8, flexShrink: 0 }}
+        >
+          <Icon name={icon} size={16} />
+        </S.Box>
+        <S.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+          <S.Text variant="body" size="md" weight="semibold" truncate>
+            {title}
+          </S.Text>
+          <S.Text variant="caption" tone="muted" size="xs">
+            {subtitle}
+          </S.Text>
+        </S.Stack>
+        <Icon name="arrow-right" size={14} />
+      </S.Stack>
+    </S.Card>
+  );
+}
+
 export function WelcomeView({
   connections,
   connectedIds,
   connectingId,
   theme,
+  compact = false,
   t,
   onNewConnection,
   onOpenSqliteFile,
@@ -40,93 +86,88 @@ export function WelcomeView({
   onEdit,
 }: WelcomeViewProps) {
   return (
-    <div className="ndb-welcome">
-      <div className="ndb-welcome-inner">
-        <header className="ndb-welcome-hero">
-          <div className="ndb-welcome-title-row">
-            <span className="ndb-welcome-icon" aria-hidden="true">
-              <Icon name="database" />
-            </span>
-            <h1>{t('Database Workbench')}</h1>
-          </div>
-          <p className="ndb-welcome-desc">{t('Connect to PostgreSQL, MySQL, SQL Server, SQLite, Neo4j, ClickHouse, Redis, MongoDB, Elasticsearch, Qdrant, InfluxDB, Trino, and etcd directly inside Netcatty.')}</p>
-        </header>
+    <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0, surface: 'background' }}>
+      <S.Stack
+        direction="col"
+        gap={20}
+        layout={{ maxWidth: 960, width: '100%', px: compact ? 16 : 28, py: 24 }}
+      >
+        <S.Stack direction="col" gap={6}>
+          <S.Stack direction="row" align="center" gap={10}>
+            <S.Box surface="primary-soft" radius="md" layout={{ p: 7, flexShrink: 0 }}>
+              <Icon name="database" size={18} />
+            </S.Box>
+            <S.Text variant="h1" size="xl" weight="bold">
+              {t('Database Workbench')}
+            </S.Text>
+          </S.Stack>
+          <S.Text variant="body" tone="muted" size="sm">
+            {t(
+              'Connect to PostgreSQL, MySQL, SQL Server, SQLite, Neo4j, ClickHouse, Redis, MongoDB, Elasticsearch, Qdrant, InfluxDB, Trino, and etcd directly inside Netcatty.',
+            )}
+          </S.Text>
+        </S.Stack>
 
-        <section className="ndb-quick-actions" aria-label={t('Quick start')}>
-          <button type="button" className="ndb-quick-card ndb-quick-card-primary" onClick={onNewConnection}>
-            <span className="ndb-quick-card-icon">
-              <Icon name="plus" />
-            </span>
-            <span className="ndb-quick-card-body">
-              <strong>{t('New Connection')}</strong>
-              <small>{t('Configure supported database engines with TLS & SSH tunnels')}</small>
-            </span>
-            <Icon name="arrow-right" />
-          </button>
-
-          <button type="button" className="ndb-quick-card" onClick={onOpenSqliteFile}>
-            <span className="ndb-quick-card-icon">
-              <Icon name="folder" />
-            </span>
-            <span className="ndb-quick-card-body">
-              <strong>{t('Open Local SQLite File')}</strong>
-              <small>{t('Inspect and edit any .db / .sqlite file locally')}</small>
-            </span>
-            <Icon name="arrow-right" />
-          </button>
-
-          <button type="button" className="ndb-quick-card" onClick={onLaunchSampleSqlite}>
-            <span className="ndb-quick-card-icon">
-              <Icon name="sparkles" />
-            </span>
-            <span className="ndb-quick-card-body">
-              <strong>{t('Launch Sample SQLite')}</strong>
-              <small>{t('Explore pre-seeded customers, products, and orders')}</small>
-            </span>
-            <Icon name="arrow-right" />
-          </button>
-
+        <S.Grid columns={compact ? 1 : onOpenSyntheticGraph ? 2 : 3} gap={10}>
+          <QuickActionCard
+            icon="plus"
+            title={t('New Connection')}
+            subtitle={t('Configure supported database engines with TLS & SSH tunnels')}
+            primary
+            onClick={onNewConnection}
+          />
+          <QuickActionCard
+            icon="folder"
+            title={t('Open Local SQLite File')}
+            subtitle={t('Inspect and edit any .db / .sqlite file locally')}
+            onClick={onOpenSqliteFile}
+          />
+          <QuickActionCard
+            icon="sparkles"
+            title={t('Launch Sample SQLite')}
+            subtitle={t('Explore pre-seeded customers, products, and orders')}
+            onClick={onLaunchSampleSqlite}
+          />
           {onOpenSyntheticGraph && (
-            <button type="button" className="ndb-quick-card" onClick={onOpenSyntheticGraph}>
-              <span className="ndb-quick-card-icon">
-                <Icon name="sparkles" />
-              </span>
-              <span className="ndb-quick-card-body">
-                <strong>{t('Open Synthetic Graph')}</strong>
-                <small>{t('Explore an in-memory property graph fixture without a live server')}</small>
-              </span>
-              <Icon name="arrow-right" />
-            </button>
+            <QuickActionCard
+              icon="sparkles"
+              title={t('Open Synthetic Graph')}
+              subtitle={t('Explore an in-memory property graph fixture without a live server')}
+              onClick={onOpenSyntheticGraph}
+            />
           )}
-        </section>
+        </S.Grid>
 
-        <section className="ndb-saved-grid-section">
-          <div className="ndb-section-head">
-            <h2>{t('Saved Connections')}</h2>
-            <span className="ndb-count-pill">{connections.length}</span>
-            <div className="ndb-spacer" />
-            {onImportConnections && (
-              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={onImportConnections}>
-                {t('Import JSON / DBeaver')}
-              </button>
-            )}
-            {onExportConnections && connections.length > 0 && (
-              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={onExportConnections}>
-                {t('Export Connections')}
-              </button>
-            )}
-          </div>
+        <S.Stack direction="col" gap={10}>
+          <SectionHeader
+            title={t('Saved Connections')}
+            count={connections.length}
+            actions={
+              <>
+                {onImportConnections && (
+                  <S.Button variant="ghost" size="xs" onClick={onImportConnections}>
+                    {t('Import JSON / DBeaver')}
+                  </S.Button>
+                )}
+                {onExportConnections && connections.length > 0 && (
+                  <S.Button variant="ghost" size="xs" onClick={onExportConnections}>
+                    {t('Export Connections')}
+                  </S.Button>
+                )}
+              </>
+            }
+          />
 
           {connections.length === 0 ? (
-            <div className="ndb-empty-card">
-              <Icon name="unplug" />
-              <div>
-                <strong>{t('No connections yet')}</strong>
-                <p>{t('Create a connection or open a local SQLite database to start querying.')}</p>
-              </div>
-            </div>
+            <S.Card padding={16} tone="muted">
+              <EmptyBox
+                icon="unplug"
+                title={t('No connections yet')}
+                description={t('Create a connection or open a local SQLite database to start querying.')}
+              />
+            </S.Card>
           ) : (
-            <div className="ndb-conn-cards">
+            <S.Grid columns={compact ? 1 : 2} gap={10}>
               {connections.map((conn) => {
                 const profile = driverById(conn.engine);
                 const isOnline = connectedIds.has(conn.id);
@@ -136,49 +177,78 @@ export function WelcomeView({
                     ? conn.sqliteFileName || (conn.sqliteMode === 'demo' ? 'Sample DB' : 'In-Memory')
                     : `${conn.host || '127.0.0.1'}:${conn.port}${conn.database ? ` / ${conn.database}` : ''}`;
                 return (
-                  <div key={conn.id} className={`ndb-conn-card ${isOnline ? 'is-online' : ''}`}>
-                    <button
-                      type="button"
-                      className="ndb-conn-card-main"
-                      disabled={isConnecting}
-                      onClick={() => onConnect(conn)}
-                    >
-                      <span className="ndb-conn-card-icon">
-                        <EngineIcon engine={conn.engine} theme={theme} size={28} />
-                      </span>
-                      <span className="ndb-conn-card-meta">
-                        <span className="ndb-conn-card-title">
+                  <S.Card
+                    key={conn.id}
+                    padding={12}
+                    interactive={!isConnecting}
+                    selected={isOnline}
+                    tone={isOnline ? 'success' : 'default'}
+                    onClick={() => {
+                      if (!isConnecting) onConnect(conn);
+                    }}
+                  >
+                    <S.Stack direction="row" align="start" gap={10}>
+                      <S.Box surface="subtle" radius="md" layout={{ p: 6, flexShrink: 0 }}>
+                        <EngineIcon engine={conn.engine} theme={theme} size={26} />
+                      </S.Box>
+                      <S.Stack direction="col" gap={4} layout={{ flex: 1, minWidth: 0 }}>
+                        <S.Stack direction="row" align="center" gap={6}>
                           <EnvColorDot color={conn.color} />
-                          <strong>{conn.name}</strong>
-                          {isOnline && <span className="ndb-online-pill">{t('Connected')}</span>}
-                        </span>
-                        <small className="ndb-mono">{endpoint}</small>
-                        <span className="ndb-conn-card-tags">
-                          <span className="ndb-tag">{profile?.label ?? conn.engine}</span>
-                          {conn.group && <span className="ndb-tag">{conn.group}</span>}
-                          {conn.readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-                          {conn.sshTunnel.enabled && (
-                            <span className="ndb-tag ndb-tag-ssh">SSH{conn.sshTunnel.hostLabel ? `: ${conn.sshTunnel.hostLabel}` : ''}</span>
+                          <S.Text variant="body" size="md" weight="semibold" truncate layout={{ flex: 1 }}>
+                            {conn.name}
+                          </S.Text>
+                          {isOnline && (
+                            <S.Badge tone="success" variant="soft" size="xs">
+                              {t('Connected')}
+                            </S.Badge>
                           )}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ndb-icon-btn ndb-conn-card-edit"
-                      title={t('Edit')}
-                      aria-label={t('Edit')}
-                      onClick={() => onEdit(conn)}
-                    >
-                      <Icon name="settings" />
-                    </button>
-                  </div>
+                          {isConnecting && (
+                            <S.Badge tone="primary" variant="soft" size="xs">
+                              {t('Connecting...')}
+                            </S.Badge>
+                          )}
+                        </S.Stack>
+                        <S.Text variant="mono" tone="muted" size="xs" truncate>
+                          {endpoint}
+                        </S.Text>
+                        <S.Stack direction="row" align="center" gap={4} wrap>
+                          <S.Badge tone="muted" variant="soft" size="xs">
+                            {profile?.label ?? conn.engine}
+                          </S.Badge>
+                          {conn.group && (
+                            <S.Badge tone="default" variant="outline" size="xs">
+                              {conn.group}
+                            </S.Badge>
+                          )}
+                          {conn.readOnly && (
+                            <S.Badge tone="warning" variant="soft" size="xs">
+                              {t('Read-Only')}
+                            </S.Badge>
+                          )}
+                          {conn.sshTunnel.enabled && (
+                            <S.Badge tone="primary" variant="soft" size="xs">
+                              {`SSH${conn.sshTunnel.hostLabel ? `: ${conn.sshTunnel.hostLabel}` : ''}`}
+                            </S.Badge>
+                          )}
+                          <Spacer />
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            title={t('Edit')}
+                            onClick={() => onEdit(conn)}
+                          >
+                            <Icon name="settings" size={13} />
+                          </S.Button>
+                        </S.Stack>
+                      </S.Stack>
+                    </S.Stack>
+                  </S.Card>
                 );
               })}
-            </div>
+            </S.Grid>
           )}
-        </section>
-      </div>
-    </div>
+        </S.Stack>
+      </S.Stack>
+    </S.ScrollArea>
   );
 }

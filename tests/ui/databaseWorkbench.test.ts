@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from '../_semanticTestHelper';
 import type { PluginContext } from '@netcatty/plugin-sdk';
 import { drivers } from '../../src/driverRegistry';
 import { ZH_TRANSLATIONS, createUiTranslator, formatBytes, formatTtl } from '../../src/ui/i18n';
@@ -346,7 +346,7 @@ test('CommandPalette fuzzyScore & filterPaletteItems rank exact/prefix matches a
   assert.equal(matched.length, 2);
   assert.equal(matched[0].title, 'orders');
 
-  const html = renderToStaticMarkup(
+  const rendered = renderSemantic(
     React.createElement(CommandPalette, {
       open: true,
       items,
@@ -354,8 +354,8 @@ test('CommandPalette fuzzyScore & filterPaletteItems rank exact/prefix matches a
       onClose() {},
     }),
   );
-  assert.match(html, /Command Palette/);
-  assert.match(html, /order_items/);
+  assert.match(rendered.text, /Search connections, tables, tabs, or actions/);
+  assert.match(rendered.text, /order_items/);
 });
 
 test('WorkbenchStorage persists connections (incl. readOnly) without passwords and stores secrets in encrypted store', async () => {
@@ -472,27 +472,26 @@ test('DatabaseWorkbench & ConnectionModalView render full-bleed chrome, ⌘K tri
   const { context } = createMockContext();
   const bridge = createModalBridge();
 
-  const wbHtml = renderToStaticMarkup(React.createElement(DatabaseWorkbench, { context, modalBridge: bridge }));
-  assert.match(wbHtml, /data-plugin-chrome="full-bleed"/);
-  assert.match(wbHtml, /data-plugin-widget="split-pane"/);
-  assert.match(wbHtml, /Open Local SQLite File/);
-  assert.match(wbHtml, /Launch Sample SQLite/);
-  assert.match(wbHtml, /Open Synthetic Graph/);
-  assert.match(wbHtml, /⌘K/);
+  const wb = renderSemantic(React.createElement(DatabaseWorkbench, { context, modalBridge: bridge }));
+  assert.ok(wb.findAll('SplitPane').length > 0, 'DatabaseWorkbench must render SplitPane');
+  assert.match(wb.text, /Open Local SQLite File/);
+  assert.match(wb.text, /Launch Sample SQLite/);
+  assert.match(wb.text, /Open Synthetic Graph/);
+  assert.match(wb.text, /⌘K/);
 
-  const modalHtml = renderToStaticMarkup(
+  const modal = renderSemantic(
     React.createElement(ConnectionModalView, { context, modalBridge: bridge }),
   );
-  assert.match(modalHtml, /Select Database Engine/);
-  assert.match(modalHtml, new RegExp(`1–24 / ${drivers.length}`));
+  assert.match(modal.text, /Select Database Engine/);
+  assert.match(modal.text, new RegExp(`1–24 / ${drivers.length}`));
   for (const d of drivers.slice(0, 24)) {
-    assert.match(modalHtml, new RegExp(`assets/icons/${d.icon}-dark\\.png`), `Missing icon for ${d.id}`);
+    assert.match(modal.markup, new RegExp(`assets/icons/${d.icon}-dark\\.png`), `Missing icon for ${d.id}`);
   }
-  const tileCount = (modalHtml.match(/class="ndb-engine-tile(?:\s|")/g) ?? []).length;
+  const tileCount = modal.findAll('Card').length;
   assert.equal(tileCount, 24, `expected bounded 24 tiles on page 1, got ${tileCount}`);
-  assert.doesNotMatch(modalHtml, /ndb-engine-tile-badge/, 'Supported engine tiles must not render redundant Ready badges');
+  assert.doesNotMatch(modal.text, /\bCatalog\b/, 'Supported engine tiles must not render redundant Catalog badges');
 
-  const lightDrawerHtml = renderToStaticMarkup(
+  const lightDrawer = renderSemantic(
     React.createElement(ConnectionDrawer, {
       context,
       theme: 'light',
@@ -502,9 +501,9 @@ test('DatabaseWorkbench & ConnectionModalView render full-bleed chrome, ⌘K tri
       onSave: async () => {},
     }),
   );
-  assert.match(lightDrawerHtml, /assets\/icons\/postgresql-light\.png/);
+  assert.match(lightDrawer.markup, /assets\/icons\/postgresql-light\.png/);
 
-  // Option A: when host supports ai.sidebar-tools + openSidebar, .ndb-topbar omits duplicate AI and BI Studio buttons
+  // Option A: when host supports ai.sidebar-tools + openSidebar, topbar omits duplicate AI and BI Studio buttons
   const sidebarContext = {
     ...context,
     enabledFeatures: new Set([...context.enabledFeatures, 'ai.sidebar-tools']),
@@ -516,16 +515,18 @@ test('DatabaseWorkbench & ConnectionModalView render full-bleed chrome, ⌘K tri
       clearContext: async () => {},
     },
   } as unknown as PluginContext;
-  const sidebarWbHtml = renderToStaticMarkup(
+  const sidebarWb = renderSemantic(
     React.createElement(DatabaseWorkbench, { context: sidebarContext, modalBridge: bridge }),
   );
-  assert.equal(sidebarWbHtml.includes('ndb-topbar-ai-btn'), false, 'topbar must omit duplicate AI button when host sidebar is available');
-  assert.equal(sidebarWbHtml.includes('>BI Studio<'), false, 'topbar must omit standalone BI Studio button');
-  assert.match(sidebarWbHtml, /⌘K/);
-  assert.match(sidebarWbHtml, />Tools</);
+  const hasAiButton = (tree: ReturnType<typeof renderSemantic>) =>
+    tree.findAll('Button').some((b) => b.props.title === 'AI Assistant');
+  assert.equal(hasAiButton(sidebarWb), false, 'topbar must omit duplicate AI button when host sidebar is available');
+  assert.equal(sidebarWb.text.includes('BI Studio'), false, 'topbar must omit standalone BI Studio button');
+  assert.match(sidebarWb.text, /⌘K/);
+  assert.match(sidebarWb.text, /Tools/);
 
   // Fallback: when host does NOT support ai.sidebar-tools, fallback AI button renders
-  assert.equal(wbHtml.includes('ndb-topbar-ai-btn'), true, 'fallback AI button renders when host sidebar is unavailable');
+  assert.equal(hasAiButton(wb), true, 'fallback AI button renders when host sidebar is unavailable');
 });
 
 test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, Structure, ObjectDef, ER, Redis, Mongo, Diff, ConfirmSql, Params)', () => {
@@ -581,7 +582,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     serverDiagnostics: [],
     lastParamValues: {},
   };
-  const sqlHtml = renderToStaticMarkup(
+  const sql = renderSemantic(
     React.createElement(SqlQueryTab, {
       tab: sqlTab,
       session,
@@ -604,9 +605,9 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onInspectCell() {},
     }),
   );
-  assert.match(sqlHtml, /data-plugin-widget="code-editor"/);
-  assert.match(sqlHtml, /Fix with AI/);
-  assert.match(sqlHtml, /L1:C15/);
+  assert.ok(sql.findAll('CodeEditor').length > 0);
+  assert.match(sql.text, /Fix with AI/);
+  assert.match(sql.text, /L1:C15/);
 
   // 2. Table Data Tab with Visual Filter Builder, Column Picker & Undo/Redo Pending Bar
   const tableTab: TableDataTabState = {
@@ -640,7 +641,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     undoStack: [{ dirtyCells: {}, insertedRows: [], deletedRowIndices: [] }],
     redoStack: [],
   };
-  const tableHtml = renderToStaticMarkup(
+  const table = renderSemantic(
     React.createElement(TableDataTab, {
       tab: tableTab,
       session,
@@ -659,11 +660,11 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onOpenContextMenu() {},
     }),
   );
-  assert.match(tableHtml, /data-plugin-widget="data-grid"/);
-  assert.match(tableHtml, /Filter Builder/);
-  assert.match(tableHtml, /Apply Rules/);
-  assert.match(tableHtml, /Pending changes/);
-  assert.match(tableHtml, /Undo/);
+  assert.ok(table.findAll('DataGrid').length > 0);
+  assert.match(table.text, /Filter Builder/);
+  assert.match(table.text, /Apply Rules/);
+  assert.match(table.text, /Pending changes/);
+  assert.match(table.text, /Undo/);
 
   // 3. Structure Designer Tab (with Checks sub-tab)
   const structTab: StructureDesignerTabState = {
@@ -690,7 +691,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     loading: false,
     applying: false,
   };
-  const structHtml = renderToStaticMarkup(
+  const struct = renderSemantic(
     React.createElement(StructureDesignerTab, {
       tab: structTab,
       session,
@@ -702,8 +703,8 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onOpenData() {},
     }),
   );
-  assert.match(structHtml, /chk_id/);
-  assert.match(structHtml, /Preview ALTER DDL/);
+  assert.match(struct.text, /chk_id/);
+  assert.match(struct.text, /Preview ALTER DDL/);
 
   // 4. Object Definition Viewer Tab
   const objDefTab: ObjectDefTabState = {
@@ -717,7 +718,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     name: 'v_orders',
     definition: 'CREATE VIEW v_orders AS SELECT * FROM orders;',
   };
-  const objDefHtml = renderToStaticMarkup(
+  const objDef = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: objDefTab,
       session,
@@ -727,9 +728,9 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onOpenViewData() {},
     }),
   );
-  assert.match(objDefHtml, /VIEW/);
-  assert.match(objDefHtml, /v_orders/);
-  assert.match(objDefHtml, /Open Data/);
+  assert.match(objDef.text, /VIEW/);
+  assert.match(objDef.text, /v_orders/);
+  assert.match(objDef.text, /Open Data/);
 
   // 5. ER Diagram Tab
   const erTab: ErDiagramTabState = {
@@ -752,7 +753,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     selectedTable: 'orders',
     loading: false,
   };
-  const erHtml = renderToStaticMarkup(
+  const er = renderSemantic(
     React.createElement(ErDiagramTab, {
       tab: erTab,
       t,
@@ -765,7 +766,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onExportSvg() {},
     }),
   );
-  assert.match(erHtml, /data-plugin-widget="er-canvas"/);
+  assert.ok(er.findAll('ErCanvas').length > 0);
 
   // 6. Redis Specialist Tab (with Load More cursor & Pub/Sub sub-tab)
   const redisDriver = new PureRedisDriver();
@@ -794,7 +795,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     pubsubLog: [],
     loading: false,
   };
-  const redisHtml = renderToStaticMarkup(
+  const redis = renderSemantic(
     React.createElement(RedisWorkbenchTab, {
       tab: redisTab,
       driver: redisDriver,
@@ -805,10 +806,10 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onNotify() {},
     }),
   );
-  assert.match(redisHtml, /HASH/);
-  assert.match(redisHtml, /PONG/);
-  assert.match(redisHtml, /Load More/);
-  assert.match(redisHtml, /Pub\/Sub/);
+  assert.match(redis.text, /HASH/);
+  assert.match(redis.text, /PONG/);
+  assert.match(redis.text, /Load More/);
+  assert.match(redis.text, /Pub\/Sub/);
 
   // 7. MongoDB Specialist Tab (Schema Analyzer sub-tab)
   const mongoDriver = new PureMongoDriver();
@@ -844,7 +845,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     executionMs: 4,
     loading: false,
   };
-  const mongoHtml = renderToStaticMarkup(
+  const mongo = renderSemantic(
     React.createElement(MongoWorkbenchTab, {
       tab: mongoTab,
       driver: mongoDriver,
@@ -856,8 +857,8 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onNotify() {},
     }),
   );
-  assert.match(mongoHtml, /shop_demo\.users/);
-  assert.match(mongoHtml, /Sampled 1 of 1 docs/);
+  assert.match(mongo.text, /shop_demo\.users/);
+  assert.match(mongo.text, /Sampled 1 of 1 docs/);
 
   // 8. Schema Diff / Dump / Restore / Transfer Tab
   const diffTab: SchemaDiffTabState = {
@@ -898,7 +899,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     transferResult: null,
     loading: false,
   };
-  const diffHtml = renderToStaticMarkup(
+  const diff = renderSemantic(
     React.createElement(SchemaDiffTab, {
       tab: diffTab,
       session,
@@ -915,12 +916,12 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onOpenInQuery() {},
     }),
   );
-  assert.match(diffHtml, /SQL Restore/);
-  assert.match(diffHtml, /Data Transfer/);
-  assert.match(diffHtml, /Create table audit_log/);
+  assert.match(diff.text, /SQL Restore/);
+  assert.match(diff.text, /Data Transfer/);
+  assert.match(diff.text, /Create table audit_log/);
 
   // 9. Destructive SQL Confirmation Drawer & SQL Parameter Prompt Drawer
-  const confirmHtml = renderToStaticMarkup(
+  const confirm = renderSemantic(
     React.createElement(ConfirmSqlDrawer, {
       target: {
         title: 'shop_demo',
@@ -933,10 +934,10 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onClose() {},
     }),
   );
-  assert.match(confirmHtml, /Destructive SQL Warning/);
-  assert.match(confirmHtml, /DELETE without WHERE clause/);
+  assert.match(confirm.text, /Destructive SQL Warning/);
+  assert.match(confirm.text, /DELETE without WHERE clause/);
 
-  const paramHtml = renderToStaticMarkup(
+  const param = renderSemantic(
     React.createElement(SqlParameterDrawer, {
       target: {
         tabId: 't-sql',
@@ -950,8 +951,8 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onClose() {},
     }),
   );
-  assert.match(paramHtml, /Bind SQL Parameters/);
-  assert.match(paramHtml, /:cid/);
+  assert.match(param.text, /Bind SQL Parameters/);
+  assert.match(param.text, /:cid/);
 
   // 10. Neo4j Graph Workbench Tab (interactive HTML GraphResultCanvas + label chips + node inspector)
   const graphTab: GraphWorkbenchTabState = {
@@ -988,7 +989,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     selectedNodeId: '1',
     running: false,
   };
-  const graphHtml = renderToStaticMarkup(
+  const graph = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab: graphTab,
       driver: new Neo4jDriver(),
@@ -998,32 +999,17 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onRefreshSchema: async () => {},
     }),
   );
-  assert.match(graphHtml, /Run Cypher/);
-  assert.match(graphHtml, /:Person \(42\)/);
-  assert.match(graphHtml, /-\[:KNOWS\]-&gt;/);
-  assert.match(graphHtml, /Expand Neighbors/);
-  assert.match(graphHtml, /aria-label="Graph result canvas"/);
-  assert.match(graphHtml, /Alice \(:Person #1\)/);
-  assert.match(graphHtml, /Bob \(:Person #2\)/);
-  assert.match(graphHtml, /Drag nodes to arrange/);
-  assert.match(graphHtml, /class="ndb-graph-inspector"/);
-  assert.match(
-    graphHtml.slice(graphHtml.indexOf('<div class="ndb-graph-inspector">')),
-    /<strong[^>]*>Alice \(:Person #1\)<\/strong>/,
-  );
-  assert.match(
-    graphHtml.slice(graphHtml.indexOf('<div class="ndb-graph-inspector">')),
-    /<button[^>]*aria-label="Close"[^>]*>Close<\/button>/,
-  );
-  assert.ok(
-    graphHtml.indexOf('</div></div><div class="ndb-graph-inspector">') > 0,
-    'Graph inspector must be a sibling after ndb-graph-canvas-host, not nested inside the canvas stage',
-  );
-  assert.equal(graphHtml.includes('data-plugin-widget="er-canvas"'), false, 'Graph view must use GraphResultCanvas, not er-canvas');
-  assert.equal(/<svg\b/i.test(graphHtml), false, 'Graph view must not emit inline <svg>');
-  assert.equal(/<canvas\b/i.test(graphHtml), false, 'Graph view must not emit inline <canvas>');
+  assert.match(graph.text, /Run Cypher/);
+  assert.match(graph.text, /:Person \(42\)/);
+  assert.match(graph.text, /-\[:KNOWS\]->/);
+  assert.match(graph.text, /Expand Neighbors/);
+  assert.match(graph.text, /Alice \(:Person #1\)/);
+  assert.match(graph.markup, /Bob/);
+  assert.match(graph.text, /Close/);
+  assert.equal(/<svg\b/i.test(graph.markup), false, 'Graph view must not emit inline <svg>');
+  assert.equal(/<canvas\b/i.test(graph.markup), false, 'Graph view must not emit inline <canvas>');
 
-  const unselectedGraphHtml = renderToStaticMarkup(
+  const unselectedGraph = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab: { ...graphTab, selectedNodeId: null },
       driver: new Neo4jDriver(),
@@ -1033,9 +1019,9 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onRefreshSchema: async () => {},
     }),
   );
-  assert.equal(unselectedGraphHtml.includes('ndb-graph-inspector'), false, 'Graph inspector must be absent when selectedNodeId is null');
+  assert.equal(unselectedGraph.text.includes('Alice (:Person #1)'), false, 'Graph inspector must be absent when selectedNodeId is null');
 
-  const neutralGraphHtml = renderToStaticMarkup(
+  const neutralGraph = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab: { ...graphTab, title: 'Graph Local · Graph', database: '' },
       driver: new Neo4jDriver(),
@@ -1045,8 +1031,8 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onRefreshSchema: async () => {},
     }),
   );
-  assert.match(neutralGraphHtml, /graph \(BOLT\)/);
-  assert.equal(/neo4j/i.test(neutralGraphHtml), false, 'Graph toolbar must use a neutral fallback when database is empty');
+  assert.match(neutralGraph.text, /graph \(BOLT\)/);
+  assert.equal(/neo4j/i.test(neutralGraph.text), false, 'Graph toolbar must use a neutral fallback when database is empty');
 
   // 11. Search & Vector Workbench Tab (Elasticsearch / Qdrant)
   const searchTab: SearchWorkbenchTabState = {
@@ -1066,7 +1052,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     executionMs: 6,
     loading: false,
   };
-  const searchHtml = renderToStaticMarkup(
+  const search = renderSemantic(
     React.createElement(SearchWorkbenchTab, {
       tab: searchTab,
       driver: new SearchVectorDriver('elasticsearch'),
@@ -1077,9 +1063,9 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onNotify() {},
     }),
   );
-  assert.match(searchHtml, /Mapping \/ Schema/);
-  assert.match(searchHtml, /REST Console/);
-  assert.match(searchHtml, /Widget/);
+  assert.match(search.text, /Mapping \/ Schema/);
+  assert.match(search.text, /REST Console/);
+  assert.match(search.text, /Widget/);
 
   // 12. Registry / Config KV Workbench Tab (etcd / Consul / Nacos)
   const kvTab: KvWorkbenchTabState = {
@@ -1094,7 +1080,7 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
     selectedEntry: { key: '/app/db/url', value: 'postgres://localhost:5432/app', revision: 7 },
     loading: false,
   };
-  const kvHtml = renderToStaticMarkup(
+  const kv = renderSemantic(
     React.createElement(KvWorkbenchTab, {
       tab: kvTab,
       driver: new KvHttpDriver('etcd'),
@@ -1105,8 +1091,8 @@ test('All Netcatty Database v0.3.0 tabs & drawers render cleanly (SQL, Table, St
       onNotify() {},
     }),
   );
-  assert.match(kvHtml, /\/app\/db\/url/);
-  assert.match(kvHtml, /rev 7/);
+  assert.match(kv.text, /\/app\/db\/url/);
+  assert.match(kv.text, /rev 7/);
 
   // 13. Expanded URI schemes (Neo4j Bolt, MSSQL, Elasticsearch, Qdrant, etcd)
   const bolt = parseConnectionUri('bolt+s://neo4j:secret@graph.internal:7687/movies');

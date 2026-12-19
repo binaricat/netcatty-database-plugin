@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import {renderToStaticMarkup} from 'react-dom/server';
+import {renderSemantic} from './_semanticTestHelper';
 import {DropIndex,dropIndexController,dropIndexErrorText} from '../src/DropIndex';
 import {DropIndexError} from '../src/schemaDropIndex';
 import {serialPreview} from '../src/schemaPreviewQueue';
@@ -32,6 +32,6 @@ test('wrong handle/draft cannot authorize confirmation; unknown selections and a
  for(const value of [{...review(),handleId:'other'},review('idx_b'),{...review(),unique:false}]){const c=dropIndexController({previewDropIndex:async()=>value,applyDropIndex:async()=>({changes:0,schema,sql:''})},'h',schema,()=>{});c.edit({name:'sqlite_autoindex'});assert.equal(c.getSnapshot().draft.name,'idx_a');await c.preview();assert.equal(c.getSnapshot().notice,'review');assert.equal(c.getSnapshot().review,null);}
 });
 test('standalone component has explicit UNIQUE risk and action labels, conservative rejection wording',()=>{
- const context={database:{},environment:{locale:'en'}} as unknown as WorkbenchContext;const html=renderToStaticMarkup(React.createElement(DropIndex,{context,handleId:'h',schema,onApplied:()=>{},onClose:()=>{}}));assert.match(html,/removes its uniqueness enforcement/);assert.match(html,/Confirm remove UNIQUE index/);assert.match(html,/role="alert"/);assert.doesNotMatch(html,/sqlite_autoindex/);assert.match(html,/Preview DROP INDEX/);
+ const context={database:{},environment:{locale:'en'}} as unknown as WorkbenchContext;const tree=renderSemantic(React.createElement(DropIndex,{context,handleId:'h',schema,onApplied:()=>{},onClose:()=>{}}));assert.match(tree.text,/removes its uniqueness enforcement/);assert.match(tree.text,/Confirm remove UNIQUE index/);assert.ok(tree.findAll((n)=>n.props.tone==='warning'||n.props.tone==='danger'));assert.doesNotMatch(tree.markup,/sqlite_autoindex/);assert.match(tree.text,/Preview DROP INDEX/);
  assert.match(dropIndexErrorText('dependency',false),/conservative dependency checks/);assert.doesNotMatch(dropIndexErrorText('dependency',false),/were changed/);
 });

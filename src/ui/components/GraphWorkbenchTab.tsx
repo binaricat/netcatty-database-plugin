@@ -1,27 +1,37 @@
 /**
- * Neo4j / Graph Database Specialist Workbench Tab:
- * - Cypher editor (`PluginCodeEditor`) with History & Snippets bar + clickable label/rel chips
- * - Visual Graph view powered by interactive HTML/CSS `GraphResultCanvas` (draggable nodes, live edges, zero inline svg/canvas)
+ * Neo4j / Graph Database Specialist Workbench Tab (SDK v2 Semantic):
+ * - Cypher editor (`S.CodeEditor`) with History & Snippets bar + clickable label/rel chips
+ * - Visual Graph view powered by semantic `GraphResultCanvas` (`S.ErCanvas` + Node/Edge Cards)
  * - Visual Node / Relationship Create, Edit, Delete panel (parameterized Cypher CREATE/SET/DELETE)
  * - EXPLAIN / PROFILE Cypher Plan tree & raw JSON view
- * - Tabular view (`PluginDataGrid`) and structured JSON view
+ * - Tabular view (`S.DataGrid`) and structured JSON view
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type {
+  PluginDataGridColumn,
+  PluginWorkbenchShortcut,
+} from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginDataGrid,
-  PluginSplitPane,
-  type PluginDataGridColumn,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type {
   CypherPlanNode,
   GraphExplainPlanResult,
 } from '../../drivers/neo4jDriver';
-import type { GraphDriver, GraphNode, GraphQueryResult, GraphRelationship } from '../../drivers/types';
+import type {
+  GraphDriver,
+  GraphNode,
+  GraphQueryResult,
+  GraphRelationship,
+} from '../../drivers/types';
 import { buildNodeCardName } from '../graphCanvasModel';
+import {
+  CodeBlock,
+  EmptyBox,
+  Spacer,
+  StatusBanner,
+  Toolbar,
+} from '../semanticKit';
 import type { GraphWorkbenchTabState } from '../types';
 import { GraphResultCanvas } from './GraphResultCanvas';
 
@@ -108,26 +118,36 @@ function escapeCypherIdent(name: string): string {
 
 function CypherPlanBranch({ node, depth = 0 }: { node: CypherPlanNode; depth?: number }) {
   return (
-    <div style={{ paddingLeft: `${depth * 18}px`, marginTop: '4px' }}>
-      <div className="ndb-inline-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
-        <span className="ndb-tag ndb-mono">{node.operatorType}</span>
+    <S.Stack direction="col" gap={4} layout={{ pl: depth * 18, pt: depth > 0 ? 4 : 0 }}>
+      <S.Stack direction="row" align="center" gap={6} wrap>
+        <S.Badge tone="primary" variant="soft" size="xs">
+          {node.operatorType}
+        </S.Badge>
         {node.identifiers.length > 0 && (
-          <span className="ndb-mono ndb-muted">{`(${node.identifiers.join(', ')})`}</span>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`(${node.identifiers.join(', ')})`}
+          </S.Text>
         )}
         {node.estimatedRows !== undefined && (
-          <span className="ndb-tag ndb-mono">{`estRows: ${Math.round(node.estimatedRows)}`}</span>
+          <S.Badge tone="muted" variant="outline" size="xs">
+            {`estRows: ${Math.round(node.estimatedRows)}`}
+          </S.Badge>
         )}
         {node.rows !== undefined && (
-          <span className="ndb-tag ndb-tag-ok ndb-mono">{`rows: ${node.rows}`}</span>
+          <S.Badge tone="success" variant="soft" size="xs">
+            {`rows: ${node.rows}`}
+          </S.Badge>
         )}
         {node.dbHits !== undefined && (
-          <span className="ndb-tag ndb-tag-warn ndb-mono">{`dbHits: ${node.dbHits}`}</span>
+          <S.Badge tone="warning" variant="soft" size="xs">
+            {`dbHits: ${node.dbHits}`}
+          </S.Badge>
         )}
-      </div>
+      </S.Stack>
       {node.children.map((child, idx) => (
         <CypherPlanBranch key={`${child.operatorType}-${idx}`} node={child} depth={depth + 1} />
       ))}
-    </div>
+    </S.Stack>
   );
 }
 
@@ -139,6 +159,7 @@ export function GraphWorkbenchTab({
   onUpdateTab,
   onRunCypher,
   onRefreshSchema,
+  onExportSvg,
   onCopyText,
   onShortcut,
 }: GraphWorkbenchTabProps) {
@@ -354,158 +375,161 @@ export function GraphWorkbenchTab({
     void recordAndRunCypher(cypher);
   };
 
+  const viewTabs = useMemo(() => {
+    const items: Array<{ id: string; label: string }> = [
+      { id: 'graph', label: t('Graph') },
+      { id: 'table', label: t('Table') },
+      { id: 'json', label: 'JSON' },
+    ];
+    if (planResult) {
+      items.push({ id: 'plan', label: planResult.mode });
+    }
+    return items;
+  }, [t, planResult]);
+
+  const activeViewTabId = showPlanView && planResult ? 'plan' : tab.viewMode;
+
   const schema = tab.schema;
   const nodeCount = tab.result?.nodes.length ?? 0;
   const relCount = tab.result?.relationships.length ?? 0;
   const displayError = localError || tab.error;
 
   return (
-    <div className="ndb-tab-pane">
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-toolbar-group">
-          <span className="ndb-context-chip ndb-mono">
-            {extDriver.isSyntheticFixture
-              ? `${tab.database.trim() || 'synthetic'} (SYNTHETIC)`
-              : `${tab.database.trim() || 'graph'} (${driver.transportProtocol.toUpperCase()})`}
-          </span>
-          {extDriver.isSyntheticFixture && (
-            <span className="ndb-tag ndb-tag-warn">{t('Synthetic Fixture')}</span>
-          )}
-          {readOnly && (
-            <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>
-          )}
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary ndb-btn-sm"
-            disabled={tab.running || busy}
-            onClick={() => void recordAndRunCypher()}
-          >
-            <Icon name={tab.running ? 'loader' : 'play'} />
-            {t('Run Cypher')}
-          </button>
-          {extDriver.explainCypher && (
-            <>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                disabled={tab.running || busy}
-                onClick={() => void handleExplainOrProfile('EXPLAIN')}
-              >
-                {'EXPLAIN'}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                disabled={tab.running || busy}
-                onClick={() => void handleExplainOrProfile('PROFILE')}
-              >
-                {'PROFILE'}
-              </button>
-            </>
-          )}
-          {!readOnly && extDriver.createNode && (
-            <button
-              type="button"
-              className={`ndb-btn ndb-btn-xs ${showCrudPanel ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-              onClick={() => setShowCrudPanel((v) => !v)}
-            >
-              <Icon name="plus" />
-              {'Node / Rel'}
-            </button>
-          )}
-          <button
-            type="button"
-            className={`ndb-btn ndb-btn-xs ${showHistoryBar ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-            onClick={() => setShowHistoryBar((v) => !v)}
-          >
-            <Icon name="history" />
-            {'Snippets & History'}
-          </button>
-        </div>
+    <S.Stack
+      direction="col"
+      layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}
+    >
+      <Toolbar>
+        <S.Badge tone="muted" variant="soft" size="sm">
+          {extDriver.isSyntheticFixture
+            ? `${tab.database.trim() || 'synthetic'} (SYNTHETIC)`
+            : `${tab.database.trim() || 'graph'} (${driver.transportProtocol.toUpperCase()})`}
+        </S.Badge>
+        {extDriver.isSyntheticFixture && (
+          <S.Badge tone="warning" variant="soft" size="xs">
+            {t('Synthetic Fixture')}
+          </S.Badge>
+        )}
+        {readOnly && (
+          <S.Badge tone="warning" variant="soft" size="xs">
+            {t('Read-Only')}
+          </S.Badge>
+        )}
 
-        <div className="ndb-spacer" />
+        <S.Button
+          variant="primary"
+          size="sm"
+          disabled={tab.running || busy}
+          loading={tab.running}
+          onClick={() => void recordAndRunCypher()}
+        >
+          {`▶ ${t('Run Cypher')}`}
+        </S.Button>
 
-        <div className="ndb-toolbar-group">
-          <div className="ndb-segmented">
-            <button
-              type="button"
-              className={`ndb-seg-btn${!showPlanView && tab.viewMode === 'graph' ? ' active is-active' : ''}`}
-              onClick={() => {
-                setShowPlanView(false);
-                onUpdateTab({ viewMode: 'graph' });
-              }}
+        {extDriver.explainCypher && (
+          <>
+            <S.Button
+              variant="secondary"
+              size="xs"
+              disabled={tab.running || busy}
+              onClick={() => void handleExplainOrProfile('EXPLAIN')}
             >
-              {t('Graph')}
-            </button>
-            <button
-              type="button"
-              className={`ndb-seg-btn${!showPlanView && tab.viewMode === 'table' ? ' active is-active' : ''}`}
-              onClick={() => {
-                setShowPlanView(false);
-                onUpdateTab({ viewMode: 'table' });
-              }}
+              {'EXPLAIN'}
+            </S.Button>
+            <S.Button
+              variant="ghost"
+              size="xs"
+              disabled={tab.running || busy}
+              onClick={() => void handleExplainOrProfile('PROFILE')}
             >
-              {t('Table')}
-            </button>
-            <button
-              type="button"
-              className={`ndb-seg-btn${!showPlanView && tab.viewMode === 'json' ? ' active is-active' : ''}`}
-              onClick={() => {
+              {'PROFILE'}
+            </S.Button>
+          </>
+        )}
+
+        {!readOnly && extDriver.createNode && (
+          <S.Button
+            variant={showCrudPanel ? 'secondary' : 'ghost'}
+            size="xs"
+            active={showCrudPanel}
+            onClick={() => setShowCrudPanel((v) => !v)}
+          >
+            <Icon name="plus" size={13} />
+            {'Node / Rel'}
+          </S.Button>
+        )}
+
+        <S.Button
+          variant={showHistoryBar ? 'secondary' : 'ghost'}
+          size="xs"
+          active={showHistoryBar}
+          onClick={() => setShowHistoryBar((v) => !v)}
+        >
+          <Icon name="history" size={13} />
+          {'Snippets & History'}
+        </S.Button>
+
+        <Spacer />
+
+        <S.Stack direction="row" align="center" gap={6} layout={{ flexShrink: 0 }}>
+          <S.Tabs
+            variant="pill"
+            value={activeViewTabId}
+            items={viewTabs}
+            onChange={(id) => {
+              if (id === 'plan') {
+                setShowPlanView(true);
+              } else {
                 setShowPlanView(false);
-                onUpdateTab({ viewMode: 'json' });
-              }}
-            >
-              {'JSON'}
-            </button>
-            {planResult && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${showPlanView ? ' active is-active' : ''}`}
-                onClick={() => setShowPlanView(true)}
-              >
-                {planResult.mode}
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            className="ndb-icon-btn"
+                onUpdateTab({ viewMode: id as 'graph' | 'table' | 'json' });
+              }
+            }}
+          />
+          <S.Button
+            variant="ghost"
+            size="xs"
             title={t('Refresh')}
             disabled={tab.running}
             onClick={() => void onRefreshSchema()}
           >
-            <Icon name="refresh" />
-          </button>
-        </div>
-      </div>
+            <Icon name={tab.running ? 'loader' : 'refresh'} size={14} />
+          </S.Button>
+        </S.Stack>
+      </Toolbar>
 
       {/* Cypher History & Snippets Bar */}
       {showHistoryBar && (
-        <div className="ndb-inline-panel">
-          <div className="ndb-inline-row" style={{ flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
-            <span className="ndb-muted">Snippets:</span>
+        <S.Stack
+          direction="col"
+          gap={6}
+          layout={{ px: 10, py: 8, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+        >
+          <S.Stack direction="row" align="center" gap={6} wrap>
+            <S.Text variant="caption" size="xs" tone="muted" weight="medium">
+              {'Snippets:'}
+            </S.Text>
             {[...CYPHER_SNIPPETS, ...customSnippets].map((s, idx) => (
-              <button
+              <S.Button
                 key={`${s.title}-${idx}`}
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-mono"
+                variant="outline"
+                size="xs"
                 title={s.cypher}
                 onClick={() => runTemplate(s.cypher)}
               >
                 {s.title}
-              </button>
+              </S.Button>
             ))}
-            <div className="ndb-spacer" />
-            <input
-              type="text"
-              className="ndb-mono ndb-input-compact"
+            <Spacer />
+            <S.Input
+              size="xs"
               placeholder="Save current as snippet..."
               value={newSnippetTitle}
-              onChange={(e) => setNewSnippetTitle(e.currentTarget.value)}
+              onChange={(value) => setNewSnippetTitle(value)}
+              layout={{ width: 180 }}
             />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+            <S.Button
+              variant="secondary"
+              size="xs"
               disabled={!newSnippetTitle.trim() || !tab.cypher.trim()}
               onClick={() => {
                 setCustomSnippets((prev) => [
@@ -516,237 +540,272 @@ export function GraphWorkbenchTab({
               }}
             >
               {'Save Snippet'}
-            </button>
-          </div>
+            </S.Button>
+          </S.Stack>
+
           {cypherHistory.length > 0 && (
-            <div className="ndb-inline-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
-              <span className="ndb-muted">{`Recent (${cypherHistory.length}):`}</span>
+            <S.Stack direction="row" align="center" gap={6} wrap>
+              <S.Text variant="caption" size="xs" tone="muted" weight="medium">
+                {`Recent (${cypherHistory.length}):`}
+              </S.Text>
               {cypherHistory.slice(0, 8).map((h, i) => (
-                <button
+                <S.Button
                   key={i}
-                  type="button"
-                  className="ndb-tag ndb-tag-clickable ndb-mono"
+                  variant="ghost"
+                  size="xs"
                   title={h.cypher}
                   onClick={() => onUpdateTab({ cypher: h.cypher })}
                 >
-                  {h.cypher.length > 42 ? `${h.cypher.slice(0, 39)}...` : h.cypher}
-                </button>
+                  <S.Text variant="mono" size="xs">
+                    {h.cypher.length > 42 ? `${h.cypher.slice(0, 39)}...` : h.cypher}
+                  </S.Text>
+                </S.Button>
               ))}
-            </div>
+            </S.Stack>
           )}
-        </div>
+        </S.Stack>
       )}
 
       {/* Visual Node / Relationship Create Panel */}
       {showCrudPanel && !readOnly && (
-        <div className="ndb-inline-panel">
-          <div className="ndb-inline-row" style={{ marginBottom: '6px', gap: '8px' }}>
-            <div className="ndb-segmented">
-              <button
-                type="button"
-                className={crudMode === 'createNode' ? 'is-active' : ''}
-                onClick={() => setCrudMode('createNode')}
-              >
-                {'Create Node'}
-              </button>
-              <button
-                type="button"
-                className={crudMode === 'createRel' ? 'is-active' : ''}
-                onClick={() => {
-                  setCrudMode('createRel');
-                  if (selectedNode && !relStartId) setRelStartId(selectedNode.id);
-                }}
-              >
-                {'Create Relationship'}
-              </button>
-            </div>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setShowCrudPanel(false)}>
+        <S.Stack
+          direction="col"
+          gap={8}
+          layout={{ px: 10, py: 8, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+        >
+          <S.Stack direction="row" align="center" gap={8}>
+            <S.Tabs
+              variant="pill"
+              value={crudMode}
+              items={[
+                { id: 'createNode', label: 'Create Node' },
+                { id: 'createRel', label: 'Create Relationship' },
+              ]}
+              onChange={(id) => {
+                const next = id as 'createNode' | 'createRel';
+                setCrudMode(next);
+                if (next === 'createRel' && selectedNode && !relStartId) {
+                  setRelStartId(selectedNode.id);
+                }
+              }}
+            />
+            <Spacer />
+            <S.Button variant="ghost" size="xs" onClick={() => setShowCrudPanel(false)}>
               {t('Cancel')}
-            </button>
-          </div>
+            </S.Button>
+          </S.Stack>
 
           {crudMode === 'createNode' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <div className="ndb-inline-row" style={{ gap: '6px' }}>
-                <input
-                  type="text"
-                  className="ndb-mono ndb-flex-1"
+            <S.Stack direction="col" gap={6}>
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Input
+                  size="xs"
                   placeholder="Labels (comma-separated, e.g. Person, Engineer)"
                   value={nodeLabelsInput}
-                  onChange={(e) => setNodeLabelsInput(e.currentTarget.value)}
+                  onChange={(value) => setNodeLabelsInput(value)}
+                  layout={{ flex: 1, minWidth: 160 }}
                 />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-xs"
+                <S.Button
+                  variant="primary"
+                  size="xs"
                   disabled={busy}
                   onClick={() => void handleCreateNode()}
                 >
                   {'CREATE Node'}
-                </button>
-              </div>
-              <PluginCodeEditor
+                </S.Button>
+              </S.Stack>
+              <S.CodeEditor
                 value={nodePropsJson}
                 language="json"
                 height={90}
                 minimap={false}
                 onChange={(d) => setNodePropsJson(d.value)}
               />
-            </div>
+            </S.Stack>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <div className="ndb-inline-row" style={{ gap: '6px' }}>
-                <input
-                  type="text"
-                  className="ndb-mono ndb-input-compact"
+            <S.Stack direction="col" gap={6}>
+              <S.Stack direction="row" align="center" gap={6} wrap>
+                <S.Input
+                  size="xs"
                   placeholder="Start Node ID"
                   value={relStartId}
-                  onChange={(e) => setRelStartId(e.currentTarget.value)}
+                  onChange={(value) => setRelStartId(value)}
+                  layout={{ flex: 1, minWidth: 120 }}
                 />
-                <input
-                  type="text"
-                  className="ndb-mono ndb-input-compact"
+                <S.Input
+                  size="xs"
                   placeholder="REL_TYPE"
                   value={relTypeInput}
-                  onChange={(e) => setRelTypeInput(e.currentTarget.value)}
+                  onChange={(value) => setRelTypeInput(value)}
+                  layout={{ flex: 1, minWidth: 120 }}
                 />
-                <input
-                  type="text"
-                  className="ndb-mono ndb-input-compact"
+                <S.Input
+                  size="xs"
                   placeholder="End Node ID"
                   value={relEndId}
-                  onChange={(e) => setRelEndId(e.currentTarget.value)}
+                  onChange={(value) => setRelEndId(value)}
+                  layout={{ flex: 1, minWidth: 120 }}
                 />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-xs"
+                <S.Button
+                  variant="primary"
+                  size="xs"
                   disabled={busy || !relStartId.trim() || !relEndId.trim() || !relTypeInput.trim()}
                   onClick={() => void handleCreateRelationship()}
                 >
                   {'CREATE Rel'}
-                </button>
-              </div>
-              <PluginCodeEditor
+                </S.Button>
+              </S.Stack>
+              <S.CodeEditor
                 value={relPropsJson}
                 language="json"
                 height={80}
                 minimap={false}
                 onChange={(d) => setRelPropsJson(d.value)}
               />
-            </div>
+            </S.Stack>
           )}
-        </div>
+        </S.Stack>
       )}
 
       {schema && (schema.labels.length > 0 || schema.relationshipTypes.length > 0) && (
-        <div className="ndb-graph-chips-bar">
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={4}
+          wrap
+          layout={{ px: 10, py: 5, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+        >
           {schema.labels.slice(0, 14).map((item) => (
-            <button
+            <S.Button
               key={`lbl-${item.label}`}
-              type="button"
-              className="ndb-graph-chip ndb-graph-chip-label ndb-mono"
+              variant="outline"
+              size="xs"
               title={`MATCH (n:${escapeCypherIdent(item.label)}) RETURN n LIMIT 25`}
               onClick={() =>
-                runTemplate(`MATCH (n:${escapeCypherIdent(item.label)}) OPTIONAL MATCH (n)-[r]-(m) RETURN n, r, m LIMIT 25`)
+                runTemplate(
+                  `MATCH (n:${escapeCypherIdent(item.label)}) OPTIONAL MATCH (n)-[r]-(m) RETURN n, r, m LIMIT 25`,
+                )
               }
             >
-              {`:${item.label}`}
-              {item.count !== undefined ? ` (${item.count})` : ''}
-            </button>
+              <S.Text variant="mono" size="xs" tone="primary">
+                {`:${item.label}${item.count !== undefined ? ` (${item.count})` : ''}`}
+              </S.Text>
+            </S.Button>
           ))}
           {schema.relationshipTypes.slice(0, 10).map((rel) => (
-            <button
+            <S.Button
               key={`rel-${rel}`}
-              type="button"
-              className="ndb-graph-chip ndb-graph-chip-rel ndb-mono"
+              variant="ghost"
+              size="xs"
               title={`MATCH (a)-[r:${escapeCypherIdent(rel)}]->(b) RETURN a, r, b LIMIT 25`}
               onClick={() =>
                 runTemplate(`MATCH (a)-[r:${escapeCypherIdent(rel)}]->(b) RETURN a, r, b LIMIT 25`)
               }
             >
-              {`-[:${rel}]->`}
-            </button>
+              <S.Text variant="mono" size="xs" tone="muted">
+                {`-[:${rel}]->`}
+              </S.Text>
+            </S.Button>
           ))}
-        </div>
+        </S.Stack>
       )}
 
       {displayError && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{displayError}</span>
-        </div>
+        <S.Box layout={{ px: 10, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={displayError} />
+        </S.Box>
       )}
 
-      <div className="ndb-split-host">
-        <PluginSplitPane direction="vertical" initialSize={180} minSize={100} maxSize={420}>
-          <div className="ndb-editor-pane">
-            <PluginCodeEditor
+      <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+        <S.SplitPane
+          direction="vertical"
+          initialSize={180}
+          minSize={100}
+          maxSize={420}
+          layout={{ flex: 1, minHeight: 0 }}
+        >
+          <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0 }}>
+            <S.CodeEditor
               value={tab.cypher}
               language="sql"
               lineNumbers="on"
               minimap={false}
               wordWrap="on"
               placeholder="MATCH (n)-[r]->(m) RETURN n, r, m LIMIT 25"
+              layout={{ flex: 1, minHeight: 90 }}
               onChange={(detail) => onUpdateTab({ cypher: detail.value })}
               onExecute={() => void recordAndRunCypher()}
               onShortcut={onShortcut}
             />
-          </div>
+          </S.Stack>
 
-          <div className="ndb-result-pane">
+          <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0 }}>
             {showPlanView && planResult ? (
-              <div className="ndb-structure-scroll">
-                <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '8px' }}>
-                  <strong>{`${planResult.mode} Execution Plan`}</strong>
-                  <span className="ndb-tag ndb-mono">{`${planResult.executionMs} ms`}</span>
-                  <span className="ndb-tag ndb-mono">{`${planResult.rowCount} rows`}</span>
-                  <div className="ndb-spacer" />
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                    onClick={() => setPlanShowRaw((v) => !v)}
-                  >
-                    {planShowRaw ? 'Plan Tree' : 'Raw JSON'}
-                  </button>
-                </div>
-                {planShowRaw ? (
-                  <pre className="ndb-code-pre ndb-mono">
-                    {JSON.stringify(planResult.rawPlan ?? planResult, null, 2)}
-                  </pre>
-                ) : planResult.plan ? (
-                  <CypherPlanBranch node={planResult.plan} />
-                ) : (
-                  <p className="ndb-muted">No plan tree returned by server.</p>
-                )}
-              </div>
-            ) : tab.viewMode === 'graph' ? (
-              <div className="ndb-graph-result-wrap">
-                <div className="ndb-subtoolbar">
-                  <div className="ndb-compact-search">
-                    <Icon name="search" />
-                    <input
-                      type="text"
-                      placeholder={t('Filter nodes by label or property...')}
-                      value={nodeFilter}
-                      onChange={(e) => setNodeFilter(e.currentTarget.value)}
+              <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+                  <S.Stack direction="row" align="center" gap={8} wrap>
+                    <S.Text variant="h3" size="sm" weight="semibold">
+                      {`${planResult.mode} Execution Plan`}
+                    </S.Text>
+                    <S.Badge tone="muted" variant="soft" size="xs">
+                      {`${planResult.executionMs} ms`}
+                    </S.Badge>
+                    <S.Badge tone="muted" variant="soft" size="xs">
+                      {`${planResult.rowCount} rows`}
+                    </S.Badge>
+                    <Spacer />
+                    <S.Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setPlanShowRaw((v) => !v)}
+                    >
+                      {planShowRaw ? 'Plan Tree' : 'Raw JSON'}
+                    </S.Button>
+                  </S.Stack>
+                  {planShowRaw ? (
+                    <CodeBlock
+                      code={JSON.stringify(planResult.rawPlan ?? planResult, null, 2)}
+                      maxHeight={480}
                     />
-                  </div>
+                  ) : planResult.plan ? (
+                    <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+                      <CypherPlanBranch node={planResult.plan} />
+                    </S.Box>
+                  ) : (
+                    <S.Text variant="caption" size="sm" tone="muted">
+                      {'No plan tree returned by server.'}
+                    </S.Text>
+                  )}
+                </S.Stack>
+              </S.ScrollArea>
+            ) : tab.viewMode === 'graph' ? (
+              <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                <Toolbar px={10} py={5} gap={6}>
+                  <S.Input
+                    type="search"
+                    size="xs"
+                    placeholder={t('Filter nodes by label or property...')}
+                    value={nodeFilter}
+                    onChange={(value) => setNodeFilter(value)}
+                    layout={{ width: 220 }}
+                  />
+
                   {selectedNode && (
-                    <div className="ndb-er-selection">
-                      <span className="ndb-tag ndb-mono">
+                    <S.Stack direction="row" align="center" gap={6} wrap>
+                      <S.Badge tone="primary" variant="soft" size="xs">
                         {`:${selectedNode.labels.join(':') || 'Node'} #${selectedNode.id}`}
-                      </span>
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+                      </S.Badge>
+                      <S.Button
+                        variant="secondary"
+                        size="xs"
                         onClick={() => expandNodeNeighbors(selectedNode)}
                       >
                         {t('Expand Neighbors')}
-                      </button>
+                      </S.Button>
                       {!readOnly && extDriver.updateNode && (
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
                           onClick={() => {
                             setEditingNodeId(selectedNode.id);
                             setEditNodePropsJson(JSON.stringify(selectedNode.properties, null, 2));
@@ -754,56 +813,59 @@ export function GraphWorkbenchTab({
                           }}
                         >
                           {'Edit Props'}
-                        </button>
+                        </S.Button>
                       )}
                       {!readOnly && extDriver.deleteNode && (
                         confirmDeleteNodeId === selectedNode.id ? (
                           <>
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-danger ndb-btn-xs"
+                            <S.Button
+                              variant="destructive"
+                              size="xs"
                               disabled={busy}
                               onClick={() => void handleDeleteNode(selectedNode)}
                             >
                               {'Confirm DETACH DELETE'}
-                            </button>
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                            </S.Button>
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
                               onClick={() => setConfirmDeleteNodeId(null)}
                             >
                               {t('Cancel')}
-                            </button>
+                            </S.Button>
                           </>
                         ) : (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                          <S.Button
+                            variant="destructive"
+                            size="xs"
                             onClick={() => setConfirmDeleteNodeId(selectedNode.id)}
                           >
                             {t('Delete')}
-                          </button>
+                          </S.Button>
                         )
                       )}
                       {onCopyText && (
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                          onClick={() => onCopyText(JSON.stringify(selectedNode, null, 2), 'Node JSON')}
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() =>
+                            onCopyText(JSON.stringify(selectedNode, null, 2), 'Node JSON')
+                          }
                         >
                           {t('Copy JSON')}
-                        </button>
+                        </S.Button>
                       )}
-                    </div>
+                    </S.Stack>
                   )}
-                  <div className="ndb-spacer" />
-                  <span className="ndb-muted ndb-mono">
+
+                  <Spacer />
+                  <S.Text variant="mono" size="xs" tone="muted">
                     {`${nodeCount} nodes · ${relCount} relationships`}
-                  </span>
-                </div>
+                  </S.Text>
+                </Toolbar>
 
                 {filteredNodes.length > 0 ? (
-                  <div className="ndb-graph-canvas-host">
+                  <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
                     <GraphResultCanvas
                       nodes={filteredNodes}
                       relationships={filteredRelationships}
@@ -814,140 +876,202 @@ export function GraphWorkbenchTab({
                         const hit = tab.result?.nodes.find((item) => item.id === node.id);
                         if (hit) expandNodeNeighbors(hit);
                       }}
+                      onExportSvg={onExportSvg}
                     />
-                  </div>
+                  </S.Stack>
                 ) : (
-                  <div className="ndb-empty-center">
-                    <p className="ndb-muted">
-                      {tab.result
+                  <EmptyBox
+                    icon="database"
+                    title={
+                      tab.result
+                        ? t('No graph nodes in result')
+                        : t('Ready to explore graph')
+                    }
+                    description={
+                      tab.result
                         ? t('Query returned tabular records without graph nodes. Switch to Table or JSON view.')
-                        : t('Run a Cypher query returning nodes and relationships to explore the graph.')}
-                    </p>
-                  </div>
+                        : t('Run a Cypher query returning nodes and relationships to explore the graph.')
+                    }
+                  />
                 )}
 
                 {selectedNode && (
-                  <div className="ndb-graph-inspector">
-                    <div className="ndb-graph-inspector-head">
-                      <strong className="ndb-mono">{buildNodeCardName(selectedNode)}</strong>
-                      <div className="ndb-inline-row">
-                        <span className="ndb-muted ndb-mono">
-                          {`${Object.keys(selectedNode.properties).length} props · ${selectedNodeRels.length} edges`}
-                        </span>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                          aria-label={t('Close')}
-                          title={t('Close')}
-                          onClick={() => onUpdateTab({ selectedNodeId: null })}
-                        >
-                          {t('Close')}
-                        </button>
-                      </div>
-                    </div>
+                  <S.Stack
+                    direction="col"
+                    gap={8}
+                    layout={{
+                      px: 12,
+                      py: 8,
+                      flexShrink: 0,
+                      surface: 'card',
+                      border: 'top',
+                    }}
+                  >
+                    <S.Stack direction="row" align="center" gap={8}>
+                      <S.Text variant="mono" size="sm" weight="semibold" truncate>
+                        {buildNodeCardName(selectedNode)}
+                      </S.Text>
+                      <Spacer />
+                      <S.Text variant="mono" size="xs" tone="muted">
+                        {`${Object.keys(selectedNode.properties).length} props · ${selectedNodeRels.length} edges`}
+                      </S.Text>
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
+                        title={t('Close')}
+                        onClick={() => onUpdateTab({ selectedNodeId: null })}
+                      >
+                        {t('Close')}
+                      </S.Button>
+                    </S.Stack>
+
                     {editingNodeId === selectedNode.id ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        <PluginCodeEditor
+                      <S.Stack direction="col" gap={6}>
+                        <S.CodeEditor
                           value={editNodePropsJson}
                           language="json"
                           height={120}
                           minimap={false}
                           onChange={(d) => setEditNodePropsJson(d.value)}
                         />
-                        <div className="ndb-inline-row" style={{ gap: '8px' }}>
-                          <label className="ndb-checkbox-row">
-                            <input
-                              type="checkbox"
-                              checked={editNodeReplaceAll}
-                              onChange={(e) => setEditNodeReplaceAll(e.currentTarget.checked)}
-                            />
-                            <span>Replace all properties (SET =)</span>
-                          </label>
-                          <div className="ndb-spacer" />
-                          <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setEditingNodeId(null)}>
+                        <S.Stack direction="row" align="center" gap={8}>
+                          <S.Checkbox
+                            checked={editNodeReplaceAll}
+                            label="Replace all properties (SET =)"
+                            onChange={(checked) => setEditNodeReplaceAll(checked)}
+                          />
+                          <Spacer />
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setEditingNodeId(null)}
+                          >
                             {t('Cancel')}
-                          </button>
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-primary ndb-btn-xs"
+                          </S.Button>
+                          <S.Button
+                            variant="primary"
+                            size="xs"
                             disabled={busy}
                             onClick={() => void handleSaveNodeProps(selectedNode)}
                           >
                             {'Save Properties'}
-                          </button>
-                        </div>
-                      </div>
+                          </S.Button>
+                        </S.Stack>
+                      </S.Stack>
                     ) : (
-                      <>
-                        <pre className="ndb-code-pre ndb-mono">
-                          {JSON.stringify(selectedNode.properties, null, 2)}
-                        </pre>
+                      <S.Stack direction="col" gap={6}>
+                        <CodeBlock
+                          code={JSON.stringify(selectedNode.properties, null, 2)}
+                          maxHeight={140}
+                        />
                         {selectedNodeRels.length > 0 && !readOnly && extDriver.deleteRelationship && (
-                          <div className="ndb-inline-row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
+                          <S.Stack direction="row" align="center" gap={6} wrap>
                             {selectedNodeRels.map((rel) => (
-                              <span key={rel.id} className="ndb-tag ndb-mono">
-                                {`${rel.startNodeId} -[:${rel.type}]-> ${rel.endNodeId}`}
-                                <button
-                                  type="button"
-                                  className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                              <S.Stack
+                                key={rel.id}
+                                direction="row"
+                                align="center"
+                                gap={4}
+                                layout={{
+                                  pl: 8,
+                                  pr: 4,
+                                  py: 2,
+                                  surface: 'subtle',
+                                  border: 'all',
+                                  radius: 'md',
+                                }}
+                              >
+                                <S.Text variant="mono" size="xs">
+                                  {`${rel.startNodeId} -[:${rel.type}]-> ${rel.endNodeId}`}
+                                </S.Text>
+                                <S.Button
+                                  variant="destructive"
+                                  size="xs"
                                   disabled={busy}
+                                  title={t('Delete')}
                                   onClick={() => void handleDeleteRel(rel)}
                                 >
-                                  {'x'}
-                                </button>
-                              </span>
+                                  <Icon name="x" size={11} />
+                                </S.Button>
+                              </S.Stack>
                             ))}
-                          </div>
+                          </S.Stack>
                         )}
-                      </>
+                      </S.Stack>
                     )}
-                  </div>
+                  </S.Stack>
                 )}
-              </div>
+              </S.Stack>
             ) : tab.viewMode === 'table' ? (
-              <div className="ndb-grid-host">
-                <PluginDataGrid
+              <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                <S.DataGrid
                   columns={gridColumns}
                   rows={tab.result?.rows ?? []}
                   loading={tab.running}
                   emptyMessage={t('No Cypher rows returned.')}
+                  layout={{ flex: 1, minHeight: 200 }}
                   onShortcut={onShortcut}
                 />
-              </div>
+              </S.Stack>
             ) : (
-              <div className="ndb-json-scroll">
-                <pre className="ndb-code-pre ndb-mono">
-                  {JSON.stringify(
-                    tab.result
-                      ? {
-                          columns: tab.result.columns,
-                          rowCount: tab.result.rowCount,
-                          nodes: tab.result.nodes,
-                          relationships: tab.result.relationships,
-                          counters: tab.result.counters,
-                          rows: tab.result.rows,
-                        }
-                      : { status: 'Run a Cypher query to see results.' },
-                    null,
-                    2,
-                  )}
-                </pre>
-              </div>
+              <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                <S.Box layout={{ p: 12 }}>
+                  <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                    <S.Text variant="mono" size="xs" selectable>
+                      {JSON.stringify(
+                        tab.result
+                          ? {
+                              columns: tab.result.columns,
+                              rowCount: tab.result.rowCount,
+                              nodes: tab.result.nodes,
+                              relationships: tab.result.relationships,
+                              counters: tab.result.counters,
+                              rows: tab.result.rows,
+                            }
+                          : { status: 'Run a Cypher query to see results.' },
+                        null,
+                        2,
+                      )}
+                    </S.Text>
+                  </S.Box>
+                </S.Box>
+              </S.ScrollArea>
             )}
-          </div>
-        </PluginSplitPane>
-      </div>
+          </S.Stack>
+        </S.SplitPane>
+      </S.Stack>
 
-      <div className="ndb-result-strip ndb-mono">
-        <span>{`${tab.result?.rowCount ?? 0} rows`}</span>
-        <span>{`${nodeCount} nodes`}</span>
-        <span>{`${relCount} rels`}</span>
-        {tab.result && <span>{`${tab.result.executionMs} ms`}</span>}
-        <span className="ndb-spacer" />
-        <span className="ndb-muted">
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={12}
+        layout={{
+          px: 12,
+          py: 6,
+          flexShrink: 0,
+          surface: 'subtle',
+          border: 'top',
+        }}
+      >
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.result?.rowCount ?? 0} rows`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${nodeCount} nodes`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${relCount} rels`}
+        </S.Text>
+        {tab.result && (
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`${tab.result.executionMs} ms`}
+          </S.Text>
+        )}
+        <Spacer />
+        <S.Text variant="caption" size="xs" tone="muted">
           {t('Drag nodes to arrange · Scroll to zoom · Double-click a node to expand neighbors')}
-        </span>
-      </div>
-    </div>
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

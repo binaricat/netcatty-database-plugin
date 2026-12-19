@@ -1,13 +1,11 @@
 /**
  * Row-by-Row Data Compare & Sync SQL Generator Tab.
- * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+ * Lazy-loaded via React.lazy. Pure Semantic v2 UI.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type { CellValue, RelationalDriver } from '../../drivers/types';
 import {
@@ -21,6 +19,7 @@ import {
   isRelationalDriver,
   schemaCacheKey,
 } from '../sessionManager';
+import { EmptyBox, Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import type { ActiveSession } from '../types';
 
 export interface DataCompareTabProps {
@@ -331,316 +330,379 @@ export function DataCompareTab({
     return list;
   }, [diff, filterKind]);
 
+  const sessionOptions = useMemo(
+    () => relationalSessions.map((s) => ({ value: s.connectionId, label: s.connection.name })),
+    [relationalSessions],
+  );
+  const srcTableOptions = useMemo(
+    () => srcTables.map((tb) => ({ value: tb, label: tb })),
+    [srcTables],
+  );
+  const tgtTableOptions = useMemo(
+    () => tgtTables.map((tb) => ({ value: tb, label: tb })),
+    [tgtTables],
+  );
+  const rowLimitOptions = useMemo(
+    () => [
+      { value: '500', label: '500 rows' },
+      { value: '1000', label: '1,000 rows' },
+      { value: '5000', label: '5,000 rows' },
+      { value: '10000', label: '10,000 rows' },
+    ],
+    [],
+  );
+  const directionOptions = useMemo(
+    () => [
+      { value: 'sourceToTarget', label: t('Source -> Target') },
+      { value: 'targetToSource', label: t('Target -> Source') },
+    ],
+    [t],
+  );
+
   return (
-    <div className="ndb-tab-pane">
+    <S.Stack direction="col" layout={{ flex: 1, minHeight: 0, height: '100%', surface: 'background' }}>
       {/* Top Picker Toolbar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <span className="ndb-field-label">{t('Source')}</span>
-        <select
-          className="ndb-select-sm"
+      <Toolbar wrap px={12} py={7} gap={8}>
+        <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+          {t('Source')}
+        </S.Text>
+        <S.Select
+          size="xs"
           value={srcSession.connectionId}
-          onChange={(e) => {
-            const next = sessions[e.currentTarget.value];
+          options={sessionOptions}
+          onChange={(val) => {
+            const next = sessions[val];
             if (!next) return;
             setSrcConnId(next.connectionId);
             setSrcSchema(next.activeSchema || next.schemas[0]?.name || 'main');
             setDiff(null);
             setSelectedKeys([]);
           }}
-        >
-          {relationalSessions.map((s) => (
-            <option key={s.connectionId} value={s.connectionId}>{s.connection.name}</option>
-          ))}
-        </select>
-        <select
-          className="ndb-select-sm ndb-mono"
+        />
+        <S.Select
+          size="xs"
           value={srcTable}
-          onChange={(e) => {
-            setSrcTable(e.currentTarget.value);
+          options={srcTableOptions}
+          onChange={(val) => {
+            setSrcTable(val);
             setDiff(null);
             setSelectedKeys([]);
           }}
-        >
-          {srcTables.map((tb) => <option key={tb} value={tb}>{tb}</option>)}
-        </select>
+        />
 
-        <span className="ndb-muted">→</span>
+        <Icon name="arrow-right" size={13} />
 
-        <span className="ndb-field-label">{t('Target')}</span>
-        <select
-          className="ndb-select-sm"
+        <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+          {t('Target')}
+        </S.Text>
+        <S.Select
+          size="xs"
           value={tgtSession.connectionId}
-          onChange={(e) => {
-            const next = sessions[e.currentTarget.value];
+          options={sessionOptions}
+          onChange={(val) => {
+            const next = sessions[val];
             if (!next) return;
             setTgtConnId(next.connectionId);
             setTgtSchema(next.activeSchema || next.schemas[0]?.name || 'main');
             setDiff(null);
             setSelectedKeys([]);
           }}
-        >
-          {relationalSessions.map((s) => (
-            <option key={s.connectionId} value={s.connectionId}>{s.connection.name}</option>
-          ))}
-        </select>
-        <select
-          className="ndb-select-sm ndb-mono"
+        />
+        <S.Select
+          size="xs"
           value={tgtTable}
-          onChange={(e) => {
-            setTgtTable(e.currentTarget.value);
+          options={tgtTableOptions}
+          onChange={(val) => {
+            setTgtTable(val);
             setDiff(null);
             setSelectedKeys([]);
           }}
-        >
-          {tgtTables.map((tb) => <option key={tb} value={tb}>{tb}</option>)}
-        </select>
+        />
 
-        <select
-          className="ndb-select-sm ndb-mono"
-          aria-label={t('Row limit')}
-          value={rowLimit}
-          onChange={(e) => {
-            setRowLimit(Number(e.currentTarget.value));
+        <S.Select
+          size="xs"
+          value={String(rowLimit)}
+          options={rowLimitOptions}
+          onChange={(val) => {
+            setRowLimit(Number(val));
             setDiff(null);
             setSelectedKeys([]);
           }}
-        >
-          <option value={500}>500 rows</option>
-          <option value={1000}>1,000 rows</option>
-          <option value={5000}>5,000 rows</option>
-          <option value={10000}>10,000 rows</option>
-        </select>
+        />
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-primary ndb-btn-sm"
+        <S.Button
+          variant="primary"
+          size="xs"
           disabled={comparing || !srcTable || !tgtTable}
+          loading={comparing}
           onClick={() => void handleRunCompare()}
         >
-          <Icon name={comparing ? 'loader' : 'play'} />
-          {t('Compare Data')}
-        </button>
-      </div>
+          {`▶ ${t('Compare Data')}`}
+        </S.Button>
+      </Toolbar>
 
       {/* Key Columns Bar */}
       {availableColumns.length > 0 && (
-        <div className="ndb-toolbar ndb-sub-toolbar ndb-toolbar-wrap" style={{ gap: 8 }}>
-          <span className="ndb-field-label">{t('Match Key Columns')}:</span>
-          <div className="ndb-table-chips" style={{ padding: 0 }}>
-            {availableColumns.map((col) => {
-              const checked = keyColumns.includes(col);
-              return (
-                <label key={col} className="ndb-table-chip">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setKeyColumns((cur) => (cur.includes(col) ? cur.filter((c) => c !== col) : [...cur, col]))
-                    }
-                  />
-                  <span className="ndb-mono">{col}</span>
-                </label>
-              );
-            })}
-          </div>
-          <div className="ndb-spacer" />
-          <label className="ndb-checkbox-row">
-            <input type="checkbox" checked={looseEquality} onChange={(e) => setLooseEquality(e.currentTarget.checked)} />
-            <span>{t('Loose numeric/bool match')}</span>
-          </label>
-        </div>
+        <Toolbar wrap subtle={false} px={12} py={6} gap={8}>
+          <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+            {`${t('Match Key Columns')}:`}
+          </S.Text>
+          <S.Stack direction="row" align="center" gap={8} wrap layout={{ flex: 1, minWidth: 0 }}>
+            {availableColumns.map((col) => (
+              <S.Checkbox
+                key={col}
+                checked={keyColumns.includes(col)}
+                label={col}
+                onChange={() =>
+                  setKeyColumns((cur) => (cur.includes(col) ? cur.filter((c) => c !== col) : [...cur, col]))
+                }
+              />
+            ))}
+          </S.Stack>
+          <S.Checkbox
+            checked={looseEquality}
+            label={t('Loose numeric/bool match')}
+            onChange={(checked) => setLooseEquality(checked)}
+          />
+        </Toolbar>
       )}
 
       {error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{error}</span>
-        </div>
+        <S.Box layout={{ px: 14, pt: 10, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={error} />
+        </S.Box>
       )}
 
-      <div className="ndb-structure-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {diff && (
-          <>
-            {diff.isPartialSample && (
-              <div className="ndb-banner ndb-banner-warn ndb-banner-inline" role="alert">
-                <Icon name="alert-circle" />
-                <span>
-                  {`Partial first-page sample (${diff.sourceSampledRows}${diff.sourceTotalRows !== undefined ? `/${diff.sourceTotalRows}` : ''} source rows, ${diff.targetSampledRows}${diff.targetTotalRows !== undefined ? `/${diff.targetTotalRows}` : ''} target rows): DELETE statements are disabled because keys past the page limit are not loaded.`}
-                </span>
-              </div>
-            )}
-            {/* Summary Bar */}
-            <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 8 }}>
-              <div className="ndb-segmented">
-                <button type="button" className={filterKind === 'all' ? 'is-active' : ''} onClick={() => setFilterKind('all')}>
-                  {`${t('All')} (${diff.added.length + diff.modified.length + diff.removed.length})`}
-                </button>
-                <button type="button" className={filterKind === 'added' ? 'is-active' : ''} onClick={() => setFilterKind('added')}>
-                  {`+${diff.added.length} Added`}
-                </button>
-                <button type="button" className={filterKind === 'modified' ? 'is-active' : ''} onClick={() => setFilterKind('modified')}>
-                  {`~${diff.modified.length} Modified`}
-                </button>
-                <button type="button" className={filterKind === 'removed' ? 'is-active' : ''} onClick={() => setFilterKind('removed')}>
-                  {`-${diff.removed.length} Removed`}
-                </button>
-              </div>
-              <span className="ndb-muted ndb-mono" style={{ fontSize: 12 }}>
-                {`= ${diff.unchangedCount} identical`}
-              </span>
-              <div className="ndb-spacer" />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                onClick={() =>
-                  setSelectedKeys([
-                    ...diff.added.map((r) => r.key),
-                    ...diff.modified.map((r) => r.key),
-                    ...diff.removed.map((r) => r.key),
-                  ])
-                }
-              >
-                {t('Select All')}
-              </button>
-              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setSelectedKeys([])}>
-                {t('Select None')}
-              </button>
-            </div>
-
-            {/* Row Diff Table */}
-            <div className="ndb-section-box" style={{ maxHeight: 280, overflowY: 'auto' }}>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 32 }} />
-                    <th style={{ width: 96 }}>{t('Status')}</th>
-                    <th>{t('Key')}</th>
-                    <th>{t('Changes')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {diffEntries.slice(0, 500).map((entry) => (
-                    <tr key={`${entry.kind}:${entry.key}`}>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={selectedKeys.includes(entry.key)}
-                          onChange={() => toggleRowKey(entry.key)}
-                        />
-                      </td>
-                      <td>
-                        <span
-                          className={`ndb-tag ndb-mono ${
-                            entry.kind === 'added'
-                              ? 'ndb-tag-ok'
-                              : entry.kind === 'removed'
-                                ? 'ndb-tag-danger'
-                                : 'ndb-tag-warn'
-                          }`}
-                        >
-                          {entry.kind.toUpperCase()}
-                        </span>
-                      </td>
-                      <td className="ndb-mono" style={{ whiteSpace: 'nowrap' }}>{entry.keySummary}</td>
-                      <td className="ndb-mono ndb-muted" style={{ fontSize: 12 }}>{entry.detail}</td>
-                    </tr>
-                  ))}
-                  {diffEntries.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="ndb-muted" style={{ textAlign: 'center', padding: 18 }}>
-                        {t('No row differences found.')}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Sync SQL Options & Preview */}
-            <div className="ndb-section-box" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 10 }}>
-                <strong style={{ fontSize: 12 }}>{t('Sync SQL')}</strong>
-                <select
-                  className="ndb-select-sm"
-                  value={direction}
-                  onChange={(e) => setDirection(e.currentTarget.value as 'sourceToTarget' | 'targetToSource')}
-                >
-                  <option value="sourceToTarget">{t('Source -> Target')}</option>
-                  <option value="targetToSource">{t('Target -> Source')}</option>
-                </select>
-                <label className="ndb-checkbox-row"><input type="checkbox" checked={includeInserts} onChange={(e) => setIncludeInserts(e.currentTarget.checked)} /><span>INSERT ({syncPlan?.insertCount ?? 0})</span></label>
-                <label className="ndb-checkbox-row"><input type="checkbox" checked={includeUpdates} onChange={(e) => setIncludeUpdates(e.currentTarget.checked)} /><span>UPDATE ({syncPlan?.updateCount ?? 0})</span></label>
-                <label
-                  className="ndb-checkbox-row"
-                  title={diff.isPartialSample ? t('DELETEs are disabled on partial first-page samples') : undefined}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!diff.isPartialSample && includeDeletes}
-                    disabled={diff.isPartialSample}
-                    onChange={(e) => setIncludeDeletes(e.currentTarget.checked)}
-                  />
-                  <span>DELETE ({syncPlan?.deleteCount ?? 0})</span>
-                </label>
-                <div className="ndb-spacer" />
-                {onOpenSqlInQuery && syncPlan?.sql && (
-                  <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => onOpenSqlInQuery(syncPlan.sql, `Sync ${tgtTable}`)}>
-                    {t('Open in Query')}
-                  </button>
-                )}
-                {onSaveExportFile && syncPlan?.sql && (
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                    onClick={() =>
-                      void onSaveExportFile({
-                        title: t('Save Sync SQL'),
-                        defaultName: `sync_${srcTable}_to_${tgtTable}.sql`,
-                        extension: 'sql',
-                        filterName: 'SQL Script',
-                        data: syncPlan.sql,
-                        encoding: 'utf8',
-                      })
-                    }
-                  >
-                    {t('Save .sql')}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                  disabled={applying || targetReadOnly || !syncPlan || syncPlan.statements.length === 0}
-                  onClick={() => void handleApplySync()}
-                >
-                  <Icon name={applying ? 'loader' : 'check'} />
-                  {t('Apply Sync')}
-                </button>
-              </div>
-              <div style={{ height: 220, border: '1px solid var(--plugin-hairline)', borderRadius: 'var(--plugin-radius-sm)', overflow: 'hidden' }}>
-                <PluginCodeEditor
-                  value={syncPlan?.sql || '-- No sync statements selected.'}
-                  language={targetMonacoLang}
-                  readOnly
-                  wordWrap="on"
-                  height={220}
-                  onShortcut={onShortcut}
+      <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+        <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+          {diff ? (
+            <>
+              {diff.isPartialSample && (
+                <StatusBanner
+                  tone="warning"
+                  icon="alert-circle"
+                  message={`Partial first-page sample (${diff.sourceSampledRows}${diff.sourceTotalRows !== undefined ? `/${diff.sourceTotalRows}` : ''} source rows, ${diff.targetSampledRows}${diff.targetTotalRows !== undefined ? `/${diff.targetTotalRows}` : ''} target rows): DELETE statements are disabled because keys past the page limit are not loaded.`}
                 />
-              </div>
-            </div>
-          </>
-        )}
+              )}
 
-        {!diff && (
-          <div className="ndb-section-box" style={{ padding: 24, textAlign: 'center' }}>
-            <p className="ndb-muted">
-              {t('Select Source and Target tables above, choose key columns, and click Compare Data to inspect row/cell diffs and generate Sync SQL.')}
-            </p>
-          </div>
-        )}
-      </div>
-    </div>
+              {/* Summary Bar */}
+              <S.Stack direction="row" align="center" gap={8} wrap>
+                <S.Tabs
+                  variant="pill"
+                  value={filterKind}
+                  items={[
+                    {
+                      id: 'all',
+                      label: t('All'),
+                      badge: diff.added.length + diff.modified.length + diff.removed.length,
+                    },
+                    { id: 'added', label: `+${diff.added.length} Added` },
+                    { id: 'modified', label: `~${diff.modified.length} Modified` },
+                    { id: 'removed', label: `-${diff.removed.length} Removed` },
+                  ]}
+                  onChange={(id) => setFilterKind(id as 'all' | 'added' | 'modified' | 'removed')}
+                />
+                <S.Badge tone="muted" variant="soft" size="xs">
+                  {`= ${diff.unchangedCount} identical`}
+                </S.Badge>
+                <Spacer />
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() =>
+                    setSelectedKeys([
+                      ...diff.added.map((r) => r.key),
+                      ...diff.modified.map((r) => r.key),
+                      ...diff.removed.map((r) => r.key),
+                    ])
+                  }
+                >
+                  {t('Select All')}
+                </S.Button>
+                <S.Button variant="ghost" size="xs" onClick={() => setSelectedKeys([])}>
+                  {t('Select None')}
+                </S.Button>
+              </S.Stack>
+
+              {/* Row Diff Table */}
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack
+                  direction="row"
+                  align="center"
+                  gap={8}
+                  layout={{ px: 10, py: 6, surface: 'subtle', border: 'bottom' }}
+                >
+                  <S.Box layout={{ width: 24, flexShrink: 0 }} />
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 88, flexShrink: 0 }}>
+                    {t('Status')}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 180, flexShrink: 0 }}>
+                    {t('Key')}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 0 }}>
+                    {t('Changes')}
+                  </S.Text>
+                </S.Stack>
+
+                <S.ScrollArea axis="y" layout={{ maxHeight: 280 }}>
+                  {diffEntries.length === 0 ? (
+                    <S.Box layout={{ p: 18 }}>
+                      <S.Stack direction="row" justify="center">
+                        <S.Text variant="caption" tone="muted" size="sm">
+                          {t('No row differences found.')}
+                        </S.Text>
+                      </S.Stack>
+                    </S.Box>
+                  ) : (
+                    <S.Stack direction="col">
+                      {diffEntries.slice(0, 500).map((entry) => (
+                        <S.Stack
+                          key={`${entry.kind}:${entry.key}`}
+                          direction="row"
+                          align="center"
+                          gap={8}
+                          layout={{ px: 10, py: 6, border: 'bottom' }}
+                        >
+                          <S.Box layout={{ width: 24, flexShrink: 0 }}>
+                            <S.Checkbox
+                              checked={selectedKeys.includes(entry.key)}
+                              onChange={() => toggleRowKey(entry.key)}
+                            />
+                          </S.Box>
+                          <S.Box layout={{ width: 88, flexShrink: 0 }}>
+                            <S.Badge
+                              variant="soft"
+                              size="xs"
+                              tone={
+                                entry.kind === 'added'
+                                  ? 'success'
+                                  : entry.kind === 'removed'
+                                    ? 'danger'
+                                    : 'warning'
+                              }
+                            >
+                              {entry.kind.toUpperCase()}
+                            </S.Badge>
+                          </S.Box>
+                          <S.Text
+                            variant="mono"
+                            size="xs"
+                            truncate
+                            selectable
+                            layout={{ width: 180, flexShrink: 0 }}
+                          >
+                            {entry.keySummary}
+                          </S.Text>
+                          <S.Text
+                            variant="mono"
+                            size="xs"
+                            tone="muted"
+                            truncate
+                            selectable
+                            layout={{ flex: 1, minWidth: 0 }}
+                          >
+                            {entry.detail}
+                          </S.Text>
+                        </S.Stack>
+                      ))}
+                    </S.Stack>
+                  )}
+                </S.ScrollArea>
+              </S.Box>
+
+              {/* Sync SQL Options & Preview */}
+              <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+                <S.Stack direction="col" gap={10}>
+                  <S.Stack direction="row" align="center" gap={10} wrap>
+                    <S.Text variant="h3" size="sm" weight="semibold">
+                      {t('Sync SQL')}
+                    </S.Text>
+                    <S.Select
+                      size="xs"
+                      value={direction}
+                      options={directionOptions}
+                      onChange={(val) => setDirection(val as 'sourceToTarget' | 'targetToSource')}
+                    />
+                    <S.Checkbox
+                      checked={includeInserts}
+                      label={`INSERT (${syncPlan?.insertCount ?? 0})`}
+                      onChange={(checked) => setIncludeInserts(checked)}
+                    />
+                    <S.Checkbox
+                      checked={includeUpdates}
+                      label={`UPDATE (${syncPlan?.updateCount ?? 0})`}
+                      onChange={(checked) => setIncludeUpdates(checked)}
+                    />
+                    <S.Checkbox
+                      checked={!diff.isPartialSample && includeDeletes}
+                      disabled={diff.isPartialSample}
+                      label={`DELETE (${syncPlan?.deleteCount ?? 0})`}
+                      onChange={(checked) => setIncludeDeletes(checked)}
+                    />
+                    <Spacer />
+                    {onOpenSqlInQuery && syncPlan?.sql && (
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => onOpenSqlInQuery(syncPlan.sql, `Sync ${tgtTable}`)}
+                      >
+                        {t('Open in Query')}
+                      </S.Button>
+                    )}
+                    {onSaveExportFile && syncPlan?.sql && (
+                      <S.Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() =>
+                          void onSaveExportFile({
+                            title: t('Save Sync SQL'),
+                            defaultName: `sync_${srcTable}_to_${tgtTable}.sql`,
+                            extension: 'sql',
+                            filterName: 'SQL Script',
+                            data: syncPlan.sql,
+                            encoding: 'utf8',
+                          })
+                        }
+                      >
+                        {t('Save .sql')}
+                      </S.Button>
+                    )}
+                    <S.Button
+                      variant="primary"
+                      size="xs"
+                      disabled={applying || targetReadOnly || !syncPlan || syncPlan.statements.length === 0}
+                      loading={applying}
+                      onClick={() => void handleApplySync()}
+                    >
+                      {t('Apply Sync')}
+                    </S.Button>
+                  </S.Stack>
+
+                  <S.Box border="all" radius="sm" overflow="hidden" layout={{ height: 220 }}>
+                    <S.CodeEditor
+                      value={syncPlan?.sql || '-- No sync statements selected.'}
+                      language={targetMonacoLang}
+                      readOnly
+                      wordWrap="on"
+                      height={220}
+                      onShortcut={onShortcut}
+                    />
+                  </S.Box>
+                </S.Stack>
+              </S.Box>
+            </>
+          ) : (
+            <EmptyBox
+              icon="table"
+              title={t('Compare Data')}
+              description={t('Select Source and Target tables above, choose key columns, and click Compare Data to inspect row/cell diffs and generate Sync SQL.')}
+            />
+          )}
+        </S.Stack>
+      </S.ScrollArea>
+    </S.Stack>
   );
 }
 

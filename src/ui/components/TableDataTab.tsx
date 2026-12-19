@@ -1,26 +1,23 @@
 /**
- * Flagship Database Table Data Tab (v0.3.0):
+ * Flagship Database Table Data Tab (SDK v2 Semantic):
  * - WHERE filter bar + toggleable Visual Filter Builder (`buildWhereFromRules`)
- * - Column Visibility Picker (`hiddenColumns` via `PluginPopover`)
+ * - Column Visibility Picker (`hiddenColumns` via `S.Popover`)
  * - Foreign Key inline jump (`foreignKey` + `onFkJump`)
- * - Virtualized editable `PluginDataGrid` with multi-step Undo/Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`),
+ * - Virtualized editable `S.DataGrid` with multi-step Undo/Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`),
  *   inline double-click edit, amber dirty cells, green inserted rows, red deleted rows,
  *   Cmd+C cell copy feedback, sort click, and right-click context menu
  * - Read-Only Safe Mode enforcement
- * - Floating Pending Changes Bar with Undo/Redo, Preview SQL (Monaco diff), Commit (atomic tx), and Discard
+ * - Pending Changes Bar with Undo/Redo, Preview SQL (Monaco diff), Commit (atomic tx), and Discard
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginDataGridColumn, PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  PluginDataGrid,
-  PluginPopover,
-  type PluginDataGridColumn,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type { CellValue } from '../../drivers/types';
 import { buildWhereFromRules, exportSqlInList, type FilterOperator, type FilterRule } from '../../sql/index';
 import { hasPendingGridEdits, pushGridUndo, redoGridEdit, undoGridEdit } from '../gridHistory';
+import { MenuItem, MenuList, Spacer, StatusBanner, StatusDot, Toolbar } from '../semanticKit';
 import { coerceCellInput, engineToSqlDialect, formatCellForClipboard } from '../sessionManager';
 import type { ActiveSession, ContextMenuItem, TableDataTabState } from '../types';
 import type { ExportFormat } from './SqlQueryTab';
@@ -473,44 +470,48 @@ export function TableDataTab({
   };
 
   return (
-    <div className="ndb-tab-pane">
+    <S.Stack direction="col" layout={{ flex: 1, minHeight: 0, width: '100%' }}>
       {/* Top Bar: WHERE filter + Builder + Column Picker + Actions */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <form
-          className="ndb-where-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            onReload({ page: 1, whereClause: tab.whereClause });
-          }}
-        >
-          <span className="ndb-where-prefix ndb-mono">WHERE</span>
-          <input
+      <Toolbar>
+        <S.Stack direction="row" align="center" gap={6} layout={{ flex: 1, minWidth: 240 }}>
+          <S.Badge tone="muted" variant="outline" size="xs">
+            WHERE
+          </S.Badge>
+          <S.Input
             type="text"
-            className="ndb-mono ndb-where-input"
+            size="sm"
             placeholder={t('Filter WHERE clause...')}
             value={tab.whereClause}
-            onChange={(e) => onUpdateTab({ whereClause: e.currentTarget.value })}
+            layout={{ flex: 1, minWidth: 140 }}
+            onChange={(val) => onUpdateTab({ whereClause: val })}
+            onSubmit={() => onReload({ page: 1, whereClause: tab.whereClause })}
           />
-          <button type="submit" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.loading}>
+          <S.Button
+            variant="secondary"
+            size="sm"
+            disabled={tab.loading}
+            onClick={() => onReload({ page: 1, whereClause: tab.whereClause })}
+          >
             {t('Apply')}
-          </button>
+          </S.Button>
           {tab.appliedWhere && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+            <S.Button
+              variant="ghost"
+              size="sm"
               onClick={() => {
                 onUpdateTab({ whereClause: '', appliedWhere: '', filterRules: [] });
                 onReload({ page: 1, whereClause: '' });
               }}
             >
               {t('Clear')}
-            </button>
+            </S.Button>
           )}
-        </form>
+        </S.Stack>
 
-        <button
-          type="button"
-          className={`ndb-btn ndb-btn-sm ${tab.showFilterBuilder ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
+        <S.Button
+          variant="ghost"
+          size="sm"
+          active={Boolean(tab.showFilterBuilder)}
           onClick={() => {
             if (!tab.showFilterBuilder && rules.length === 0) {
               addRule();
@@ -520,211 +521,219 @@ export function TableDataTab({
           }}
         >
           {t('Filter Builder')}
-          {rules.length > 0 && <span className="ndb-count-pill ndb-mono">{rules.length}</span>}
-        </button>
+          {rules.length > 0 && (
+            <S.Badge tone="primary" variant="soft" size="xs">
+              {String(rules.length)}
+            </S.Badge>
+          )}
+        </S.Button>
 
         {tab.sort && (
-          <button
-            type="button"
-            className="ndb-tag ndb-mono ndb-tag-clickable"
+          <S.Button
+            variant="outline"
+            size="xs"
             title="Click to clear ORDER BY"
             onClick={() => onReload({ page: 1, sort: null })}
           >
             {`ORDER BY ${tab.sort.column} ${tab.sort.direction.toUpperCase()} ×`}
-          </button>
+          </S.Button>
         )}
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
-        <div className="ndb-toolbar-group">
-          {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
+        {readOnly && (
+          <S.Badge tone="warning" variant="soft" size="xs">
+            {t('Read-Only')}
+          </S.Badge>
+        )}
 
-          {isEditable && (
-            <>
-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={handleAddRow}>
-                <Icon name="plus" />
-                {t('Add Row')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                disabled={tab.selectedRowIndices.length === 0}
-                onClick={handleDeleteSelected}
-              >
-                {t('Delete Selected')}
-                {tab.selectedRowIndices.length > 0 ? ` (${tab.selectedRowIndices.length})` : ''}
-              </button>
-            </>
+        {isEditable && (
+          <>
+            <S.Button variant="secondary" size="sm" onClick={handleAddRow}>
+              <Icon name="plus" size={13} />
+              {t('Add Row')}
+            </S.Button>
+            <S.Button
+              variant="ghost"
+              size="sm"
+              disabled={tab.selectedRowIndices.length === 0}
+              onClick={handleDeleteSelected}
+            >
+              {`${t('Delete Selected')}${tab.selectedRowIndices.length > 0 ? ` (${tab.selectedRowIndices.length})` : ''}`}
+            </S.Button>
+          </>
+        )}
+
+        {/* Column Visibility Picker */}
+        <S.Button
+          anchorId={colsAnchorId}
+          variant="ghost"
+          size="sm"
+          onClick={() => setColsOpen((v) => !v)}
+        >
+          {t('Columns')}
+          {hiddenSet.size > 0 && (
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {`${gridColumns.length - hiddenSet.size}/${gridColumns.length}`}
+            </S.Badge>
           )}
-
-          {/* Column Visibility Picker */}
-          <button
-            id={colsAnchorId}
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-            onClick={() => setColsOpen((v) => !v)}
-          >
-            {t('Columns')}
-            {hiddenSet.size > 0 && (
-              <span className="ndb-count-pill ndb-mono">{`${gridColumns.length - hiddenSet.size}/${gridColumns.length}`}</span>
-            )}
-            <Icon name="chevron-down" />
-          </button>
-          <PluginPopover anchor={colsAnchorId} open={colsOpen} width={230} maxHeight={320} onClose={() => setColsOpen(false)}>
-            {colsOpen && (
-              <div className="ndb-col-picker">
-                <div className="ndb-col-picker-head">
-                  <strong>{t('Visible Columns')}</strong>
-                  {hiddenSet.size > 0 && (
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                      onClick={() => onUpdateTab({ hiddenColumns: [] })}
-                    >
-                      {t('Show All')}
-                    </button>
-                  )}
-                </div>
-                <div className="ndb-col-picker-list">
+          <Icon name="chevron-down" size={12} />
+        </S.Button>
+        <S.Popover anchor={colsAnchorId} open={colsOpen} width={230} maxHeight={320} onClose={() => setColsOpen(false)}>
+          {colsOpen && (
+            <S.Stack direction="col" gap={8} layout={{ p: 10 }}>
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Text variant="body" size="sm" weight="semibold">
+                  {t('Visible Columns')}
+                </S.Text>
+                <Spacer />
+                {hiddenSet.size > 0 && (
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => onUpdateTab({ hiddenColumns: [] })}
+                  >
+                    {t('Show All')}
+                  </S.Button>
+                )}
+              </S.Stack>
+              <S.ScrollArea axis="y" layout={{ maxHeight: 240 }}>
+                <S.Stack direction="col" gap={6}>
                   {gridColumns.map((col, colIdx) => (
-                    <label key={`${colIdx}:${col.name}`} className="ndb-checkbox-row ndb-col-picker-item">
-                      <input
-                        type="checkbox"
+                    <S.Stack key={`${colIdx}:${col.name}`} direction="row" align="center" gap={6}>
+                      <S.Checkbox
                         checked={!hiddenSet.has(col.name)}
+                        label={col.name}
                         onChange={() => toggleColumnHidden(col.name)}
                       />
-                      <span className="ndb-mono ndb-truncate">{col.name}</span>
-                      {col.primaryKey && <span className="ndb-badge-pk">PK</span>}
-                    </label>
+                      <Spacer />
+                      {col.primaryKey && (
+                        <S.Badge tone="warning" variant="soft" size="xs">
+                          PK
+                        </S.Badge>
+                      )}
+                    </S.Stack>
                   ))}
-                </div>
-              </div>
-            )}
-          </PluginPopover>
-
-          {!readOnly && (
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={onOpenImport}>
-              {t('Import')}
-            </button>
+                </S.Stack>
+              </S.ScrollArea>
+            </S.Stack>
           )}
+        </S.Popover>
 
-          {onAnalyzeInBi && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-              onClick={onAnalyzeInBi}
-              title={t('Analyze in BI Dashboard')}
-            >
-              <Icon name="bar-chart-2" />
-              {t('BI Analyze')}
-            </button>
-          )}
+        {!readOnly && (
+          <S.Button variant="ghost" size="sm" onClick={onOpenImport}>
+            {t('Import')}
+          </S.Button>
+        )}
 
-          <button
-            id={exportAnchorId}
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-            onClick={() => setExportOpen((v) => !v)}
+        {onAnalyzeInBi && (
+          <S.Button
+            variant="ghost"
+            size="sm"
+            title={t('Analyze in BI Dashboard')}
+            onClick={onAnalyzeInBi}
           >
-            {t('Export')}
-            <Icon name="chevron-down" />
-          </button>
-          <PluginPopover anchor={exportAnchorId} open={exportOpen} width={210} onClose={() => setExportOpen(false)}>
-            {exportOpen && (
-              <div className="ndb-menu-list">
-                {(
-                  [
-                    ['csv', t('Export CSV')],
-                    ['tsv', t('Export TSV')],
-                    ['json', t('Export JSON')],
-                    ['markdown', t('Export Markdown')],
-                    ['sql', t('Export SQL INSERT')],
-                    ['xlsx', t('Export XLSX')],
-                    ['copy-csv', t('Copy CSV to Clipboard')],
-                    ['copy-tsv', t('Copy TSV (Spreadsheet)')],
-                    ['copy-json', t('Copy JSON to Clipboard')],
-                  ] as Array<[ExportFormat, string]>
-                ).map(([fmt, label]) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setExportOpen(false);
-                      onExportData(fmt);
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-                {tab.columns.length > 0 && tab.rows.length > 0 && (
-                  <button
-                    type="button"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setExportOpen(false);
-                      const colIdx = Math.max(0, tab.columns.findIndex((c) => c.name === (distinctCol || tab.columns[0]?.name)));
-                      const colName = tab.columns[colIdx]?.name;
-                      const sourceRows =
-                        tab.selectedRowIndices.length > 0
-                          ? tab.selectedRowIndices.map((idx) => tab.rows[idx]).filter(Boolean)
-                          : tab.rows;
-                      const inSql = exportSqlInList(
-                        sourceRows.map((r) => r[colIdx]),
-                        dialect,
-                        colName,
-                      );
-                      onCopyText(inSql, 'SQL IN (...)');
-                    }}
-                  >
-                    {t('Copy as SQL IN (...)')}
-                  </button>
-                )}
-              </div>
-            )}
-          </PluginPopover>
+            <Icon name="bar-chart-2" size={13} />
+            {t('BI Analyze')}
+          </S.Button>
+        )}
 
-          {/* Column Distinct-Value Quick Filter Popover */}
-          {tab.columns.length > 0 && (
-            <>
-              <button
-                id={distinctAnchorId}
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                onClick={() => setDistinctOpen((v) => !v)}
-                title={t('Distinct Values Filter')}
-              >
-                {t('Distinct')}
-                <Icon name="chevron-down" />
-              </button>
-              <PluginPopover
-                anchor={distinctAnchorId}
-                open={distinctOpen}
-                width={250}
-                maxHeight={340}
-                onClose={() => setDistinctOpen(false)}
-              >
-                {distinctOpen && (
-                  <div className="ndb-col-picker">
-                    <div className="ndb-col-picker-head">
-                      <select
-                        className="ndb-mono ndb-select-sm"
-                        value={distinctCol || tab.columns[0]?.name || ''}
-                        onChange={(e) => setDistinctCol(e.currentTarget.value)}
-                      >
-                        {tab.columns.map((c) => (
-                          <option key={c.name} value={c.name}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="ndb-menu-list">
+        <S.Button
+          anchorId={exportAnchorId}
+          variant="ghost"
+          size="sm"
+          onClick={() => setExportOpen((v) => !v)}
+        >
+          {t('Export')}
+          <Icon name="chevron-down" size={12} />
+        </S.Button>
+        <S.Popover anchor={exportAnchorId} open={exportOpen} width={210} onClose={() => setExportOpen(false)}>
+          {exportOpen && (
+            <MenuList>
+              {(
+                [
+                  ['csv', t('Export CSV')],
+                  ['tsv', t('Export TSV')],
+                  ['json', t('Export JSON')],
+                  ['markdown', t('Export Markdown')],
+                  ['sql', t('Export SQL INSERT')],
+                  ['xlsx', t('Export XLSX')],
+                  ['copy-csv', t('Copy CSV to Clipboard')],
+                  ['copy-tsv', t('Copy TSV (Spreadsheet)')],
+                  ['copy-json', t('Copy JSON to Clipboard')],
+                ] as Array<[ExportFormat, string]>
+              ).map(([fmt, label]) => (
+                <MenuItem
+                  key={fmt}
+                  label={label}
+                  onClick={() => {
+                    setExportOpen(false);
+                    onExportData(fmt);
+                  }}
+                />
+              ))}
+              {tab.columns.length > 0 && tab.rows.length > 0 && (
+                <MenuItem
+                  label={t('Copy as SQL IN (...)')}
+                  onClick={() => {
+                    setExportOpen(false);
+                    const colIdx = Math.max(
+                      0,
+                      tab.columns.findIndex((c) => c.name === (distinctCol || tab.columns[0]?.name)),
+                    );
+                    const colName = tab.columns[colIdx]?.name;
+                    const sourceRows =
+                      tab.selectedRowIndices.length > 0
+                        ? tab.selectedRowIndices.map((idx) => tab.rows[idx]).filter(Boolean)
+                        : tab.rows;
+                    const inSql = exportSqlInList(
+                      sourceRows.map((r) => r[colIdx]),
+                      dialect,
+                      colName,
+                    );
+                    onCopyText(inSql, 'SQL IN (...)');
+                  }}
+                />
+              )}
+            </MenuList>
+          )}
+        </S.Popover>
+
+        {/* Column Distinct-Value Quick Filter Popover */}
+        {tab.columns.length > 0 && (
+          <>
+            <S.Button
+              anchorId={distinctAnchorId}
+              variant="ghost"
+              size="sm"
+              title={t('Distinct Values Filter')}
+              onClick={() => setDistinctOpen((v) => !v)}
+            >
+              {t('Distinct')}
+              <Icon name="chevron-down" size={12} />
+            </S.Button>
+            <S.Popover
+              anchor={distinctAnchorId}
+              open={distinctOpen}
+              width={250}
+              maxHeight={340}
+              onClose={() => setDistinctOpen(false)}
+            >
+              {distinctOpen && (
+                <S.Stack direction="col" gap={8} layout={{ p: 8 }}>
+                  <S.Select
+                    size="xs"
+                    value={distinctCol || tab.columns[0]?.name || ''}
+                    options={tab.columns.map((c) => ({ value: c.name, label: c.name }))}
+                    onChange={(val) => setDistinctCol(val)}
+                  />
+                  <S.ScrollArea axis="y" layout={{ maxHeight: 260 }}>
+                    <MenuList>
                       {distinctValues.map((item, idx) => (
-                        <button
+                        <MenuItem
                           key={idx}
-                          type="button"
-                          className="ndb-menu-item"
+                          label={item.label}
+                          shortcut={String(item.count)}
                           onClick={() => {
                             const col = distinctCol || tab.columns[0]?.name || '';
                             const where =
@@ -737,305 +746,315 @@ export function TableDataTab({
                             onUpdateTab({ whereClause: where, appliedWhere: where });
                             onReload({ page: 1, whereClause: where });
                           }}
-                        >
-                          <span className="ndb-truncate ndb-mono">{item.label}</span>
-                          <span className="ndb-spacer" />
-                          <span className="ndb-count-pill ndb-mono">{item.count}</span>
-                        </button>
+                        />
                       ))}
-                    </div>
-                  </div>
-                )}
-              </PluginPopover>
-            </>
-          )}
+                    </MenuList>
+                  </S.ScrollArea>
+                </S.Stack>
+              )}
+            </S.Popover>
+          </>
+        )}
 
-          {/* Auto-Refresh Timer (full workbench parity) */}
-          <select
-            aria-label={t('Auto Refresh')}
-            className="ndb-mono ndb-select-sm"
-            value={autoRefreshSec}
-            onChange={(e) => onUpdateTab({ autoRefreshSec: Number(e.currentTarget.value) || 0 })}
-            title={
-              hasPending && autoRefreshSec > 0
-                ? t('Auto Refresh paused while pending changes exist')
-                : t('Auto Refresh')
-            }
-          >
-            <option value={0}>{t('Auto: Off')}</option>
-            {[2, 5, 10, 30].map((sec) => (
-              <option key={sec} value={sec}>
-                {hasPending && autoRefreshSec === sec
+        {/* Auto-Refresh Timer */}
+        <S.Select
+          size="xs"
+          value={String(autoRefreshSec)}
+          options={[
+            { value: '0', label: t('Auto: Off') },
+            ...[2, 5, 10, 30].map((sec) => ({
+              value: String(sec),
+              label:
+                hasPending && autoRefreshSec === sec
                   ? t('Auto: {sec}s (Paused)', { sec })
-                  : t('Auto: {sec}s', { sec })}
-              </option>
-            ))}
-          </select>
+                  : t('Auto: {sec}s', { sec }),
+            })),
+          ]}
+          onChange={(val) => onUpdateTab({ autoRefreshSec: Number(val) || 0 })}
+        />
 
-          <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={onOpenStructure}>
-            {t('Design Structure')}
-          </button>
+        <S.Button variant="ghost" size="sm" onClick={onOpenStructure}>
+          {t('Design Structure')}
+        </S.Button>
 
-          {session.family === 'sqlite' && onSaveSqliteFile && (
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onSaveSqliteFile}>
-              {t('Save .sqlite')}
-            </button>
-          )}
+        {session.family === 'sqlite' && onSaveSqliteFile && (
+          <S.Button variant="secondary" size="sm" onClick={onSaveSqliteFile}>
+            {t('Save .sqlite')}
+          </S.Button>
+        )}
 
-          <button
-            type="button"
-            className="ndb-icon-btn"
-            title={t('Refresh')}
-            aria-label={t('Refresh')}
-            disabled={tab.loading}
-            onClick={() => onReload()}
-          >
-            <Icon name={tab.loading ? 'loader' : 'refresh'} />
-          </button>
-        </div>
-      </div>
+        <S.Button
+          variant="ghost"
+          size="xs"
+          title={t('Refresh')}
+          disabled={tab.loading}
+          onClick={() => onReload()}
+        >
+          <Icon name={tab.loading ? 'loader' : 'refresh'} size={14} />
+        </S.Button>
+      </Toolbar>
 
-      {/* Bulk Edit Selected Rows Bar (full workbench parity) */}
+      {/* Bulk Edit Selected Rows Bar */}
       {isEditable && tab.selectedRowIndices.length > 0 && tab.columns.length > 0 && (
-        <div className="ndb-inline-card">
-          <span className="ndb-field-label">{`${t('Bulk Edit')} (${tab.selectedRowIndices.length})`}</span>
-          <select
-            className="ndb-mono ndb-select-sm"
+        <Toolbar py={6} gap={8}>
+          <S.Text variant="caption" weight="semibold" size="xs">
+            {`${t('Bulk Edit')} (${tab.selectedRowIndices.length})`}
+          </S.Text>
+          <S.Select
+            size="xs"
             value={bulkCol || tab.columns[0]?.name || ''}
-            onChange={(e) => setBulkCol(e.currentTarget.value)}
-          >
-            {tab.columns.map((c) => (
-              <option key={c.name} value={c.name}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          <input
+            options={tab.columns.map((c) => ({ value: c.name, label: c.name }))}
+            onChange={(val) => setBulkCol(val)}
+          />
+          <S.Input
             type="text"
-            className="ndb-mono ndb-input-compact"
+            size="xs"
             disabled={bulkNull}
             placeholder={bulkNull ? 'NULL' : t('New value...')}
             value={bulkValue}
-            onChange={(e) => setBulkValue(e.currentTarget.value)}
+            layout={{ width: 180 }}
+            onChange={(val) => setBulkValue(val)}
+            onSubmit={handleApplyBulkEdit}
           />
-          <label className="ndb-checkbox-row">
-            <input type="checkbox" checked={bulkNull} onChange={(e) => setBulkNull(e.currentTarget.checked)} />
-            <span>NULL</span>
-          </label>
-          <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={handleApplyBulkEdit}>
+          <S.Checkbox checked={bulkNull} label="NULL" onChange={(checked) => setBulkNull(checked)} />
+          <S.Button variant="secondary" size="xs" onClick={handleApplyBulkEdit}>
             {t('Apply')}
-          </button>
-        </div>
+          </S.Button>
+        </Toolbar>
       )}
 
       {/* Visual WHERE Filter Builder Panel */}
       {tab.showFilterBuilder && (
-        <div className="ndb-filter-builder">
-          <div className="ndb-filter-rows">
+        <S.Stack
+          direction="col"
+          gap={8}
+          layout={{ px: 10, py: 8, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+        >
+          <S.Stack direction="col" gap={6}>
             {rules.map((rule, idx) => {
               const noValueOp = rule.operator === 'IS NULL' || rule.operator === 'IS NOT NULL';
               return (
-                <div key={rule.id || idx} className="ndb-filter-row">
+                <S.Stack key={rule.id || idx} direction="row" align="center" gap={6}>
                   {idx > 0 ? (
-                    <select
-                      className="ndb-mono ndb-select-sm ndb-filter-comb"
+                    <S.Select
+                      size="xs"
                       value={rule.combinator || 'AND'}
-                      onChange={(e) => updateRule(idx, { combinator: e.currentTarget.value as 'AND' | 'OR' })}
-                    >
-                      <option value="AND">AND</option>
-                      <option value="OR">OR</option>
-                    </select>
+                      options={[
+                        { value: 'AND', label: 'AND' },
+                        { value: 'OR', label: 'OR' },
+                      ]}
+                      layout={{ width: 72 }}
+                      onChange={(val) => updateRule(idx, { combinator: val as 'AND' | 'OR' })}
+                    />
                   ) : (
-                    <span className="ndb-filter-comb-label ndb-mono">WHERE</span>
+                    <S.Box layout={{ width: 72 }}>
+                      <S.Badge tone="muted" variant="outline" size="xs">
+                        WHERE
+                      </S.Badge>
+                    </S.Box>
                   )}
-                  <select
-                    className="ndb-mono ndb-select-sm"
+                  <S.Select
+                    size="xs"
                     value={rule.column}
-                    onChange={(e) => updateRule(idx, { column: e.currentTarget.value })}
-                  >
-                    {gridColumns.map((col) => (
-                      <option key={col.name} value={col.name}>
-                        {col.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className="ndb-mono ndb-select-sm"
+                    options={gridColumns.map((col) => ({ value: col.name, label: col.name }))}
+                    onChange={(val) => updateRule(idx, { column: val })}
+                  />
+                  <S.Select
+                    size="xs"
                     value={rule.operator}
-                    onChange={(e) => updateRule(idx, { operator: e.currentTarget.value as FilterOperator })}
-                  >
-                    {FILTER_OPERATORS.map((op) => (
-                      <option key={op} value={op}>
-                        {op}
-                      </option>
-                    ))}
-                  </select>
+                    options={FILTER_OPERATORS.map((op) => ({ value: op, label: op }))}
+                    onChange={(val) => updateRule(idx, { operator: val as FilterOperator })}
+                  />
                   {!noValueOp && (
-                    <input
+                    <S.Input
                       type="text"
-                      className="ndb-mono ndb-input-compact ndb-flex-1"
+                      size="xs"
                       placeholder={rule.operator === 'IN' || rule.operator === 'NOT IN' ? '1, 2, 3' : 'value...'}
                       value={rule.value ?? ''}
-                      onChange={(e) => updateRule(idx, { value: e.currentTarget.value })}
+                      layout={{ flex: 1 }}
+                      onChange={(val) => updateRule(idx, { value: val })}
+                      onSubmit={applyFilterRules}
                     />
                   )}
-                  <button
-                    type="button"
-                    className="ndb-icon-btn"
-                    aria-label="Remove rule"
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
+                    title="Remove rule"
                     onClick={() => onUpdateTab({ filterRules: rules.filter((_, i) => i !== idx) })}
                   >
-                    <Icon name="x" />
-                  </button>
-                </div>
+                    <Icon name="x" size={12} />
+                  </S.Button>
+                </S.Stack>
               );
             })}
-          </div>
-          <div className="ndb-filter-actions">
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={addRule}>
-              <Icon name="plus" />
+          </S.Stack>
+          <S.Stack direction="row" align="center" gap={6}>
+            <S.Button variant="ghost" size="xs" onClick={addRule}>
+              <Icon name="plus" size={12} />
               {t('Add Rule')}
-            </button>
-            <div className="ndb-spacer" />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+            </S.Button>
+            <Spacer />
+            <S.Button
+              variant="ghost"
+              size="xs"
               onClick={() => {
                 onUpdateTab({ filterRules: [], whereClause: '', appliedWhere: '', showFilterBuilder: false });
                 onReload({ page: 1, whereClause: '' });
               }}
             >
               {t('Clear')}
-            </button>
-            <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-xs" onClick={applyFilterRules}>
+            </S.Button>
+            <S.Button variant="primary" size="xs" onClick={applyFilterRules}>
               {t('Apply Rules')}
-            </button>
-          </div>
-        </div>
+            </S.Button>
+          </S.Stack>
+        </S.Stack>
       )}
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 10, py: 6, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
       {/* Main Editable Virtualized DataGrid */}
-      <div className="ndb-grid-host">
-        <PluginDataGrid
-          columns={gridColumns}
-          rows={tab.rows}
-          dirtyCells={tab.dirtyCells}
-          deletedRowIndices={tab.deletedRowIndices}
-          insertedRows={tab.insertedRows}
-          selectedRowIndices={tab.selectedRowIndices}
-          hiddenColumns={tab.hiddenColumns ?? []}
-          sort={tab.sort}
-          editable={isEditable}
-          loading={tab.loading}
-          emptyMessage={t('Table has no matching rows')}
-          onCellEdit={({ rowIndex, colName, value, isNull }) =>
-            handleCellEdit(rowIndex, colName, value, isNull)
-          }
-          onCellContextMenu={handleCellContextMenu}
-          onCellCopy={({ text }) => onCopyText(text, 'Cell')}
-          onFkJump={
-            onFkJump
-              ? ({ targetTable, targetColumn, targetSchema, value }) =>
-                  onFkJump({ table: targetTable, column: targetColumn, schema: targetSchema, value })
-              : undefined
-          }
-          onSortChange={(nextSort) => onReload({ page: 1, sort: nextSort })}
-          onRowSelect={({ selectedRowIndices }) => onUpdateTab({ selectedRowIndices })}
-          onShortcut={handleGridShortcut}
-        />
+      <S.DataGrid
+        columns={gridColumns}
+        rows={tab.rows}
+        dirtyCells={tab.dirtyCells}
+        deletedRowIndices={tab.deletedRowIndices}
+        insertedRows={tab.insertedRows}
+        selectedRowIndices={tab.selectedRowIndices}
+        hiddenColumns={tab.hiddenColumns ?? []}
+        sort={tab.sort}
+        editable={isEditable}
+        loading={tab.loading}
+        emptyMessage={t('Table has no matching rows')}
+        layout={{ flex: 1, minHeight: 0, width: '100%' }}
+        onCellEdit={({ rowIndex, colName, value, isNull }) =>
+          handleCellEdit(rowIndex, colName, value, isNull)
+        }
+        onCellContextMenu={handleCellContextMenu}
+        onCellCopy={({ text }) => onCopyText(text, 'Cell')}
+        onFkJump={
+          onFkJump
+            ? ({ targetTable, targetColumn, targetSchema, value }) =>
+                onFkJump({ table: targetTable, column: targetColumn, schema: targetSchema, value })
+            : undefined
+        }
+        onSortChange={(nextSort) => onReload({ page: 1, sort: nextSort })}
+        onRowSelect={({ selectedRowIndices }) => onUpdateTab({ selectedRowIndices })}
+        onShortcut={handleGridShortcut}
+      />
 
-        {/* Floating Pending Changes Bar */}
-        {hasPending && !readOnly && (
-          <div className="ndb-pending-bar" role="region" aria-label={t('Pending changes')}>
-            <div className="ndb-pending-summary">
-              <span className="ndb-pending-dot" />
-              <strong>{t('Pending changes')}</strong>
-              {insertCount > 0 && <span className="ndb-tag ndb-tag-ok ndb-mono">{`+${insertCount} insert`}</span>}
-              {dirtyCount > 0 && <span className="ndb-tag ndb-tag-warn ndb-mono">{`~${dirtyCount} cell`}</span>}
-              {deleteCount > 0 && <span className="ndb-tag ndb-tag-danger ndb-mono">{`-${deleteCount} delete`}</span>}
-            </div>
-            <div className="ndb-pending-actions">
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                disabled={!canUndo}
-                title={`${t('Undo')} (Cmd/Ctrl+Z)`}
-                onClick={handleUndo}
-              >
-                {t('Undo')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                disabled={!canRedo}
-                title={`${t('Redo')} (Cmd/Ctrl+Shift+Z)`}
-                onClick={handleRedo}
-              >
-                {t('Redo')}
-              </button>
-              <span className="ndb-divider-v" />
-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onPreviewChanges}>
-                <Icon name="file-code" />
-                {t('Preview SQL')}
-              </button>
-              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={onDiscardChanges}>
-                {t('Discard')}
-              </button>
-              <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" onClick={onCommitChanges}>
-                <Icon name="check" />
-                {t('Commit')}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
+      {/* Pending Changes Bar */}
+      {hasPending && !readOnly && (
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={8}
+          wrap
+          layout={{ px: 12, py: 7, flexShrink: 0, surface: 'warning-soft', border: 'top' }}
+        >
+          <StatusDot tone="warning" size={8} />
+          <S.Text variant="body" size="sm" weight="semibold">
+            {t('Pending changes')}
+          </S.Text>
+          {insertCount > 0 && (
+            <S.Badge tone="success" variant="soft" size="xs">
+              {`+${insertCount} insert`}
+            </S.Badge>
+          )}
+          {dirtyCount > 0 && (
+            <S.Badge tone="warning" variant="soft" size="xs">
+              {`~${dirtyCount} cell`}
+            </S.Badge>
+          )}
+          {deleteCount > 0 && (
+            <S.Badge tone="danger" variant="soft" size="xs">
+              {`-${deleteCount} delete`}
+            </S.Badge>
+          )}
+          <Spacer />
+          <S.Button
+            variant="ghost"
+            size="xs"
+            disabled={!canUndo}
+            title={`${t('Undo')} (Cmd/Ctrl+Z)`}
+            onClick={handleUndo}
+          >
+            {t('Undo')}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            disabled={!canRedo}
+            title={`${t('Redo')} (Cmd/Ctrl+Shift+Z)`}
+            onClick={handleRedo}
+          >
+            {t('Redo')}
+          </S.Button>
+          <S.Divider orientation="vertical" layout={{ height: 16 }} />
+          <S.Button variant="secondary" size="xs" onClick={onPreviewChanges}>
+            <Icon name="file-code" size={12} />
+            {t('Preview SQL')}
+          </S.Button>
+          <S.Button variant="ghost" size="xs" onClick={onDiscardChanges}>
+            {t('Discard')}
+          </S.Button>
+          <S.Button variant="primary" size="xs" onClick={onCommitChanges}>
+            {t('Commit')}
+          </S.Button>
+        </S.Stack>
+      )}
 
       {/* Pagination & Metrics Footer */}
-      <div className="ndb-result-strip ndb-mono">
-        <div className="ndb-pager">
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-            disabled={tab.loading || tab.page <= 1}
-            onClick={() => onReload({ page: tab.page - 1 })}
-          >
-            {t('Prev')}
-          </button>
-          <span>{`${t('Page')} ${tab.page} / ${totalPages}`}</span>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-            disabled={tab.loading || tab.page >= totalPages}
-            onClick={() => onReload({ page: tab.page + 1 })}
-          >
-            {t('Next')}
-          </button>
-          <select
-            aria-label="Page size"
-            className="ndb-pagesize-select"
-            value={tab.pageSize}
-            onChange={(e) => onReload({ page: 1, pageSize: Number(e.currentTarget.value) })}
-          >
-            <option value={50}>50 / page</option>
-            <option value={100}>100 / page</option>
-            <option value={500}>500 / page</option>
-          </select>
-        </div>
-
-        <span>{`${tab.totalEstimated ? '~' : ''}${tab.totalRows.toLocaleString()} ${t('total rows')}`}</span>
-        <span>{`${tab.executionMs} ms`}</span>
-        <span className="ndb-spacer" />
-        <span className="ndb-muted ndb-truncate">
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={10}
+        layout={{ px: 10, py: 5, flexShrink: 0, surface: 'subtle', border: 'top' }}
+      >
+        <S.Button
+          variant="ghost"
+          size="xs"
+          disabled={tab.loading || tab.page <= 1}
+          onClick={() => onReload({ page: tab.page - 1 })}
+        >
+          {t('Prev')}
+        </S.Button>
+        <S.Text variant="mono" size="xs">
+          {`${t('Page')} ${tab.page} / ${totalPages}`}
+        </S.Text>
+        <S.Button
+          variant="ghost"
+          size="xs"
+          disabled={tab.loading || tab.page >= totalPages}
+          onClick={() => onReload({ page: tab.page + 1 })}
+        >
+          {t('Next')}
+        </S.Button>
+        <S.Select
+          size="xs"
+          value={String(tab.pageSize)}
+          options={[
+            { value: '50', label: '50 / page' },
+            { value: '100', label: '100 / page' },
+            { value: '500', label: '500 / page' },
+          ]}
+          onChange={(val) => onReload({ page: 1, pageSize: Number(val) })}
+        />
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.totalEstimated ? '~' : ''}${tab.totalRows.toLocaleString()} ${t('total rows')}`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.executionMs} ms`}
+        </S.Text>
+        <Spacer />
+        <S.Text variant="caption" tone="muted" size="xs" truncate>
           {readOnly ? t('Read-Only Mode') : t('Double-click cell to edit · Right-click for actions')}
-        </span>
-      </div>
-    </div>
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

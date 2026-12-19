@@ -1,10 +1,10 @@
 /**
  * Data Dictionary Exporter (Markdown / HTML / DBML) & Model Code Generator (7 Languages) Drawer.
- * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+ * Lazy-loaded via React.lazy. Pure Semantic v2 primitives.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { PluginCodeEditor } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type { RelationalDriver, TableStructure } from '../../drivers/types';
 import {
@@ -15,6 +15,7 @@ import {
   generateModelCode,
   type ModelCodeFormat,
 } from '../../sql/dataDictionary';
+import { DrawerShell, FormField, Spacer, StatusBanner } from '../semanticKit';
 import { isRelationalDriver, schemaCacheKey } from '../sessionManager';
 import type { ActiveSession } from '../types';
 
@@ -165,121 +166,113 @@ export function DocsAndModelDrawer({
   };
 
   return (
-    <aside className="ndb-drawer ndb-drawer-picker" style={{ width: 580 }}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <h2>{t('Data Dictionary & Model Generator')}</h2>
-          <span className="ndb-drawer-subtitle ndb-mono">{`${db}${schema ? `.${schema}` : ''} · ${structures.length} tables`}</span>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Data Dictionary & Model Generator')}
+      subtitle={`${db}${schema ? `.${schema}` : ''} · ${structures.length} tables`}
+      icon="book-open"
+      width={580}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <S.Button variant="secondary" size="sm" disabled={!activeCode} onClick={() => void handleCopy()}>
+            <Icon name="file-code" size={13} />
+            {t('Copy')}
+          </S.Button>
+          <Spacer />
+          {onSaveExportFile && (
+            <S.Button variant="primary" size="sm" disabled={!activeCode} onClick={() => void handleDownload()}>
+              {activeTab === 'dictionary'
+                ? `${t('Export')} .${dictFormat === 'markdown' ? 'md' : dictFormat}`
+                : `${t('Save')} ${generatedModel?.fileName || ''}`}
+            </S.Button>
+          )}
+        </S.Stack>
+      }
+    >
+      {/* Mode Switcher */}
+      <S.Stack direction="row" align="center" gap={8}>
+        <S.Tabs
+          variant="pill"
+          value={activeTab}
+          items={[
+            { id: 'dictionary', label: t('Data Dictionary') },
+            { id: 'model', label: t('Model Code (7 Langs)') },
+          ]}
+          onChange={(id) => setActiveTab(id as 'dictionary' | 'model')}
+        />
+        <Spacer />
+        <S.Button variant="ghost" size="xs" disabled={loading} onClick={() => void loadSchemaStructures()}>
+          <Icon name={loading ? 'loader' : 'refresh'} size={13} />
+          {t('Reload')}
+        </S.Button>
+      </S.Stack>
 
-      <div className="ndb-drawer-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {/* Mode Switcher */}
-        <div className="ndb-inline-row" style={{ gap: 8 }}>
-          <div className="ndb-segmented">
-            <button type="button" className={activeTab === 'dictionary' ? 'is-active' : ''} onClick={() => setActiveTab('dictionary')}>
-              {t('Data Dictionary')}
-            </button>
-            <button type="button" className={activeTab === 'model' ? 'is-active' : ''} onClick={() => setActiveTab('model')}>
-              {t('Model Code (7 Langs)')}
-            </button>
-          </div>
-          <div className="ndb-spacer" />
-          <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" disabled={loading} onClick={() => void loadSchemaStructures()}>
-            <Icon name={loading ? 'loader' : 'refresh'} />
-            {t('Reload')}
-          </button>
-        </div>
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
 
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Controls per Tab */}
-        {activeTab === 'dictionary' ? (
-          <div className="ndb-inline-row" style={{ gap: 8 }}>
-            <span className="ndb-field-label">{t('Format')}</span>
-            <div className="ndb-segmented">
-              <button type="button" className={dictFormat === 'markdown' ? 'is-active' : ''} onClick={() => setDictFormat('markdown')}>Markdown</button>
-              <button type="button" className={dictFormat === 'html' ? 'is-active' : ''} onClick={() => setDictFormat('html')}>HTML</button>
-              <button type="button" className={dictFormat === 'dbml' ? 'is-active' : ''} onClick={() => setDictFormat('dbml')}>DBML</button>
-            </div>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span className="ndb-field-label">{t('Table')}</span>
-                <select
-                  className="ndb-select-sm ndb-mono"
-                  value={selectedTable}
-                  onChange={(e) => setSelectedTable(e.currentTarget.value)}
-                >
-                  {structures.map((st) => (
-                    <option key={st.table} value={st.table}>{st.table}</option>
-                  ))}
-                </select>
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span className="ndb-field-label">{t('Target Language')}</span>
-                <select
-                  className="ndb-select-sm"
-                  value={modelFormat}
-                  onChange={(e) => setModelFormat(e.currentTarget.value as ModelCodeFormat)}
-                >
-                  {MODEL_CODE_FORMATS.map((f) => (
-                    <option key={f.id} value={f.id}>{f.label}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="ndb-inline-row" style={{ gap: 14 }}>
-              <label className="ndb-checkbox-row">
-                <input type="checkbox" checked={includeComments} onChange={(e) => setIncludeComments(e.currentTarget.checked)} />
-                <span>{t('Include comments')}</span>
-              </label>
-              <label className="ndb-checkbox-row">
-                <input type="checkbox" checked={camelCaseFields} onChange={(e) => setCamelCaseFields(e.currentTarget.checked)} />
-                <span>{t('camelCase fields')}</span>
-              </label>
-            </div>
-          </div>
-        )}
-
-        {/* Code Preview */}
-        <div style={{ flex: 1, minHeight: 320, border: '1px solid var(--plugin-hairline)', borderRadius: 'var(--plugin-radius-sm)', overflow: 'hidden' }}>
-          <PluginCodeEditor
-            value={loading ? '// Loading schema metadata...' : activeCode || '// No tables available in this schema.'}
-            language="plaintext"
-            readOnly
-            wordWrap="on"
-            height="100%"
+      {/* Controls per Tab */}
+      {activeTab === 'dictionary' ? (
+        <S.Stack direction="row" align="center" gap={8}>
+          <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+            {t('Format')}
+          </S.Text>
+          <S.Tabs
+            variant="pill"
+            value={dictFormat}
+            items={[
+              { id: 'markdown', label: 'Markdown' },
+              { id: 'html', label: 'HTML' },
+              { id: 'dbml', label: 'DBML' },
+            ]}
+            onChange={(id) => setDictFormat(id as 'markdown' | 'html' | 'dbml')}
           />
-        </div>
-      </div>
+        </S.Stack>
+      ) : (
+        <S.Stack direction="col" gap={8}>
+          <S.Grid columns={2} gap={8}>
+            <FormField label={t('Table')}>
+              <S.Select
+                size="sm"
+                value={selectedTable}
+                options={structures.map((st) => ({ value: st.table, label: st.table }))}
+                onChange={(val) => setSelectedTable(val)}
+              />
+            </FormField>
+            <FormField label={t('Target Language')}>
+              <S.Select
+                size="sm"
+                value={modelFormat}
+                options={MODEL_CODE_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
+                onChange={(val) => setModelFormat(val as ModelCodeFormat)}
+              />
+            </FormField>
+          </S.Grid>
+          <S.Stack direction="row" align="center" gap={14} wrap>
+            <S.Checkbox
+              checked={includeComments}
+              label={t('Include comments')}
+              onChange={(checked) => setIncludeComments(checked)}
+            />
+            <S.Checkbox
+              checked={camelCaseFields}
+              label={t('camelCase fields')}
+              onChange={(checked) => setCamelCaseFields(checked)}
+            />
+          </S.Stack>
+        </S.Stack>
+      )}
 
-      <footer className="ndb-drawer-footer">
-        <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={!activeCode} onClick={() => void handleCopy()}>
-          <Icon name="file-code" />
-          {t('Copy')}
-        </button>
-        <div className="ndb-spacer" />
-        {onSaveExportFile && (
-          <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={!activeCode} onClick={() => void handleDownload()}>
-            <Icon name="book-open" />
-            {activeTab === 'dictionary'
-              ? `${t('Export')} .${dictFormat === 'markdown' ? 'md' : dictFormat}`
-              : `${t('Save')} ${generatedModel?.fileName || ''}`}
-          </button>
-        )}
-      </footer>
-    </aside>
+      {/* Code Preview */}
+      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 340 }}>
+        <S.CodeEditor
+          value={loading ? '// Loading schema metadata...' : activeCode || '// No tables available in this schema.'}
+          language="plaintext"
+          readOnly
+          wordWrap="on"
+          height={360}
+        />
+      </S.Box>
+    </DrawerShell>
   );
 }
 

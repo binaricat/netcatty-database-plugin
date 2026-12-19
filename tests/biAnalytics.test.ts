@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from './_semanticTestHelper';
 import type { PluginAIClient, PluginContext } from '@netcatty/plugin-sdk';
 import {
   appendMongoSafeLimit,
@@ -613,7 +613,7 @@ test('BiAnalyticsTab and SqlQueryTab Chart tab render bi-chart widget with zero 
     crossFilter: { sourceCardId: card.id, column: 'tier', value: 'enterprise', seriesIndex: 0, datumIndex: 0 },
   };
 
-  const biHtml = renderToStaticMarkup(
+  const bi = renderSemantic(
     React.createElement(BiAnalyticsTab, {
       tab: biTab,
       session,
@@ -629,23 +629,22 @@ test('BiAnalyticsTab and SqlQueryTab Chart tab render bi-chart widget with zero 
     }),
   );
 
-  assert.ok(biHtml.includes('BI Dashboard'), 'BiAnalyticsTab must render BI Dashboard header');
-  assert.ok(biHtml.includes('assets/ui/bar-chart-2.svg'), 'BiAnalyticsTab header must use Lucide bar-chart-2 icon');
-  assert.ok(biHtml.includes('assets/ui/sparkles.svg'), 'BiAnalyticsTab Ask Catty Agent CTA keeps sparkles icon');
-  assert.ok(biHtml.includes('Refresh All'), 'BiAnalyticsTab must render Refresh All action');
-  assert.ok(biHtml.includes('Export MD'), 'BiAnalyticsTab must render Export MD action');
-  assert.ok(biHtml.includes('Export JSON'), 'BiAnalyticsTab must render Export JSON action');
-  assert.ok(biHtml.includes('Ask Catty Agent'), 'BiAnalyticsTab must render Ask Catty Agent action');
-  assert.equal(biHtml.includes('ndb-bi-ask-bar'), false, 'BiAnalyticsTab must NOT render duplicate AI prompt input');
-  assert.ok(biHtml.includes('data-plugin-widget="bi-chart"'), 'BiAnalyticsTab must render host bi-chart widget');
-  assert.ok(biHtml.includes('data-plugin-widget="data-grid"'), 'BiAnalyticsTab must render underlying data-grid widget');
-  assert.ok(biHtml.includes('Filtered: tier = &quot;enterprise&quot;'), 'BiAnalyticsTab must render active cross-filter chip');
-  assert.ok(biHtml.includes('Revenue by Tier'));
-  assert.equal(/<svg[\s>]/i.test(biHtml), false, 'BiAnalyticsTab must have ZERO inline <svg>');
-  assert.equal(/<canvas[\s>]/i.test(biHtml), false, 'BiAnalyticsTab must have ZERO inline <canvas>');
+  assert.ok(bi.text.includes('BI Dashboard'), 'BiAnalyticsTab must render BI Dashboard header');
+  assert.ok(bi.markup.includes('assets/ui/bar-chart-2.svg'), 'BiAnalyticsTab header must use Lucide bar-chart-2 icon');
+  assert.ok(bi.markup.includes('assets/ui/sparkles.svg'), 'BiAnalyticsTab Ask Catty Agent CTA keeps sparkles icon');
+  assert.ok(bi.text.includes('Refresh All'), 'BiAnalyticsTab must render Refresh All action');
+  assert.ok(bi.text.includes('Export MD'), 'BiAnalyticsTab must render Export MD action');
+  assert.ok(bi.text.includes('Export JSON'), 'BiAnalyticsTab must render Export JSON action');
+  assert.ok(bi.text.includes('Ask Catty Agent'), 'BiAnalyticsTab must render Ask Catty Agent action');
+  assert.ok(bi.findAll('BiChart').length > 0, 'BiAnalyticsTab must render host BiChart widget');
+  assert.ok(bi.findAll('DataGrid').length > 0, 'BiAnalyticsTab must render underlying DataGrid widget');
+  assert.ok(bi.text.includes('Filtered: tier = "enterprise"'), 'BiAnalyticsTab must render active cross-filter chip');
+  assert.ok(bi.text.includes('Revenue by Tier'));
+  assert.equal(/<svg[\s>]/i.test(bi.markup), false, 'BiAnalyticsTab must have ZERO inline <svg>');
+  assert.equal(/<canvas[\s>]/i.test(bi.markup), false, 'BiAnalyticsTab must have ZERO inline <canvas>');
 
   // Verify clean empty state routes users to Catty Agent or New SQL Query
-  const emptyHtml = renderToStaticMarkup(
+  const empty = renderSemantic(
     React.createElement(BiAnalyticsTab, {
       tab: { ...biTab, cards: [], activeCardId: null, crossFilter: null },
       session,
@@ -660,12 +659,11 @@ test('BiAnalyticsTab and SqlQueryTab Chart tab render bi-chart widget with zero 
       onNotify: () => {},
     }),
   );
-  assert.ok(emptyHtml.includes('Ask Catty Agent'));
-  assert.ok(emptyHtml.includes('New SQL Query'));
-  assert.equal(emptyHtml.includes('ndb-bi-ask-bar'), false);
+  assert.ok(empty.text.includes('Ask Catty Agent'));
+  assert.ok(empty.text.includes('New SQL Query'));
 
   // Verify zh-CN localization
-  const biHtmlZh = renderToStaticMarkup(
+  const biZh = renderSemantic(
     React.createElement(BiAnalyticsTab, {
       tab: biTab,
       session,
@@ -680,9 +678,9 @@ test('BiAnalyticsTab and SqlQueryTab Chart tab render bi-chart widget with zero 
       onNotify: () => {},
     }),
   );
-  assert.ok(biHtmlZh.includes('BI 看板'));
-  assert.ok(biHtmlZh.includes('分析洞察'));
-  assert.ok(biHtmlZh.includes('已联动筛选'));
+  assert.ok(biZh.text.includes('BI 看板'));
+  assert.ok(biZh.text.includes('分析洞察'));
+  assert.ok(biZh.text.includes('已联动筛选'));
 
   // Verify SqlQueryTab inline Chart tab
   const sqlTab: SqlQueryTabState = {
@@ -710,7 +708,7 @@ test('BiAnalyticsTab and SqlQueryTab Chart tab render bi-chart widget with zero 
     lastParamValues: {},
   };
 
-  const sqlHtml = renderToStaticMarkup(
+  const sql = renderSemantic(
     React.createElement(SqlQueryTab, {
       tab: sqlTab,
       session,
@@ -733,12 +731,12 @@ test('BiAnalyticsTab and SqlQueryTab Chart tab render bi-chart widget with zero 
     }),
   );
 
-  assert.ok(sqlHtml.includes('data-plugin-widget="bi-chart"'), 'SqlQueryTab Chart tab must render host bi-chart widget');
-  assert.ok(sqlHtml.includes('assets/ui/bar-chart-2.svg'), 'SqlQueryTab Chart subtab must use Lucide bar-chart-2 icon');
-  assert.equal(sqlHtml.includes('assets/ui/sparkles.svg'), false, 'SqlQueryTab Chart subtab must not use sparkles icon');
-  assert.ok(sqlHtml.includes('Pin to BI Dashboard'), 'SqlQueryTab Chart tab must expose Pin to BI Dashboard CTA');
-  assert.equal(/<svg[\s>]/i.test(sqlHtml), false, 'SqlQueryTab Chart tab must have ZERO inline <svg>');
-  assert.equal(/<canvas[\s>]/i.test(sqlHtml), false, 'SqlQueryTab Chart tab must have ZERO inline <canvas>');
+  assert.ok(sql.findAll('BiChart').length > 0, 'SqlQueryTab Chart tab must render host BiChart widget');
+  assert.ok(sql.markup.includes('assets/ui/bar-chart-2.svg'), 'SqlQueryTab Chart subtab must use Lucide bar-chart-2 icon');
+  assert.equal(sql.markup.includes('assets/ui/sparkles.svg'), false, 'SqlQueryTab Chart subtab must not use sparkles icon');
+  assert.ok(sql.text.includes('Pin to BI Dashboard'), 'SqlQueryTab Chart tab must expose Pin to BI Dashboard CTA');
+  assert.equal(/<svg[\s>]/i.test(sql.markup), false, 'SqlQueryTab Chart tab must have ZERO inline <svg>');
+  assert.equal(/<canvas[\s>]/i.test(sql.markup), false, 'SqlQueryTab Chart tab must have ZERO inline <canvas>');
 });
 
 /* ============================================================================
@@ -901,7 +899,7 @@ test('BiAnalyticsTab and MongoWorkbenchTab render MongoDB Aggregation BI control
     result: mongoResult,
   };
 
-  const mongoBiHtml = renderToStaticMarkup(
+  const mongoBi = renderSemantic(
     React.createElement(BiAnalyticsTab, {
       tab: {
         id: 'bi-mongo-1',
@@ -930,11 +928,11 @@ test('BiAnalyticsTab and MongoWorkbenchTab render MongoDB Aggregation BI control
     }),
   );
 
-  assert.ok(mongoBiHtml.includes('data-plugin-widget="bi-chart"'), 'MongoDB BiAnalyticsTab must render bi-chart widget');
-  assert.ok(mongoBiHtml.includes('assets/ui/bar-chart-2.svg'), 'MongoDB BiAnalyticsTab must use bar-chart-2 icon');
-  assert.ok(mongoBiHtml.includes('Pipeline'), 'MongoDB BiAnalyticsTab must label query inspector as Pipeline');
-  assert.equal(mongoBiHtml.includes('Open in SQL Editor'), false, 'MongoDB BiAnalyticsTab must hide Open in SQL Editor');
-  assert.equal(/<svg[\s>]/i.test(mongoBiHtml), false, 'MongoDB BiAnalyticsTab must have ZERO inline <svg>');
+  assert.ok(mongoBi.findAll('BiChart').length > 0, 'MongoDB BiAnalyticsTab must render BiChart widget');
+  assert.ok(mongoBi.markup.includes('assets/ui/bar-chart-2.svg'), 'MongoDB BiAnalyticsTab must use bar-chart-2 icon');
+  assert.ok(mongoBi.text.includes('Pipeline'), 'MongoDB BiAnalyticsTab must label query inspector as Pipeline');
+  assert.equal(mongoBi.text.includes('Open in SQL Editor'), false, 'MongoDB BiAnalyticsTab must hide Open in SQL Editor');
+  assert.equal(/<svg[\s>]/i.test(mongoBi.markup), false, 'MongoDB BiAnalyticsTab must have ZERO inline <svg>');
 
   const mongoTab: MongoWorkbenchTabState = {
     id: 'mongo-tab-1',
@@ -966,7 +964,7 @@ test('BiAnalyticsTab and MongoWorkbenchTab render MongoDB Aggregation BI control
     executionMs: 6,
   };
 
-  const mongoTabHtml = renderToStaticMarkup(
+  const mongoRendered = renderSemantic(
     React.createElement(MongoWorkbenchTab, {
       tab: mongoTab,
       driver: mongoSession.driver as unknown as import('../src/drivers/types').MongoDriver,
@@ -981,7 +979,7 @@ test('BiAnalyticsTab and MongoWorkbenchTab render MongoDB Aggregation BI control
     }),
   );
 
-  assert.ok(mongoTabHtml.includes('Pin to BI'), 'MongoWorkbenchTab aggregate mode must show Pin to BI CTA');
-  assert.ok(mongoTabHtml.includes('assets/ui/bar-chart-2.svg'), 'MongoWorkbenchTab Pin to BI button must use bar-chart-2 icon');
-  assert.equal(/<svg[\s>]/i.test(mongoTabHtml), false, 'MongoWorkbenchTab must have ZERO inline <svg>');
+  assert.ok(mongoRendered.text.includes('Pin to BI'), 'MongoWorkbenchTab aggregate mode must show Pin to BI CTA');
+  assert.ok(mongoRendered.markup.includes('assets/ui/bar-chart-2.svg'), 'MongoWorkbenchTab Pin to BI button must use bar-chart-2 icon');
+  assert.equal(/<svg[\s>]/i.test(mongoRendered.markup), false, 'MongoWorkbenchTab must have ZERO inline <svg>');
 });

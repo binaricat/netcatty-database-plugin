@@ -1,17 +1,19 @@
 /**
- * Left Connection Hub & Multi-DB / Multi-Schema Lazy Object Explorer (v0.3.0).
- * - Folds system schemas (pg_catalog, pg_toast, information_schema, sys, performance_schema, mysql) under a collapsed "System Schemas" node (P1-4)
- * - Expandable Table -> Columns, Indexes, Foreign Keys tree nodes (P1-4)
- * - View/Routine/Trigger Object Definition viewer launch (P0-1, P0-7)
- * - Read-Only shield badge & SQLite Save / Save As context actions (P0-2, P0-10)
- * - MongoDB collection right-click menu + Create/Drop Collection & Analyze Schema (P1-4)
- * - Export / Import Connections JSON & DBeaver data-sources.json (P1-5)
+ * Left Connection Hub & Multi-DB / Multi-Schema Lazy Object Explorer (SDK v2 Semantic).
+ * - Folds system schemas under a collapsed "System Schemas" node
+ * - Expandable Table -> Columns, Indexes, Foreign Keys tree nodes
+ * - View/Routine/Trigger/Sequence/Event/Type/Extension/Synonym/Rule/Dictionary/Index/LinkedServer Object Definition launch
+ * - Read-Only shield badge & SQLite Save / Save As actions
+ * - MongoDB, Redis, Graph, Search, KV, MQ explorers
+ * - Anchored Popover action menus for every connection, schema, table, and object (works identically on Electron & GPUI)
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import { Icon } from '../../Icon';
+import { Icon, type IconName } from '../../Icon';
 import type { DropObjectKind, RoutineSummary, TriggerSummary } from '../../drivers/types';
 import { canDropRoutineObject, resolveRoutineDropKind } from '../../sql/routineSql';
+import { EmptyBox, MenuItem, MenuList, Spacer, StatusDot } from '../semanticKit';
 import { schemaCacheKey } from '../sessionManager';
 import type {
   ActiveSession,
@@ -22,10 +24,16 @@ import type {
 } from '../types';
 import { EngineIcon, EnvColorDot } from './EngineBadge';
 
-const SYSTEM_SCHEMA_RE = /^(pg_catalog|pg_toast|pg_temp.*|information_schema|sys|mysql|performance_schema|system|temp)$/i;
+const SYSTEM_SCHEMA_RE =
+  /^(pg_catalog|pg_toast|pg_temp.*|information_schema|sys|mysql|performance_schema|system|temp)$/i;
 
 export function isSystemSchema(s: { name: string; isSystem?: boolean }): boolean {
   return Boolean(s.isSystem || SYSTEM_SCHEMA_RE.test(s.name));
+}
+
+function safeAnchorId(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `ndb_m_${cleaned.slice(0, 68)}`;
 }
 
 export interface SidebarExplorerProps {
@@ -84,7 +92,14 @@ export interface SidebarExplorerProps {
   onCreateSchema?: (connectionId: string, database: string) => void;
   onInstallExtension?: (connectionId: string, database: string, schema: string, name: string) => void;
   onToggleEvent?: (connectionId: string, database: string, schema: string, name: string, enable: boolean) => void;
-  onToggleTrigger?: (connectionId: string, database: string, schema: string, tableName: string, name: string, enable: boolean) => void;
+  onToggleTrigger?: (
+    connectionId: string,
+    database: string,
+    schema: string,
+    tableName: string,
+    name: string,
+    enable: boolean,
+  ) => void;
   onOpenErDiagram: (connectionId: string, database: string, schema: string) => void;
   onOpenBiStudio?: (
     connectionId: string,
@@ -96,7 +111,12 @@ export interface SidebarExplorerProps {
   onOpenSearchIndex?: (connectionId: string, index: string) => void;
   onOpenKvTab?: (connectionId: string, namespace?: string) => void;
   onOpenMqTab?: (connectionId: string, vhost?: string) => void;
-  onOpenMongoCollection: (connectionId: string, database: string, collection: string, initialSubTab?: 'documents' | 'indexes' | 'schema') => void;
+  onOpenMongoCollection: (
+    connectionId: string,
+    database: string,
+    collection: string,
+    initialSubTab?: 'documents' | 'indexes' | 'schema',
+  ) => void;
   onCreateMongoCollection: (connectionId: string, database: string) => void;
   onDropMongoCollection: (connectionId: string, database: string, collection: string) => void;
   onOpenCreateTable: (connectionId: string, database: string, schema: string) => void;
@@ -120,6 +140,94 @@ export interface SidebarExplorerProps {
   onCopyText: (text: string, label: string) => void;
   onRefreshSchema: (connectionId: string, database: string, schema: string) => void;
   onOpenContextMenu: (x: number, y: number, items: ContextMenuItem[]) => void;
+}
+
+function TreeFolderRow({
+  label,
+  count,
+  open,
+  onToggle,
+  trailing,
+}: {
+  label: string;
+  count?: number;
+  open: boolean;
+  onToggle: () => void;
+  trailing?: React.ReactNode;
+}) {
+  return (
+    <S.Stack direction="row" align="center" gap={2}>
+      <S.Button variant="ghost" size="xs" layout={{ flex: 1, minWidth: 0 }} onClick={onToggle}>
+        <S.Stack direction="row" align="center" gap={5} layout={{ width: '100%' }}>
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+          <S.Text variant="caption" tone="muted" weight="medium" size="xs" truncate>
+            {label}
+          </S.Text>
+          {count !== undefined && (
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(count)}
+            </S.Badge>
+          )}
+        </S.Stack>
+      </S.Button>
+      {trailing}
+    </S.Stack>
+  );
+}
+
+function TreeObjectRow({
+  icon,
+  label,
+  meta,
+  title,
+  onClick,
+  menuAnchorId,
+  onOpenMenu,
+  actionTitle,
+}: {
+  icon: IconName;
+  label: string;
+  meta?: string | number;
+  title?: string;
+  onClick: () => void;
+  menuAnchorId?: string;
+  onOpenMenu?: () => void;
+  actionTitle?: string;
+}) {
+  return (
+    <S.Stack direction="row" align="center" gap={2}>
+      <S.Button
+        variant="ghost"
+        size="xs"
+        title={title ?? label}
+        layout={{ flex: 1, minWidth: 0 }}
+        onClick={onClick}
+      >
+        <S.Stack direction="row" align="center" gap={6} layout={{ width: '100%' }}>
+          <Icon name={icon} size={13} />
+          <S.Text variant="body" size="xs" truncate layout={{ flex: 1 }}>
+            {label}
+          </S.Text>
+          {meta !== undefined && (
+            <S.Text variant="mono" tone="muted" size="xs">
+              {String(meta)}
+            </S.Text>
+          )}
+        </S.Stack>
+      </S.Button>
+      {menuAnchorId && onOpenMenu && (
+        <S.Button
+          anchorId={menuAnchorId}
+          variant="ghost"
+          size="xs"
+          title={actionTitle ?? 'Actions'}
+          onClick={onOpenMenu}
+        >
+          ···
+        </S.Button>
+      )}
+    </S.Stack>
+  );
 }
 
 export function SidebarExplorer({
@@ -171,17 +279,21 @@ export function SidebarExplorer({
   onSaveSqlite,
   onCopyText,
   onRefreshSchema,
-  onOpenContextMenu,
 }: SidebarExplorerProps) {
   const [search, setSearch] = useState('');
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [activeMenu, setActiveMenu] = useState<{ anchorId: string; items: ContextMenuItem[] } | null>(null);
 
   const isExpanded = (key: string, defaultOpen = false) =>
     Object.prototype.hasOwnProperty.call(expandedNodes, key) ? expandedNodes[key] : defaultOpen;
 
   const toggleNode = (key: string, defaultOpen = false) => {
     setExpandedNodes((prev) => ({ ...prev, [key]: !isExpanded(key, defaultOpen) }));
+  };
+
+  const openAnchoredMenu = (anchorId: string, items: ContextMenuItem[]) => {
+    setActiveMenu((prev) => (prev?.anchorId === anchorId ? null : { anchorId, items }));
   };
 
   const q = search.trim().toLowerCase();
@@ -219,12 +331,10 @@ export function SidebarExplorer({
     });
   }, [connections, sessions, q]);
 
-  const openConnMenu = (e: React.MouseEvent, conn: SavedConnection) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const buildConnMenuItems = (conn: SavedConnection): ContextMenuItem[] => {
     const sess = sessions[conn.id];
     const online = Boolean(sess);
-    const items: ContextMenuItem[] = [
+    return [
       online
         ? { id: 'disconnect', label: t('Disconnect'), onSelect: () => onDisconnect(conn.id) }
         : { id: 'connect', label: t('Connect'), onSelect: () => onConnect(conn) },
@@ -243,7 +353,15 @@ export function SidebarExplorer({
             },
           ]
         : []),
-      ...(online && sess && sess.family !== 'redis' && sess.family !== 'mongodb' && sess.family !== 'graph' && sess.family !== 'search' && sess.family !== 'kv' && sess.family !== 'mq' && conn.engine !== 'sqlite'
+      ...(online &&
+      sess &&
+      sess.family !== 'redis' &&
+      sess.family !== 'mongodb' &&
+      sess.family !== 'graph' &&
+      sess.family !== 'search' &&
+      sess.family !== 'kv' &&
+      sess.family !== 'mq' &&
+      conn.engine !== 'sqlite'
         ? [
             ...(onCreateDatabase
               ? [
@@ -263,7 +381,8 @@ export function SidebarExplorer({
                     label: `${t('Drop Database')} (${sess.activeDatabase})`,
                     danger: true,
                     disabled: Boolean(conn.readOnly),
-                    onSelect: () => onDropObject(conn.id, sess.activeDatabase, '', sess.activeDatabase, 'database'),
+                    onSelect: () =>
+                      onDropObject(conn.id, sess.activeDatabase, '', sess.activeDatabase, 'database'),
                   },
                 ]
               : []),
@@ -295,70 +414,67 @@ export function SidebarExplorer({
         onSelect: () => onDeleteConnection(conn),
       },
     ];
-    onOpenContextMenu(e.clientX, e.clientY, items);
   };
 
-  const openSchemaMenu = (e: React.MouseEvent, connId: string, db: string, schema: string, readOnly: boolean) => {
-    e.preventDefault();
-    e.stopPropagation();
-    onOpenContextMenu(e.clientX, e.clientY, [
-      { id: 'er', label: t('View ER Diagram'), onSelect: () => onOpenErDiagram(connId, db, schema) },
-      ...(onOpenBiStudio
-        ? [
-            {
-              id: 'bi-studio',
-              label: t('Open BI Dashboard'),
-              onSelect: () => onOpenBiStudio(connId),
-            },
-          ]
-        : []),
-      {
-        id: 'create-table',
-        label: t('Create Table'),
-        disabled: readOnly,
-        onSelect: () => onOpenCreateTable(connId, db, schema),
-      },
-      ...(onCreateSchema
-        ? [
-            {
-              id: 'create-schema',
-              label: t('Create Schema'),
-              disabled: readOnly,
-              onSelect: () => onCreateSchema(connId, db),
-            },
-          ]
-        : []),
-      { id: 'dump', label: t('Dump Schema SQL'), onSelect: () => onDumpSchema(connId, db, schema) },
-      { id: 'copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(schema, schema) },
-      { id: 'refresh', label: t('Refresh'), onSelect: () => onRefreshSchema(connId, db, schema) },
-      ...(!isSystemSchema({ name: schema })
-        ? [
-            {
-              id: 'drop-schema',
-              label: t('Drop Schema'),
-              danger: true,
-              disabled: readOnly,
-              dividerBefore: true,
-              onSelect: () => onDropObject(connId, db, schema, schema, 'schema'),
-            },
-          ]
-        : []),
-    ]);
-  };
+  const buildSchemaMenuItems = (
+    connId: string,
+    db: string,
+    schema: string,
+    readOnly: boolean,
+  ): ContextMenuItem[] => [
+    { id: 'er', label: t('View ER Diagram'), onSelect: () => onOpenErDiagram(connId, db, schema) },
+    ...(onOpenBiStudio
+      ? [
+          {
+            id: 'bi-studio',
+            label: t('Open BI Dashboard'),
+            onSelect: () => onOpenBiStudio(connId),
+          },
+        ]
+      : []),
+    {
+      id: 'create-table',
+      label: t('Create Table'),
+      disabled: readOnly,
+      onSelect: () => onOpenCreateTable(connId, db, schema),
+    },
+    ...(onCreateSchema
+      ? [
+          {
+            id: 'create-schema',
+            label: t('Create Schema'),
+            disabled: readOnly,
+            onSelect: () => onCreateSchema(connId, db),
+          },
+        ]
+      : []),
+    { id: 'dump', label: t('Dump Schema SQL'), onSelect: () => onDumpSchema(connId, db, schema) },
+    { id: 'copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(schema, schema) },
+    { id: 'refresh', label: t('Refresh'), onSelect: () => onRefreshSchema(connId, db, schema) },
+    ...(!isSystemSchema({ name: schema })
+      ? [
+          {
+            id: 'drop-schema',
+            label: t('Drop Schema'),
+            danger: true,
+            disabled: readOnly,
+            dividerBefore: true,
+            onSelect: () => onDropObject(connId, db, schema, schema, 'schema'),
+          },
+        ]
+      : []),
+  ];
 
-  const openTableMenu = (
-    e: React.MouseEvent,
+  const buildTableMenuItems = (
     connId: string,
     db: string,
     schema: string,
     obj: TableSummary | ViewSummary,
     kind: 'table' | 'view',
     readOnly: boolean,
-  ) => {
-    e.preventDefault();
-    e.stopPropagation();
+  ): ContextMenuItem[] => {
     const isTable = kind === 'table';
-    const items: ContextMenuItem[] = [
+    return [
       { id: 'open-data', label: t('Open Data'), onSelect: () => onOpenTableData(connId, db, schema, obj.name) },
       ...(isTable
         ? [
@@ -461,11 +577,9 @@ export function SidebarExplorer({
         onSelect: () => onRefreshSchema(connId, db, schema),
       },
     ];
-    onOpenContextMenu(e.clientX, e.clientY, items);
   };
 
-  const openRoutineOrTriggerMenu = (
-    e: React.MouseEvent,
+  const buildRoutineOrTriggerMenuItems = (
     connId: string,
     engine: string,
     db: string,
@@ -473,9 +587,7 @@ export function SidebarExplorer({
     item: RoutineSummary | TriggerSummary,
     kind: 'routine' | 'trigger',
     readOnly: boolean,
-  ) => {
-    e.preventDefault();
-    e.stopPropagation();
+  ): ContextMenuItem[] => {
     const isRoutine = kind === 'routine';
     const routineItem = isRoutine ? (item as RoutineSummary) : null;
     const triggerItem = isRoutine ? null : (item as TriggerSummary);
@@ -484,7 +596,7 @@ export function SidebarExplorer({
       : 'trigger';
     const def = item.definition || `-- ${dropKind.toUpperCase()} ${item.name}`;
     const canDrop = !isRoutine || canDropRoutineObject(engine, routineItem);
-    onOpenContextMenu(e.clientX, e.clientY, [
+    return [
       {
         id: 'view-def',
         label: t('View Definition'),
@@ -545,7 +657,7 @@ export function SidebarExplorer({
             },
           ]
         : []),
-    ]);
+    ];
   };
 
   const renderSchemaBranch = (session: ActiveSession, sch: { name: string; isSystem?: boolean }) => {
@@ -565,8 +677,12 @@ export function SidebarExplorer({
     const sequences = (cache?.sequences ?? []).filter((s) => !q || s.name.toLowerCase().includes(q));
     const events = (cache?.events ?? []).filter((ev) => !q || ev.name.toLowerCase().includes(q));
     const customTypes = (cache?.customTypes ?? []).filter((ct) => !q || ct.name.toLowerCase().includes(q));
-    const installedExtensions = (cache?.extensions ?? []).filter((ex) => ex.installed && (!q || ex.name.toLowerCase().includes(q)));
-    const availableExtensions = (cache?.extensions ?? []).filter((ex) => !ex.installed && (!q || ex.name.toLowerCase().includes(q)));
+    const installedExtensions = (cache?.extensions ?? []).filter(
+      (ex) => ex.installed && (!q || ex.name.toLowerCase().includes(q)),
+    );
+    const availableExtensions = (cache?.extensions ?? []).filter(
+      (ex) => !ex.installed && (!q || ex.name.toLowerCase().includes(q)),
+    );
     const synonyms = (cache?.synonyms ?? []).filter((syn) => !q || syn.name.toLowerCase().includes(q));
     const eventTriggers = (cache?.eventTriggers ?? []).filter((et) => !q || et.name.toLowerCase().includes(q));
     const rules = (cache?.rules ?? []).filter((rl) => !q || rl.name.toLowerCase().includes(q));
@@ -591,59 +707,71 @@ export function SidebarExplorer({
     const dictionariesKey = `${schKey}:dictionaries`;
     const schemaIndexesKey = `${schKey}:schema_indexes`;
     const linkedServersKey = `${schKey}:linked_servers`;
+    const schAnchor = safeAnchorId(schKey);
 
     return (
-      <div key={sch.name} className="ndb-tree-branch">
-        <button
-          type="button"
-          className={`ndb-tree-row ndb-tree-schema ${sch.name === session.activeSchema ? 'is-active-schema' : ''}`}
-          onClick={() => {
-            const willOpen = !open;
-            toggleNode(schKey, sch.name === session.activeSchema && !isSystemSchema(sch));
-            if (willOpen && !cache?.loaded && !cache?.loading) {
-              onExpandSchema(connId, session.activeDatabase, sch.name);
+      <S.Stack key={sch.name} direction="col" gap={2}>
+        <S.Stack direction="row" align="center" gap={2}>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={sch.name === session.activeSchema}
+            layout={{ flex: 1, minWidth: 0 }}
+            onClick={() => {
+              const willOpen = !open;
+              toggleNode(schKey, sch.name === session.activeSchema && !isSystemSchema(sch));
+              if (willOpen && !cache?.loaded && !cache?.loading) {
+                onExpandSchema(connId, session.activeDatabase, sch.name);
+              }
+            }}
+          >
+            <S.Stack direction="row" align="center" gap={5} layout={{ width: '100%' }}>
+              <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+              <Icon name="database" size={13} />
+              <S.Text variant="body" size="xs" weight="medium" truncate layout={{ flex: 1 }}>
+                {sch.name}
+              </S.Text>
+              {cache?.loading && <Icon name="loader" size={12} />}
+            </S.Stack>
+          </S.Button>
+          <S.Button
+            anchorId={schAnchor}
+            variant="ghost"
+            size="xs"
+            title={t('Actions')}
+            onClick={() =>
+              openAnchoredMenu(schAnchor, buildSchemaMenuItems(connId, session.activeDatabase, sch.name, readOnly))
             }
-          }}
-          onContextMenu={(e) => openSchemaMenu(e, connId, session.activeDatabase, sch.name, readOnly)}
-        >
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} />
-          <Icon name="database" />
-          <span className="ndb-truncate">{sch.name}</span>
-          {cache?.loading && <Icon name="loader" />}
-        </button>
+          >
+            ···
+          </S.Button>
+        </S.Stack>
 
         {open && (
-          <div className="ndb-tree-children">
+          <S.Stack direction="col" gap={2} layout={{ pl: 12 }}>
             {/* Tables folder */}
-            <button
-              type="button"
-              className="ndb-tree-row ndb-tree-folder"
-              onClick={() => toggleNode(tablesKey, true)}
-            >
-              <Icon name={isExpanded(tablesKey, true) ? 'chevron-down' : 'chevron-right'} />
-              <span>{t('Tables')}</span>
-              <span className="ndb-count-pill">{cache?.tables.length ?? 0}</span>
-            </button>
+            <TreeFolderRow
+              label={t('Tables')}
+              count={cache?.tables.length ?? 0}
+              open={isExpanded(tablesKey, true)}
+              onToggle={() => toggleNode(tablesKey, true)}
+            />
             {isExpanded(tablesKey, true) && (
-              <div className="ndb-tree-children">
+              <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
                 {tables.map((tbl) => {
                   const tblKey = `${schKey}:tbl:${tbl.name}`;
                   const tblOpen = isExpanded(tblKey, false);
                   const struct = cache?.structures[tbl.name];
                   const idxKey = `${tblKey}:idx`;
                   const fkKey = `${tblKey}:fk`;
+                  const tblAnchor = safeAnchorId(tblKey);
                   return (
-                    <div key={tbl.name} className="ndb-tree-branch">
-                      <div
-                        className="ndb-tree-table-wrap"
-                        onContextMenu={(e) =>
-                          openTableMenu(e, connId, session.activeDatabase, sch.name, tbl, 'table', readOnly)
-                        }
-                      >
-                        <button
-                          type="button"
-                          className="ndb-tree-expander"
-                          aria-label={`Expand ${tbl.name}`}
+                    <S.Stack key={tbl.name} direction="col" gap={2}>
+                      <S.Stack direction="row" align="center" gap={2}>
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
+                          title={`Expand ${tbl.name}`}
                           onClick={() => {
                             const willOpen = !tblOpen;
                             toggleNode(tblKey, false);
@@ -652,299 +780,357 @@ export function SidebarExplorer({
                             }
                           }}
                         >
-                          <Icon name={tblOpen ? 'chevron-down' : 'chevron-right'} />
-                        </button>
-                        <button
-                          type="button"
-                          className="ndb-tree-item ndb-tree-table-btn"
-                          onClick={() => onOpenTableData(connId, session.activeDatabase, sch.name, tbl.name)}
+                          <Icon name={tblOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+                        </S.Button>
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
                           title={tbl.name}
+                          layout={{ flex: 1, minWidth: 0 }}
+                          onClick={() => onOpenTableData(connId, session.activeDatabase, sch.name, tbl.name)}
                         >
-                          <Icon name="table" />
-                          <span className="ndb-truncate">{tbl.name}</span>
-                          {tbl.rowCountEstimate !== undefined && (
-                            <span className="ndb-row-est ndb-mono">{tbl.rowCountEstimate}</span>
-                          )}
-                        </button>
-                      </div>
+                          <S.Stack direction="row" align="center" gap={5} layout={{ width: '100%' }}>
+                            <Icon name="table" size={13} />
+                            <S.Text variant="body" size="xs" truncate layout={{ flex: 1 }}>
+                              {tbl.name}
+                            </S.Text>
+                            {tbl.rowCountEstimate !== undefined && (
+                              <S.Text variant="mono" tone="muted" size="xs">
+                                {String(tbl.rowCountEstimate)}
+                              </S.Text>
+                            )}
+                          </S.Stack>
+                        </S.Button>
+                        <S.Button
+                          anchorId={tblAnchor}
+                          variant="ghost"
+                          size="xs"
+                          title={t('Actions')}
+                          onClick={() =>
+                            openAnchoredMenu(
+                              tblAnchor,
+                              buildTableMenuItems(connId, session.activeDatabase, sch.name, tbl, 'table', readOnly),
+                            )
+                          }
+                        >
+                          ···
+                        </S.Button>
+                      </S.Stack>
 
                       {tblOpen && (
-                        <div className="ndb-tree-children ndb-tree-cols">
+                        <S.Stack direction="col" gap={2} layout={{ pl: 18, py: 2 }}>
                           {!struct ? (
-                            <span className="ndb-tree-empty">{t('Loading...')}</span>
+                            <S.Text variant="caption" tone="muted" size="xs">
+                              {t('Loading...')}
+                            </S.Text>
                           ) : (
                             <>
                               {struct.columns.map((col) => {
                                 const isFk = struct.foreignKeys.some((fk) => fk.columns.includes(col.name));
                                 return (
-                                  <div key={col.name} className="ndb-tree-col-row">
-                                    {col.isPrimaryKey && <span className="ndb-badge-pk">PK</span>}
-                                    {isFk && <span className="ndb-badge-fk">FK</span>}
-                                    <span className="ndb-tree-col-name ndb-truncate" title={col.name}>
+                                  <S.Stack key={col.name} direction="row" align="center" gap={5} layout={{ py: 1 }}>
+                                    {col.isPrimaryKey && (
+                                      <S.Badge tone="warning" variant="soft" size="xs">
+                                        PK
+                                      </S.Badge>
+                                    )}
+                                    {isFk && (
+                                      <S.Badge tone="primary" variant="soft" size="xs">
+                                        FK
+                                      </S.Badge>
+                                    )}
+                                    <S.Text variant="body" size="xs" truncate layout={{ flex: 1 }}>
                                       {col.name}
-                                    </span>
-                                    <span className="ndb-tree-col-type ndb-mono">{col.dataType}</span>
-                                  </div>
+                                    </S.Text>
+                                    <S.Text variant="mono" tone="muted" size="xs">
+                                      {col.dataType}
+                                    </S.Text>
+                                  </S.Stack>
                                 );
                               })}
 
-                              {/* Expandable Indexes (P1-4) */}
                               {struct.indexes.length > 0 && (
-                                <div className="ndb-tree-subbranch">
-                                  <button
-                                    type="button"
-                                    className="ndb-tree-row ndb-tree-submeta-btn"
-                                    onClick={() => toggleNode(idxKey, false)}
-                                  >
-                                    <Icon name={isExpanded(idxKey, false) ? 'chevron-down' : 'chevron-right'} />
-                                    <span>{`${t('Indexes')} (${struct.indexes.length})`}</span>
-                                  </button>
+                                <S.Stack direction="col" gap={2}>
+                                  <TreeFolderRow
+                                    label={t('Indexes')}
+                                    count={struct.indexes.length}
+                                    open={isExpanded(idxKey, false)}
+                                    onToggle={() => toggleNode(idxKey, false)}
+                                  />
                                   {isExpanded(idxKey, false) && (
-                                    <div className="ndb-tree-sublist">
+                                    <S.Stack direction="col" gap={2} layout={{ pl: 12 }}>
                                       {struct.indexes.map((ix) => (
-                                        <div key={ix.name} className="ndb-tree-col-row" title={`${ix.name} (${ix.columns.join(', ')})`}>
-                                          {ix.unique && <span className="ndb-badge-pk">UQ</span>}
-                                          <span className="ndb-truncate ndb-mono">{ix.name}</span>
-                                          <span className="ndb-tree-col-type ndb-mono">{ix.columns.join(',')}</span>
-                                        </div>
+                                        <S.Stack key={ix.name} direction="row" align="center" gap={5}>
+                                          {ix.unique && (
+                                            <S.Badge tone="warning" variant="soft" size="xs">
+                                              UQ
+                                            </S.Badge>
+                                          )}
+                                          <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+                                            {ix.name}
+                                          </S.Text>
+                                          <S.Text variant="mono" tone="muted" size="xs">
+                                            {ix.columns.join(',')}
+                                          </S.Text>
+                                        </S.Stack>
                                       ))}
-                                    </div>
+                                    </S.Stack>
                                   )}
-                                </div>
+                                </S.Stack>
                               )}
 
-                              {/* Expandable Foreign Keys (P1-4) */}
                               {struct.foreignKeys.length > 0 && (
-                                <div className="ndb-tree-subbranch">
-                                  <button
-                                    type="button"
-                                    className="ndb-tree-row ndb-tree-submeta-btn"
-                                    onClick={() => toggleNode(fkKey, false)}
-                                  >
-                                    <Icon name={isExpanded(fkKey, false) ? 'chevron-down' : 'chevron-right'} />
-                                    <span>{`${t('Foreign Keys')} (${struct.foreignKeys.length})`}</span>
-                                  </button>
+                                <S.Stack direction="col" gap={2}>
+                                  <TreeFolderRow
+                                    label={t('Foreign Keys')}
+                                    count={struct.foreignKeys.length}
+                                    open={isExpanded(fkKey, false)}
+                                    onToggle={() => toggleNode(fkKey, false)}
+                                  />
                                   {isExpanded(fkKey, false) && (
-                                    <div className="ndb-tree-sublist">
+                                    <S.Stack direction="col" gap={2} layout={{ pl: 12 }}>
                                       {struct.foreignKeys.map((fk) => (
-                                        <div
-                                          key={fk.name}
-                                          className="ndb-tree-col-row"
-                                          title={`${fk.columns.join(',')} → ${fk.referencedTable}(${fk.referencedColumns.join(',')})`}
-                                        >
-                                          <span className="ndb-badge-fk">FK</span>
-                                          <span className="ndb-truncate ndb-mono">
+                                        <S.Stack key={fk.name} direction="row" align="center" gap={5}>
+                                          <S.Badge tone="primary" variant="soft" size="xs">
+                                            FK
+                                          </S.Badge>
+                                          <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
                                             {`${fk.columns.join(',')} → ${fk.referencedTable}`}
-                                          </span>
-                                        </div>
+                                          </S.Text>
+                                        </S.Stack>
                                       ))}
-                                    </div>
+                                    </S.Stack>
                                   )}
-                                </div>
+                                </S.Stack>
                               )}
                             </>
                           )}
-                        </div>
+                        </S.Stack>
                       )}
-                    </div>
+                    </S.Stack>
                   );
                 })}
-                {tables.length === 0 && <p className="ndb-tree-empty">{t('No results')}</p>}
-              </div>
+                {tables.length === 0 && (
+                  <S.Text variant="caption" tone="muted" size="xs" layout={{ px: 8, py: 2 }}>
+                    {t('No results')}
+                  </S.Text>
+                )}
+              </S.Stack>
             )}
 
-            {/* Views folder (regular views only) */}
+            {/* Views folder */}
             {views.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(viewsKey, false)}
-                >
-                  <Icon name={isExpanded(viewsKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Views')}</span>
-                  <span className="ndb-count-pill">{views.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Views')}
+                  count={views.length}
+                  open={isExpanded(viewsKey, false)}
+                  onToggle={() => toggleNode(viewsKey, false)}
+                />
                 {isExpanded(viewsKey, false) && (
-                  <div className="ndb-tree-children">
-                    {views.map((vw) => (
-                      <button
-                        key={vw.name}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() => onOpenTableData(connId, session.activeDatabase, sch.name, vw.name)}
-                        onContextMenu={(e) =>
-                          openTableMenu(e, connId, session.activeDatabase, sch.name, vw, 'view', readOnly)
-                        }
-                      >
-                        <Icon name="eye" />
-                        <span className="ndb-truncate">{vw.name}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {views.map((vw) => {
+                      const anchor = safeAnchorId(`${viewsKey}_${vw.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={vw.name}
+                          icon="eye"
+                          label={vw.name}
+                          onClick={() => onOpenTableData(connId, session.activeDatabase, sch.name, vw.name)}
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(
+                              anchor,
+                              buildTableMenuItems(connId, session.activeDatabase, sch.name, vw, 'view', readOnly),
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* Materialized Views folder (full workbench parity: separate node + Refresh action) */}
+            {/* Materialized Views folder */}
             {matViews.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(matViewsKey, false)}
-                >
-                  <Icon name={isExpanded(matViewsKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Materialized Views')}</span>
-                  <span className="ndb-count-pill">{matViews.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Materialized Views')}
+                  count={matViews.length}
+                  open={isExpanded(matViewsKey, false)}
+                  onToggle={() => toggleNode(matViewsKey, false)}
+                />
                 {isExpanded(matViewsKey, false) && (
-                  <div className="ndb-tree-children">
-                    {matViews.map((mv) => (
-                      <button
-                        key={mv.name}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'materialized_view',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: mv.name,
-                            definition: mv.definition || `-- MATERIALIZED VIEW ${mv.name}`,
-                          })
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenContextMenu(e.clientX, e.clientY, [
-                            { id: 'open-data', label: t('Open Data'), onSelect: () => onOpenTableData(connId, session.activeDatabase, sch.name, mv.name) },
-                            {
-                              id: 'view-def',
-                              label: t('View Definition'),
-                              onSelect: () =>
-                                onOpenObjectDef(connId, {
-                                  objectKind: 'materialized_view',
-                                  database: session.activeDatabase,
-                                  schema: sch.name,
-                                  name: mv.name,
-                                  definition: mv.definition || `-- MATERIALIZED VIEW ${mv.name}`,
-                                }),
-                            },
-                            ...(onRefreshMaterializedView
-                              ? [
-                                  {
-                                    id: 'refresh-mv',
-                                    label: t('Refresh Materialized View'),
-                                    disabled: readOnly,
-                                    onSelect: () => onRefreshMaterializedView(connId, session.activeDatabase, sch.name, mv.name),
-                                  },
-                                ]
-                              : []),
-                            {
-                              id: 'drop-mv',
-                              label: t('Drop Object'),
-                              danger: true,
-                              disabled: readOnly,
-                              dividerBefore: true,
-                              onSelect: () => onDropObject(connId, session.activeDatabase, sch.name, mv.name, 'materialized_view'),
-                            },
-                          ]);
-                        }}
-                      >
-                        <Icon name="eye" />
-                        <span className="ndb-truncate">{mv.name}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {matViews.map((mv) => {
+                      const anchor = safeAnchorId(`${matViewsKey}_${mv.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={mv.name}
+                          icon="eye"
+                          label={mv.name}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'materialized_view',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: mv.name,
+                              definition: mv.definition || `-- MATERIALIZED VIEW ${mv.name}`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
+                              {
+                                id: 'open-data',
+                                label: t('Open Data'),
+                                onSelect: () => onOpenTableData(connId, session.activeDatabase, sch.name, mv.name),
+                              },
+                              {
+                                id: 'view-def',
+                                label: t('View Definition'),
+                                onSelect: () =>
+                                  onOpenObjectDef(connId, {
+                                    objectKind: 'materialized_view',
+                                    database: session.activeDatabase,
+                                    schema: sch.name,
+                                    name: mv.name,
+                                    definition: mv.definition || `-- MATERIALIZED VIEW ${mv.name}`,
+                                  }),
+                              },
+                              ...(onRefreshMaterializedView
+                                ? [
+                                    {
+                                      id: 'refresh-mv',
+                                      label: t('Refresh Materialized View'),
+                                      disabled: readOnly,
+                                      onSelect: () =>
+                                        onRefreshMaterializedView(connId, session.activeDatabase, sch.name, mv.name),
+                                    },
+                                  ]
+                                : []),
+                              {
+                                id: 'drop-mv',
+                                label: t('Drop Object'),
+                                danger: true,
+                                disabled: readOnly,
+                                dividerBefore: true,
+                                onSelect: () =>
+                                  onDropObject(connId, session.activeDatabase, sch.name, mv.name, 'materialized_view'),
+                              },
+                            ])
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* Functions folder (full workbench parity: separate from Procedures) */}
+            {/* Functions folder */}
             {functions.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(functionsKey, false)}
-                >
-                  <Icon name={isExpanded(functionsKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Functions')}</span>
-                  <span className="ndb-count-pill">{functions.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Functions')}
+                  count={functions.length}
+                  open={isExpanded(functionsKey, false)}
+                  onToggle={() => toggleNode(functionsKey, false)}
+                />
                 {isExpanded(functionsKey, false) && (
-                  <div className="ndb-tree-children">
-                    {functions.map((rt) => (
-                      <button
-                        key={`fn:${rt.name}:${rt.arguments ?? ''}`}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'function',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: rt.name,
-                            returnType: rt.returnType,
-                            arguments: rt.arguments,
-                            language: rt.language,
-                            definition: rt.definition || `-- FUNCTION ${rt.name}(${rt.arguments ?? ''})`,
-                          })
-                        }
-                        onContextMenu={(e) =>
-                          openRoutineOrTriggerMenu(e, connId, session.connection.engine, session.activeDatabase, sch.name, rt, 'routine', readOnly)
-                        }
-                      >
-                        <Icon name="file-code" />
-                        <span className="ndb-truncate">{rt.name}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {functions.map((rt, idx) => {
+                      const anchor = safeAnchorId(`${functionsKey}_${idx}_${rt.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={`fn:${rt.name}:${rt.arguments ?? ''}`}
+                          icon="file-code"
+                          label={rt.name}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'function',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: rt.name,
+                              returnType: rt.returnType,
+                              arguments: rt.arguments,
+                              language: rt.language,
+                              definition: rt.definition || `-- FUNCTION ${rt.name}(${rt.arguments ?? ''})`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(
+                              anchor,
+                              buildRoutineOrTriggerMenuItems(
+                                connId,
+                                session.connection.engine,
+                                session.activeDatabase,
+                                sch.name,
+                                rt,
+                                'routine',
+                                readOnly,
+                              ),
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* Procedures folder (full workbench parity) */}
+            {/* Procedures folder */}
             {procedures.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(proceduresKey, false)}
-                >
-                  <Icon name={isExpanded(proceduresKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Procedures')}</span>
-                  <span className="ndb-count-pill">{procedures.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Procedures')}
+                  count={procedures.length}
+                  open={isExpanded(proceduresKey, false)}
+                  onToggle={() => toggleNode(proceduresKey, false)}
+                />
                 {isExpanded(proceduresKey, false) && (
-                  <div className="ndb-tree-children">
-                    {procedures.map((rt) => (
-                      <button
-                        key={`proc:${rt.name}:${rt.arguments ?? ''}`}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'procedure',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: rt.name,
-                            returnType: rt.returnType,
-                            arguments: rt.arguments,
-                            language: rt.language,
-                            definition: rt.definition || `-- PROCEDURE ${rt.name}(${rt.arguments ?? ''})`,
-                          })
-                        }
-                        onContextMenu={(e) =>
-                          openRoutineOrTriggerMenu(e, connId, session.connection.engine, session.activeDatabase, sch.name, rt, 'routine', readOnly)
-                        }
-                      >
-                        <Icon name="play" />
-                        <span className="ndb-truncate">{rt.name}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {procedures.map((rt, idx) => {
+                      const anchor = safeAnchorId(`${proceduresKey}_${idx}_${rt.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={`proc:${rt.name}:${rt.arguments ?? ''}`}
+                          icon="play"
+                          label={rt.name}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'procedure',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: rt.name,
+                              returnType: rt.returnType,
+                              arguments: rt.arguments,
+                              language: rt.language,
+                              definition: rt.definition || `-- PROCEDURE ${rt.name}(${rt.arguments ?? ''})`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(
+                              anchor,
+                              buildRoutineOrTriggerMenuItems(
+                                connId,
+                                session.connection.engine,
+                                session.activeDatabase,
+                                sch.name,
+                                rt,
+                                'routine',
+                                readOnly,
+                              ),
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
@@ -952,110 +1138,116 @@ export function SidebarExplorer({
             {/* Triggers folder */}
             {triggers.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(triggersKey, false)}
-                >
-                  <Icon name={isExpanded(triggersKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Triggers')}</span>
-                  <span className="ndb-count-pill">{triggers.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Triggers')}
+                  count={triggers.length}
+                  open={isExpanded(triggersKey, false)}
+                  onToggle={() => toggleNode(triggersKey, false)}
+                />
                 {isExpanded(triggersKey, false) && (
-                  <div className="ndb-tree-children">
-                    {triggers.map((tr) => (
-                      <button
-                        key={`${tr.tableName}:${tr.name}`}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'trigger',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: tr.name,
-                            tableName: tr.tableName,
-                            timing: tr.timing,
-                            event: tr.event,
-                            enabled: tr.enabled,
-                            definition: tr.definition || `-- TRIGGER ${tr.name} ON ${tr.tableName}`,
-                          })
-                        }
-                        onContextMenu={(e) =>
-                          openRoutineOrTriggerMenu(e, connId, session.connection.engine, session.activeDatabase, sch.name, tr, 'trigger', readOnly)
-                        }
-                      >
-                        <Icon name="sparkles" />
-                        <span className="ndb-truncate">{tr.name}</span>
-                        <span className="ndb-row-est">{tr.tableName}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {triggers.map((tr, idx) => {
+                      const anchor = safeAnchorId(`${triggersKey}_${idx}_${tr.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={`${tr.tableName}:${tr.name}`}
+                          icon="sparkles"
+                          label={tr.name}
+                          meta={tr.tableName}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'trigger',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: tr.name,
+                              tableName: tr.tableName,
+                              timing: tr.timing,
+                              event: tr.event,
+                              enabled: tr.enabled,
+                              definition: tr.definition || `-- TRIGGER ${tr.name} ON ${tr.tableName}`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(
+                              anchor,
+                              buildRoutineOrTriggerMenuItems(
+                                connId,
+                                session.connection.engine,
+                                session.activeDatabase,
+                                sch.name,
+                                tr,
+                                'trigger',
+                                readOnly,
+                              ),
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* Sequences folder (PG / MSSQL) */}
+            {/* Sequences folder */}
             {sequences.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(sequencesKey, false)}
-                >
-                  <Icon name={isExpanded(sequencesKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Sequences')}</span>
-                  <span className="ndb-count-pill">{sequences.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Sequences')}
+                  count={sequences.length}
+                  open={isExpanded(sequencesKey, false)}
+                  onToggle={() => toggleNode(sequencesKey, false)}
+                />
                 {isExpanded(sequencesKey, false) && (
-                  <div className="ndb-tree-children">
-                    {sequences.map((seq) => (
-                      <button
-                        key={seq.name}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'sequence',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: seq.name,
-                            definition: seq.definition || `-- SEQUENCE ${seq.name}`,
-                          })
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenContextMenu(e.clientX, e.clientY, [
-                            {
-                              id: 'seq-def',
-                              label: t('View Definition'),
-                              onSelect: () =>
-                                onOpenObjectDef(connId, {
-                                  objectKind: 'sequence',
-                                  database: session.activeDatabase,
-                                  schema: sch.name,
-                                  name: seq.name,
-                                  definition: seq.definition || `-- SEQUENCE ${seq.name}`,
-                                }),
-                            },
-                            {
-                              id: 'seq-drop',
-                              label: t('Drop Object'),
-                              danger: true,
-                              disabled: readOnly,
-                              dividerBefore: true,
-                              onSelect: () => onDropObject(connId, session.activeDatabase, sch.name, seq.name, 'sequence'),
-                            },
-                          ]);
-                        }}
-                      >
-                        <Icon name="key" />
-                        <span className="ndb-truncate">{seq.name}</span>
-                        {seq.lastValue != null && <span className="ndb-row-est ndb-mono">{seq.lastValue}</span>}
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {sequences.map((seq) => {
+                      const anchor = safeAnchorId(`${sequencesKey}_${seq.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={seq.name}
+                          icon="key"
+                          label={seq.name}
+                          meta={seq.lastValue != null ? seq.lastValue : undefined}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'sequence',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: seq.name,
+                              definition: seq.definition || `-- SEQUENCE ${seq.name}`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
+                              {
+                                id: 'seq-def',
+                                label: t('View Definition'),
+                                onSelect: () =>
+                                  onOpenObjectDef(connId, {
+                                    objectKind: 'sequence',
+                                    database: session.activeDatabase,
+                                    schema: sch.name,
+                                    name: seq.name,
+                                    definition: seq.definition || `-- SEQUENCE ${seq.name}`,
+                                  }),
+                              },
+                              {
+                                id: 'seq-drop',
+                                label: t('Drop Object'),
+                                danger: true,
+                                disabled: readOnly,
+                                dividerBefore: true,
+                                onSelect: () =>
+                                  onDropObject(connId, session.activeDatabase, sch.name, seq.name, 'sequence'),
+                              },
+                            ])
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
@@ -1063,24 +1255,23 @@ export function SidebarExplorer({
             {/* MySQL Scheduled Events folder */}
             {events.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(eventsKey, false)}
-                >
-                  <Icon name={isExpanded(eventsKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Events')}</span>
-                  <span className="ndb-count-pill">{events.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Events')}
+                  count={events.length}
+                  open={isExpanded(eventsKey, false)}
+                  onToggle={() => toggleNode(eventsKey, false)}
+                />
                 {isExpanded(eventsKey, false) && (
-                  <div className="ndb-tree-children">
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
                     {events.map((ev) => {
                       const evEnabled = ev.status !== 'DISABLED';
+                      const anchor = safeAnchorId(`${eventsKey}_${ev.name}`);
                       return (
-                        <button
+                        <TreeObjectRow
                           key={ev.name}
-                          type="button"
-                          className="ndb-tree-item"
+                          icon="history"
+                          label={ev.name}
+                          meta={ev.status}
                           onClick={() =>
                             onOpenObjectDef(connId, {
                               objectKind: 'event',
@@ -1091,10 +1282,9 @@ export function SidebarExplorer({
                               definition: ev.definition || `-- EVENT ${ev.name}`,
                             })
                           }
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            onOpenContextMenu(e.clientX, e.clientY, [
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
                               {
                                 id: 'ev-def',
                                 label: t('View Definition'),
@@ -1114,303 +1304,318 @@ export function SidebarExplorer({
                                       id: 'ev-toggle',
                                       label: evEnabled ? t('Disable Event') : t('Enable Event'),
                                       disabled: readOnly,
-                                      onSelect: () => onToggleEvent(connId, session.activeDatabase, sch.name, ev.name, !evEnabled),
+                                      onSelect: () =>
+                                        onToggleEvent(connId, session.activeDatabase, sch.name, ev.name, !evEnabled),
                                     },
                                   ]
                                 : []),
-                              { id: 'ev-copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(ev.name, ev.name) },
+                              {
+                                id: 'ev-copy',
+                                label: t('Copy Name'),
+                                dividerBefore: true,
+                                onSelect: () => onCopyText(ev.name, ev.name),
+                              },
                               {
                                 id: 'ev-drop',
                                 label: t('Drop Object'),
                                 danger: true,
                                 disabled: readOnly,
                                 dividerBefore: true,
-                                onSelect: () => onDropObject(connId, session.activeDatabase, sch.name, ev.name, 'event'),
+                                onSelect: () =>
+                                  onDropObject(connId, session.activeDatabase, sch.name, ev.name, 'event'),
                               },
-                            ]);
-                          }}
-                        >
-                          <Icon name="history" />
-                          <span className="ndb-truncate">{ev.name}</span>
-                          {ev.status && <span className="ndb-row-est">{ev.status}</span>}
-                        </button>
+                            ])
+                          }
+                        />
                       );
                     })}
-                  </div>
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* PostgreSQL Custom Types folder */}
+            {/* Custom Types folder */}
             {customTypes.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(typesKey, false)}
-                >
-                  <Icon name={isExpanded(typesKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Custom Types')}</span>
-                  <span className="ndb-count-pill">{customTypes.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Custom Types')}
+                  count={customTypes.length}
+                  open={isExpanded(typesKey, false)}
+                  onToggle={() => toggleNode(typesKey, false)}
+                />
                 {isExpanded(typesKey, false) && (
-                  <div className="ndb-tree-children">
-                    {customTypes.map((ct) => (
-                      <button
-                        key={ct.name}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'custom_type',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: ct.name,
-                            definition: ct.definition || `-- TYPE ${ct.name} (${ct.kind})`,
-                          })
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenContextMenu(e.clientX, e.clientY, [
-                            {
-                              id: 'ct-def',
-                              label: t('View Definition'),
-                              onSelect: () =>
-                                onOpenObjectDef(connId, {
-                                  objectKind: 'custom_type',
-                                  database: session.activeDatabase,
-                                  schema: sch.name,
-                                  name: ct.name,
-                                  definition: ct.definition || `-- TYPE ${ct.name} (${ct.kind})`,
-                                }),
-                            },
-                            { id: 'ct-copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(ct.name, ct.name) },
-                            {
-                              id: 'ct-drop',
-                              label: t('Drop Object'),
-                              danger: true,
-                              disabled: readOnly,
-                              dividerBefore: true,
-                              onSelect: () => onDropObject(connId, session.activeDatabase, sch.name, ct.name, 'custom_type'),
-                            },
-                          ]);
-                        }}
-                      >
-                        <Icon name="settings" />
-                        <span className="ndb-truncate">{ct.name}</span>
-                        <span className="ndb-row-est">{ct.kind}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {customTypes.map((ct) => {
+                      const anchor = safeAnchorId(`${typesKey}_${ct.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={ct.name}
+                          icon="settings"
+                          label={ct.name}
+                          meta={ct.kind}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'custom_type',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: ct.name,
+                              definition: ct.definition || `-- TYPE ${ct.name} (${ct.kind})`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
+                              {
+                                id: 'ct-def',
+                                label: t('View Definition'),
+                                onSelect: () =>
+                                  onOpenObjectDef(connId, {
+                                    objectKind: 'custom_type',
+                                    database: session.activeDatabase,
+                                    schema: sch.name,
+                                    name: ct.name,
+                                    definition: ct.definition || `-- TYPE ${ct.name} (${ct.kind})`,
+                                  }),
+                              },
+                              {
+                                id: 'ct-copy',
+                                label: t('Copy Name'),
+                                dividerBefore: true,
+                                onSelect: () => onCopyText(ct.name, ct.name),
+                              },
+                              {
+                                id: 'ct-drop',
+                                label: t('Drop Object'),
+                                danger: true,
+                                disabled: readOnly,
+                                dividerBefore: true,
+                                onSelect: () =>
+                                  onDropObject(connId, session.activeDatabase, sch.name, ct.name, 'custom_type'),
+                              },
+                            ])
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* PostgreSQL Extensions folder (Installed + Available) */}
+            {/* Extensions folder */}
             {(installedExtensions.length > 0 || availableExtensions.length > 0) && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(extensionsKey, false)}
-                >
-                  <Icon name={isExpanded(extensionsKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Extensions')}</span>
-                  <span className="ndb-count-pill">{installedExtensions.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Extensions')}
+                  count={installedExtensions.length}
+                  open={isExpanded(extensionsKey, false)}
+                  onToggle={() => toggleNode(extensionsKey, false)}
+                />
                 {isExpanded(extensionsKey, false) && (
-                  <div className="ndb-tree-children">
-                    {installedExtensions.map((ex) => (
-                      <button
-                        key={`inst:${ex.name}`}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'extension',
-                            database: session.activeDatabase,
-                            schema: ex.schema || sch.name,
-                            name: ex.name,
-                            definition: `CREATE EXTENSION IF NOT EXISTS "${ex.name}" VERSION '${ex.version}';\n-- ${ex.description ?? ''}`,
-                          })
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenContextMenu(e.clientX, e.clientY, [
-                            {
-                              id: 'ex-def',
-                              label: t('View Definition'),
-                              onSelect: () =>
-                                onOpenObjectDef(connId, {
-                                  objectKind: 'extension',
-                                  database: session.activeDatabase,
-                                  schema: ex.schema || sch.name,
-                                  name: ex.name,
-                                  definition: `CREATE EXTENSION IF NOT EXISTS "${ex.name}" VERSION '${ex.version}';\n-- ${ex.description ?? ''}`,
-                                }),
-                            },
-                            { id: 'ex-copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(ex.name, ex.name) },
-                            {
-                              id: 'ex-drop',
-                              label: t('Drop Object'),
-                              danger: true,
-                              disabled: readOnly,
-                              dividerBefore: true,
-                              onSelect: () => onDropObject(connId, session.activeDatabase, ex.schema || sch.name, ex.name, 'extension'),
-                            },
-                          ]);
-                        }}
-                      >
-                        <Icon name="settings" />
-                        <span className="ndb-truncate">{ex.name}</span>
-                        <span className="ndb-row-est ndb-mono">{ex.version}</span>
-                      </button>
-                    ))}
-                    {availableExtensions.length > 0 && (
-                      <div className="ndb-tree-subbranch">
-                        <button
-                          type="button"
-                          className="ndb-tree-row ndb-tree-submeta-btn"
-                          onClick={() => toggleNode(availExtKey, false)}
-                        >
-                          <Icon name={isExpanded(availExtKey, false) ? 'chevron-down' : 'chevron-right'} />
-                          <span>{`${t('Available')} (${availableExtensions.length})`}</span>
-                        </button>
-                        {isExpanded(availExtKey, false) && (
-                          <div className="ndb-tree-children">
-                            {availableExtensions.slice(0, 50).map((ex) => (
-                              <button
-                                key={`avail:${ex.name}`}
-                                type="button"
-                                className="ndb-tree-item"
-                                title={ex.description || ex.name}
-                                onClick={() =>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {installedExtensions.map((ex) => {
+                      const anchor = safeAnchorId(`${extensionsKey}_i_${ex.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={`inst:${ex.name}`}
+                          icon="settings"
+                          label={ex.name}
+                          meta={ex.version}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'extension',
+                              database: session.activeDatabase,
+                              schema: ex.schema || sch.name,
+                              name: ex.name,
+                              definition: `CREATE EXTENSION IF NOT EXISTS "${ex.name}" VERSION '${ex.version}';\n-- ${ex.description ?? ''}`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
+                              {
+                                id: 'ex-def',
+                                label: t('View Definition'),
+                                onSelect: () =>
                                   onOpenObjectDef(connId, {
                                     objectKind: 'extension',
                                     database: session.activeDatabase,
-                                    schema: sch.name,
+                                    schema: ex.schema || sch.name,
                                     name: ex.name,
-                                    definition: `CREATE EXTENSION IF NOT EXISTS "${ex.name}";\n-- Available v${ex.version}${ex.description ? `: ${ex.description}` : ''}`,
-                                  })
-                                }
-                                onContextMenu={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  onOpenContextMenu(e.clientX, e.clientY, [
-                                    ...(onInstallExtension
-                                      ? [
-                                          {
-                                            id: 'ex-install',
-                                            label: t('Install Extension'),
-                                            disabled: readOnly,
-                                            onSelect: () => onInstallExtension(connId, session.activeDatabase, sch.name, ex.name),
-                                          },
-                                        ]
-                                      : []),
-                                    { id: 'ex-copy', label: t('Copy Name'), onSelect: () => onCopyText(ex.name, ex.name) },
-                                  ]);
-                                }}
-                              >
-                                <Icon name="plus" />
-                                <span className="ndb-truncate">{ex.name}</span>
-                                <span className="ndb-row-est ndb-mono">{ex.version}</span>
-                              </button>
-                            ))}
-                          </div>
+                                    definition: `CREATE EXTENSION IF NOT EXISTS "${ex.name}" VERSION '${ex.version}';\n-- ${ex.description ?? ''}`,
+                                  }),
+                              },
+                              {
+                                id: 'ex-copy',
+                                label: t('Copy Name'),
+                                dividerBefore: true,
+                                onSelect: () => onCopyText(ex.name, ex.name),
+                              },
+                              {
+                                id: 'ex-drop',
+                                label: t('Drop Object'),
+                                danger: true,
+                                disabled: readOnly,
+                                dividerBefore: true,
+                                onSelect: () =>
+                                  onDropObject(
+                                    connId,
+                                    session.activeDatabase,
+                                    ex.schema || sch.name,
+                                    ex.name,
+                                    'extension',
+                                  ),
+                              },
+                            ])
+                          }
+                        />
+                      );
+                    })}
+                    {availableExtensions.length > 0 && (
+                      <S.Stack direction="col" gap={2}>
+                        <TreeFolderRow
+                          label={t('Available')}
+                          count={availableExtensions.length}
+                          open={isExpanded(availExtKey, false)}
+                          onToggle={() => toggleNode(availExtKey, false)}
+                        />
+                        {isExpanded(availExtKey, false) && (
+                          <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                            {availableExtensions.slice(0, 50).map((ex) => {
+                              const anchor = safeAnchorId(`${availExtKey}_${ex.name}`);
+                              return (
+                                <TreeObjectRow
+                                  key={`avail:${ex.name}`}
+                                  icon="plus"
+                                  label={ex.name}
+                                  meta={ex.version}
+                                  title={ex.description || ex.name}
+                                  onClick={() =>
+                                    onOpenObjectDef(connId, {
+                                      objectKind: 'extension',
+                                      database: session.activeDatabase,
+                                      schema: sch.name,
+                                      name: ex.name,
+                                      definition: `CREATE EXTENSION IF NOT EXISTS "${ex.name}";\n-- Available v${ex.version}${ex.description ? `: ${ex.description}` : ''}`,
+                                    })
+                                  }
+                                  menuAnchorId={anchor}
+                                  onOpenMenu={() =>
+                                    openAnchoredMenu(anchor, [
+                                      ...(onInstallExtension
+                                        ? [
+                                            {
+                                              id: 'ex-install',
+                                              label: t('Install Extension'),
+                                              disabled: readOnly,
+                                              onSelect: () =>
+                                                onInstallExtension(connId, session.activeDatabase, sch.name, ex.name),
+                                            },
+                                          ]
+                                        : []),
+                                      {
+                                        id: 'ex-copy',
+                                        label: t('Copy Name'),
+                                        onSelect: () => onCopyText(ex.name, ex.name),
+                                      },
+                                    ])
+                                  }
+                                />
+                              );
+                            })}
+                          </S.Stack>
                         )}
-                      </div>
+                      </S.Stack>
                     )}
-                  </div>
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* SQL Server Synonyms folder */}
+            {/* Synonyms folder */}
             {synonyms.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(synonymsKey, false)}
-                >
-                  <Icon name={isExpanded(synonymsKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Synonyms')}</span>
-                  <span className="ndb-count-pill">{synonyms.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Synonyms')}
+                  count={synonyms.length}
+                  open={isExpanded(synonymsKey, false)}
+                  onToggle={() => toggleNode(synonymsKey, false)}
+                />
                 {isExpanded(synonymsKey, false) && (
-                  <div className="ndb-tree-children">
-                    {synonyms.map((syn) => (
-                      <button
-                        key={syn.name}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'synonym',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: syn.name,
-                            definition: `CREATE SYNONYM [${sch.name}].[${syn.name}] FOR ${syn.baseObject};`,
-                          })
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenContextMenu(e.clientX, e.clientY, [
-                            {
-                              id: 'syn-def',
-                              label: t('View Definition'),
-                              onSelect: () =>
-                                onOpenObjectDef(connId, {
-                                  objectKind: 'synonym',
-                                  database: session.activeDatabase,
-                                  schema: sch.name,
-                                  name: syn.name,
-                                  definition: `CREATE SYNONYM [${sch.name}].[${syn.name}] FOR ${syn.baseObject};`,
-                                }),
-                            },
-                            { id: 'syn-copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(syn.name, syn.name) },
-                            {
-                              id: 'syn-drop',
-                              label: t('Drop Object'),
-                              danger: true,
-                              disabled: readOnly,
-                              dividerBefore: true,
-                              onSelect: () => onDropObject(connId, session.activeDatabase, sch.name, syn.name, 'synonym'),
-                            },
-                          ]);
-                        }}
-                      >
-                        <Icon name="arrow-right" />
-                        <span className="ndb-truncate">{syn.name}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {synonyms.map((syn) => {
+                      const anchor = safeAnchorId(`${synonymsKey}_${syn.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={syn.name}
+                          icon="arrow-right"
+                          label={syn.name}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'synonym',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: syn.name,
+                              definition: `CREATE SYNONYM [${sch.name}].[${syn.name}] FOR ${syn.baseObject};`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
+                              {
+                                id: 'syn-def',
+                                label: t('View Definition'),
+                                onSelect: () =>
+                                  onOpenObjectDef(connId, {
+                                    objectKind: 'synonym',
+                                    database: session.activeDatabase,
+                                    schema: sch.name,
+                                    name: syn.name,
+                                    definition: `CREATE SYNONYM [${sch.name}].[${syn.name}] FOR ${syn.baseObject};`,
+                                  }),
+                              },
+                              {
+                                id: 'syn-copy',
+                                label: t('Copy Name'),
+                                dividerBefore: true,
+                                onSelect: () => onCopyText(syn.name, syn.name),
+                              },
+                              {
+                                id: 'syn-drop',
+                                label: t('Drop Object'),
+                                danger: true,
+                                disabled: readOnly,
+                                dividerBefore: true,
+                                onSelect: () =>
+                                  onDropObject(connId, session.activeDatabase, sch.name, syn.name, 'synonym'),
+                              },
+                            ])
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* PostgreSQL Event Triggers folder */}
+            {/* Event Triggers folder */}
             {eventTriggers.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(eventTriggersKey, false)}
-                >
-                  <Icon name={isExpanded(eventTriggersKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Event Triggers')}</span>
-                  <span className="ndb-count-pill">{eventTriggers.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Event Triggers')}
+                  count={eventTriggers.length}
+                  open={isExpanded(eventTriggersKey, false)}
+                  onToggle={() => toggleNode(eventTriggersKey, false)}
+                />
                 {isExpanded(eventTriggersKey, false) && (
-                  <div className="ndb-tree-children">
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
                     {eventTriggers.map((et) => (
-                      <button
+                      <TreeObjectRow
                         key={et.name}
-                        type="button"
-                        className="ndb-tree-item"
+                        icon="sparkles"
+                        label={et.name}
+                        meta={et.event}
                         onClick={() =>
                           onOpenObjectDef(connId, {
                             objectKind: 'event_trigger',
@@ -1422,36 +1627,30 @@ export function SidebarExplorer({
                             definition: et.definition || `-- EVENT TRIGGER ${et.name} ON ${et.event}`,
                           })
                         }
-                      >
-                        <Icon name="sparkles" />
-                        <span className="ndb-truncate">{et.name}</span>
-                        <span className="ndb-row-est">{et.event}</span>
-                      </button>
+                      />
                     ))}
-                  </div>
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* PostgreSQL Rules folder */}
+            {/* Rules folder */}
             {rules.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(rulesKey, false)}
-                >
-                  <Icon name={isExpanded(rulesKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Rules')}</span>
-                  <span className="ndb-count-pill">{rules.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Rules')}
+                  count={rules.length}
+                  open={isExpanded(rulesKey, false)}
+                  onToggle={() => toggleNode(rulesKey, false)}
+                />
                 {isExpanded(rulesKey, false) && (
-                  <div className="ndb-tree-children">
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
                     {rules.map((rl) => (
-                      <button
+                      <TreeObjectRow
                         key={`${rl.tableName}:${rl.name}`}
-                        type="button"
-                        className="ndb-tree-item"
+                        icon="file-code"
+                        label={rl.name}
+                        meta={rl.tableName}
                         onClick={() =>
                           onOpenObjectDef(connId, {
                             objectKind: 'rule',
@@ -1462,36 +1661,30 @@ export function SidebarExplorer({
                             definition: rl.definition || `-- RULE ${rl.name} ON ${rl.tableName}`,
                           })
                         }
-                      >
-                        <Icon name="file-code" />
-                        <span className="ndb-truncate">{rl.name}</span>
-                        <span className="ndb-row-est">{rl.tableName}</span>
-                      </button>
+                      />
                     ))}
-                  </div>
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* ClickHouse Dictionaries folder */}
+            {/* Dictionaries folder */}
             {dictionaries.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(dictionariesKey, false)}
-                >
-                  <Icon name={isExpanded(dictionariesKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Dictionaries')}</span>
-                  <span className="ndb-count-pill">{dictionaries.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Dictionaries')}
+                  count={dictionaries.length}
+                  open={isExpanded(dictionariesKey, false)}
+                  onToggle={() => toggleNode(dictionariesKey, false)}
+                />
                 {isExpanded(dictionariesKey, false) && (
-                  <div className="ndb-tree-children">
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
                     {dictionaries.map((d) => (
-                      <button
+                      <TreeObjectRow
                         key={d.name}
-                        type="button"
-                        className="ndb-tree-item"
+                        icon="database"
+                        label={d.name}
+                        meta={d.status}
                         onClick={() =>
                           onOpenObjectDef(connId, {
                             objectKind: 'dictionary',
@@ -1501,104 +1694,107 @@ export function SidebarExplorer({
                             definition: `-- ClickHouse Dictionary ${d.database}.${d.name}\n-- Type: ${d.type ?? 'n/a'} · Status: ${d.status ?? 'n/a'} · Elements: ${d.elementCount ?? 0}\n-- Source: ${d.source ?? 'n/a'}`,
                           })
                         }
-                      >
-                        <Icon name="database" />
-                        <span className="ndb-truncate">{d.name}</span>
-                        {d.status && <span className="ndb-row-est">{d.status}</span>}
-                      </button>
+                      />
                     ))}
-                  </div>
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* SQLite Schema-Level Indexes folder */}
+            {/* Schema Indexes folder */}
             {schemaIndexes.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(schemaIndexesKey, false)}
-                >
-                  <Icon name={isExpanded(schemaIndexesKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Indexes')}</span>
-                  <span className="ndb-count-pill">{schemaIndexes.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Indexes')}
+                  count={schemaIndexes.length}
+                  open={isExpanded(schemaIndexesKey, false)}
+                  onToggle={() => toggleNode(schemaIndexesKey, false)}
+                />
                 {isExpanded(schemaIndexesKey, false) && (
-                  <div className="ndb-tree-children">
-                    {schemaIndexes.map((ix) => (
-                      <button
-                        key={ix.name}
-                        type="button"
-                        className="ndb-tree-item"
-                        onClick={() =>
-                          onOpenObjectDef(connId, {
-                            objectKind: 'index',
-                            database: session.activeDatabase,
-                            schema: sch.name,
-                            name: ix.name,
-                            tableName: ix.tableName,
-                            definition: ix.definition || `-- INDEX ${ix.name} ON ${ix.tableName}`,
-                          })
-                        }
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          onOpenContextMenu(e.clientX, e.clientY, [
-                            {
-                              id: 'ix-def',
-                              label: t('View Definition'),
-                              onSelect: () =>
-                                onOpenObjectDef(connId, {
-                                  objectKind: 'index',
-                                  database: session.activeDatabase,
-                                  schema: sch.name,
-                                  name: ix.name,
-                                  tableName: ix.tableName,
-                                  definition: ix.definition || `-- INDEX ${ix.name} ON ${ix.tableName}`,
-                                }),
-                            },
-                            { id: 'ix-copy', label: t('Copy Name'), dividerBefore: true, onSelect: () => onCopyText(ix.name, ix.name) },
-                            {
-                              id: 'ix-drop',
-                              label: t('Drop Object'),
-                              danger: true,
-                              disabled: readOnly,
-                              dividerBefore: true,
-                              onSelect: () => onDropObject(connId, session.activeDatabase, sch.name, ix.name, 'index', ix.tableName),
-                            },
-                          ]);
-                        }}
-                      >
-                        <Icon name="key" />
-                        <span className="ndb-truncate">{ix.name}</span>
-                        <span className="ndb-row-est">{ix.tableName}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
+                    {schemaIndexes.map((ix) => {
+                      const anchor = safeAnchorId(`${schemaIndexesKey}_${ix.name}`);
+                      return (
+                        <TreeObjectRow
+                          key={ix.name}
+                          icon="key"
+                          label={ix.name}
+                          meta={ix.tableName}
+                          onClick={() =>
+                            onOpenObjectDef(connId, {
+                              objectKind: 'index',
+                              database: session.activeDatabase,
+                              schema: sch.name,
+                              name: ix.name,
+                              tableName: ix.tableName,
+                              definition: ix.definition || `-- INDEX ${ix.name} ON ${ix.tableName}`,
+                            })
+                          }
+                          menuAnchorId={anchor}
+                          onOpenMenu={() =>
+                            openAnchoredMenu(anchor, [
+                              {
+                                id: 'ix-def',
+                                label: t('View Definition'),
+                                onSelect: () =>
+                                  onOpenObjectDef(connId, {
+                                    objectKind: 'index',
+                                    database: session.activeDatabase,
+                                    schema: sch.name,
+                                    name: ix.name,
+                                    tableName: ix.tableName,
+                                    definition: ix.definition || `-- INDEX ${ix.name} ON ${ix.tableName}`,
+                                  }),
+                              },
+                              {
+                                id: 'ix-copy',
+                                label: t('Copy Name'),
+                                dividerBefore: true,
+                                onSelect: () => onCopyText(ix.name, ix.name),
+                              },
+                              {
+                                id: 'ix-drop',
+                                label: t('Drop Object'),
+                                danger: true,
+                                disabled: readOnly,
+                                dividerBefore: true,
+                                onSelect: () =>
+                                  onDropObject(
+                                    connId,
+                                    session.activeDatabase,
+                                    sch.name,
+                                    ix.name,
+                                    'index',
+                                    ix.tableName,
+                                  ),
+                              },
+                            ])
+                          }
+                        />
+                      );
+                    })}
+                  </S.Stack>
                 )}
               </>
             )}
 
-            {/* SQL Server Linked Servers folder */}
+            {/* Linked Servers folder */}
             {linkedServers.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="ndb-tree-row ndb-tree-folder"
-                  onClick={() => toggleNode(linkedServersKey, false)}
-                >
-                  <Icon name={isExpanded(linkedServersKey, false) ? 'chevron-down' : 'chevron-right'} />
-                  <span>{t('Linked Servers')}</span>
-                  <span className="ndb-count-pill">{linkedServers.length}</span>
-                </button>
+                <TreeFolderRow
+                  label={t('Linked Servers')}
+                  count={linkedServers.length}
+                  open={isExpanded(linkedServersKey, false)}
+                  onToggle={() => toggleNode(linkedServersKey, false)}
+                />
                 {isExpanded(linkedServersKey, false) && (
-                  <div className="ndb-tree-children">
+                  <S.Stack direction="col" gap={2} layout={{ pl: 10 }}>
                     {linkedServers.map((ls) => (
-                      <button
+                      <TreeObjectRow
                         key={ls.name}
-                        type="button"
-                        className="ndb-tree-item"
+                        icon="server"
+                        label={ls.name}
+                        meta={ls.product}
                         onClick={() =>
                           onOpenObjectDef(connId, {
                             objectKind: 'linked_server',
@@ -1608,19 +1804,15 @@ export function SidebarExplorer({
                             definition: `-- Linked Server: ${ls.name}\n-- Product: ${ls.product ?? 'n/a'}\n-- Provider: ${ls.provider ?? 'n/a'}\n-- Data Source: ${ls.dataSource ?? 'n/a'}\n-- Catalog: ${ls.catalog ?? 'n/a'}`,
                           })
                         }
-                      >
-                        <Icon name="server" />
-                        <span className="ndb-truncate">{ls.name}</span>
-                        {ls.product && <span className="ndb-row-est">{ls.product}</span>}
-                      </button>
+                      />
                     ))}
-                  </div>
+                  </S.Stack>
                 )}
               </>
             )}
-          </div>
+          </S.Stack>
         )}
-      </div>
+      </S.Stack>
     );
   };
 
@@ -1631,36 +1823,28 @@ export function SidebarExplorer({
     if (session.family === 'redis') {
       const ksMap = new Map((session.redisInfo?.keyspace ?? []).map((k) => [k.db, k.keys]));
       return (
-        <div className="ndb-explorer-body">
-          <div className="ndb-db-switcher">
-            <select
-              aria-label="Redis DB"
-              value={session.activeDatabase}
-              onChange={(e) => {
-                const dbNum = Number(e.currentTarget.value.replace(/^DB\s*/i, '')) || 0;
-                onSwitchDatabase(connId, `DB ${dbNum}`);
-                onOpenRedisTab(connId, dbNum);
-              }}
-            >
-              {Array.from({ length: 16 }, (_, i) => {
-                const count = ksMap.get(i);
-                return (
-                  <option key={i} value={`DB ${i}`}>
-                    {count !== undefined ? `DB ${i} (${count})` : `DB ${i}`}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-          <button
-            type="button"
-            className="ndb-tree-item ndb-tree-action"
-            onClick={() => onOpenRedisTab(connId)}
-          >
-            <Icon name="key" />
-            <span>{t('Open Redis Browser')}</span>
-          </button>
-        </div>
+        <S.Stack direction="col" gap={6} layout={{ pl: 10, pt: 4, pb: 4 }}>
+          <S.Select
+            size="xs"
+            value={session.activeDatabase}
+            options={Array.from({ length: 16 }, (_, i) => {
+              const count = ksMap.get(i);
+              return {
+                value: `DB ${i}`,
+                label: count !== undefined ? `DB ${i} (${count})` : `DB ${i}`,
+              };
+            })}
+            onChange={(val) => {
+              const dbNum = Number(val.replace(/^DB\s*/i, '')) || 0;
+              onSwitchDatabase(connId, `DB ${dbNum}`);
+              onOpenRedisTab(connId, dbNum);
+            }}
+          />
+          <S.Button variant="secondary" size="xs" onClick={() => onOpenRedisTab(connId)}>
+            <Icon name="key" size={13} />
+            {t('Open Redis Browser')}
+          </S.Button>
+        </S.Stack>
       );
     }
 
@@ -1670,85 +1854,83 @@ export function SidebarExplorer({
         ? collections.filter((c) => c.name.toLowerCase().includes(q))
         : collections;
       return (
-        <div className="ndb-explorer-body">
-          <div className="ndb-db-switcher">
-            <select
-              aria-label="MongoDB Database"
-              value={session.activeDatabase}
-              onChange={(e) => onSwitchDatabase(connId, e.currentTarget.value)}
-            >
-              {session.databases.map((db) => (
-                <option key={db.name} value={db.name}>
-                  {db.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="ndb-tree-section-label">
-            <span>{t('Collections')}</span>
-            <div className="ndb-inline-row">
-              <span className="ndb-count-pill">{collections.length}</span>
-              {!readOnly && (
-                <button
-                  type="button"
-                  className="ndb-tree-expander"
-                  title={t('Create Collection')}
-                  aria-label={t('Create Collection')}
-                  onClick={() => onCreateMongoCollection(connId, session.activeDatabase)}
-                >
-                  <Icon name="plus" />
-                </button>
-              )}
-            </div>
-          </div>
-          {filteredCols.map((col) => (
-            <button
-              key={col.name}
-              type="button"
-              className="ndb-tree-item"
-              onClick={() => onOpenMongoCollection(connId, session.activeDatabase, col.name)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenContextMenu(e.clientX, e.clientY, [
-                  {
-                    id: 'open',
-                    label: t('Open Data'),
-                    onSelect: () => onOpenMongoCollection(connId, session.activeDatabase, col.name, 'documents'),
-                  },
-                  {
-                    id: 'schema',
-                    label: t('Analyze Schema'),
-                    onSelect: () => onOpenMongoCollection(connId, session.activeDatabase, col.name, 'schema'),
-                  },
-                  {
-                    id: 'indexes',
-                    label: t('Indexes'),
-                    onSelect: () => onOpenMongoCollection(connId, session.activeDatabase, col.name, 'indexes'),
-                  },
-                  {
-                    id: 'copy',
-                    label: t('Copy Name'),
-                    dividerBefore: true,
-                    onSelect: () => onCopyText(col.name, col.name),
-                  },
-                  {
-                    id: 'drop',
-                    label: t('Drop Collection'),
-                    danger: true,
-                    disabled: readOnly,
-                    dividerBefore: true,
-                    onSelect: () => onDropMongoCollection(connId, session.activeDatabase, col.name),
-                  },
-                ]);
-              }}
-            >
-              <Icon name="table" />
-              <span className="ndb-truncate">{col.name}</span>
-            </button>
-          ))}
-          {filteredCols.length === 0 && <p className="ndb-tree-empty">{t('No results')}</p>}
-        </div>
+        <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
+          <S.Select
+            size="xs"
+            value={session.activeDatabase}
+            options={session.databases.map((db) => ({ value: db.name, label: db.name }))}
+            onChange={(val) => onSwitchDatabase(connId, val)}
+          />
+          <S.Stack direction="row" align="center" gap={6} layout={{ px: 4, pt: 2 }}>
+            <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+              {t('Collections')}
+            </S.Text>
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(collections.length)}
+            </S.Badge>
+            <Spacer />
+            {!readOnly && (
+              <S.Button
+                variant="ghost"
+                size="xs"
+                title={t('Create Collection')}
+                onClick={() => onCreateMongoCollection(connId, session.activeDatabase)}
+              >
+                <Icon name="plus" size={12} />
+              </S.Button>
+            )}
+          </S.Stack>
+          {filteredCols.map((col) => {
+            const anchor = safeAnchorId(`mongo_${connId}_${session.activeDatabase}_${col.name}`);
+            return (
+              <TreeObjectRow
+                key={col.name}
+                icon="table"
+                label={col.name}
+                onClick={() => onOpenMongoCollection(connId, session.activeDatabase, col.name)}
+                menuAnchorId={anchor}
+                onOpenMenu={() =>
+                  openAnchoredMenu(anchor, [
+                    {
+                      id: 'open',
+                      label: t('Open Data'),
+                      onSelect: () => onOpenMongoCollection(connId, session.activeDatabase, col.name, 'documents'),
+                    },
+                    {
+                      id: 'schema',
+                      label: t('Analyze Schema'),
+                      onSelect: () => onOpenMongoCollection(connId, session.activeDatabase, col.name, 'schema'),
+                    },
+                    {
+                      id: 'indexes',
+                      label: t('Indexes'),
+                      onSelect: () => onOpenMongoCollection(connId, session.activeDatabase, col.name, 'indexes'),
+                    },
+                    {
+                      id: 'copy',
+                      label: t('Copy Name'),
+                      dividerBefore: true,
+                      onSelect: () => onCopyText(col.name, col.name),
+                    },
+                    {
+                      id: 'drop',
+                      label: t('Drop Collection'),
+                      danger: true,
+                      disabled: readOnly,
+                      dividerBefore: true,
+                      onSelect: () => onDropMongoCollection(connId, session.activeDatabase, col.name),
+                    },
+                  ])
+                }
+              />
+            );
+          })}
+          {filteredCols.length === 0 && (
+            <S.Text variant="caption" tone="muted" size="xs" layout={{ px: 6 }}>
+              {t('No results')}
+            </S.Text>
+          )}
+        </S.Stack>
       );
     }
 
@@ -1759,72 +1941,63 @@ export function SidebarExplorer({
       const filteredLabels = q ? labels.filter((l) => l.label.toLowerCase().includes(q)) : labels;
       const filteredRels = q ? rels.filter((r) => r.toLowerCase().includes(q)) : rels;
       return (
-        <div className="ndb-explorer-body">
+        <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
           {session.databases.length > 1 && (
-            <div className="ndb-db-switcher">
-              <select
-                aria-label="Graph Database"
-                value={session.activeDatabase}
-                onChange={(e) => onSwitchDatabase(connId, e.currentTarget.value)}
-              >
-                {session.databases.map((db) => (
-                  <option key={db.name} value={db.name}>
-                    {db.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <S.Select
+              size="xs"
+              value={session.activeDatabase}
+              options={session.databases.map((db) => ({ value: db.name, label: db.name }))}
+              onChange={(val) => onSwitchDatabase(connId, val)}
+            />
           )}
-          <button
-            type="button"
-            className="ndb-tree-item ndb-tree-action"
-            onClick={() => onOpenGraphTab?.(connId)}
-          >
-            <Icon name="sparkles" />
-            <span>{t('Open Cypher Graph')}</span>
-          </button>
-          <div className="ndb-tree-section-label">
-            <span>{t('Node Labels')}</span>
-            <span className="ndb-count-pill">{labels.length}</span>
-          </div>
+          <S.Button variant="secondary" size="xs" onClick={() => onOpenGraphTab?.(connId)}>
+            <Icon name="sparkles" size={13} />
+            {t('Open Cypher Graph')}
+          </S.Button>
+          <S.Stack direction="row" align="center" gap={6} layout={{ px: 4, pt: 4 }}>
+            <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+              {t('Node Labels')}
+            </S.Text>
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(labels.length)}
+            </S.Badge>
+          </S.Stack>
           {filteredLabels.map((lbl) => (
-            <button
+            <TreeObjectRow
               key={`lbl:${lbl.label}`}
-              type="button"
-              className="ndb-tree-item"
+              icon="table"
+              label={`:${lbl.label}`}
+              meta={lbl.count}
               onClick={() =>
                 onOpenGraphTab?.(
                   connId,
                   `MATCH (n:\`${lbl.label.replaceAll('`', '``')}\`) OPTIONAL MATCH (n)-[r]-(m) RETURN n, r, m LIMIT 25`,
                 )
               }
-            >
-              <Icon name="table" />
-              <span className="ndb-truncate">{`:${lbl.label}`}</span>
-              {lbl.count !== undefined && <span className="ndb-count-pill">{lbl.count}</span>}
-            </button>
+            />
           ))}
-          <div className="ndb-tree-section-label">
-            <span>{t('Relationships')}</span>
-            <span className="ndb-count-pill">{rels.length}</span>
-          </div>
+          <S.Stack direction="row" align="center" gap={6} layout={{ px: 4, pt: 4 }}>
+            <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+              {t('Relationships')}
+            </S.Text>
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(rels.length)}
+            </S.Badge>
+          </S.Stack>
           {filteredRels.map((rel) => (
-            <button
+            <TreeObjectRow
               key={`rel:${rel}`}
-              type="button"
-              className="ndb-tree-item"
+              icon="arrow-right"
+              label={rel}
               onClick={() =>
                 onOpenGraphTab?.(
                   connId,
                   `MATCH (a)-[r:\`${rel.replaceAll('`', '``')}\`]->(b) RETURN a, r, b LIMIT 25`,
                 )
               }
-            >
-              <Icon name="arrow-right" />
-              <span className="ndb-truncate">{rel}</span>
-            </button>
+            />
           ))}
-        </div>
+        </S.Stack>
       );
     }
 
@@ -1832,105 +2005,105 @@ export function SidebarExplorer({
       const indices = session.searchIndices ?? [];
       const filteredIdx = q ? indices.filter((i) => i.name.toLowerCase().includes(q)) : indices;
       return (
-        <div className="ndb-explorer-body">
-          <div className="ndb-tree-section-label">
-            <span>{t('Indices / Collections')}</span>
-            <span className="ndb-count-pill">{indices.length}</span>
-          </div>
+        <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
+          <S.Stack direction="row" align="center" gap={6} layout={{ px: 4 }}>
+            <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+              {t('Indices / Collections')}
+            </S.Text>
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(indices.length)}
+            </S.Badge>
+          </S.Stack>
           {filteredIdx.map((idx) => (
-            <button
+            <TreeObjectRow
               key={idx.name}
-              type="button"
-              className="ndb-tree-item"
+              icon="table"
+              label={idx.name}
+              meta={idx.docCount}
               onClick={() => onOpenSearchIndex?.(connId, idx.name)}
-            >
-              <Icon name="table" />
-              <span className="ndb-truncate">{idx.name}</span>
-              {idx.docCount !== undefined && <span className="ndb-count-pill">{idx.docCount}</span>}
-            </button>
+            />
           ))}
           {filteredIdx.length === 0 && (
-            <button
-              type="button"
-              className="ndb-tree-item ndb-tree-action"
-              onClick={() => onOpenSearchIndex?.(connId, '_all')}
-            >
-              <Icon name="search" />
-              <span>{t('Open Search Console')}</span>
-            </button>
+            <S.Button variant="secondary" size="xs" onClick={() => onOpenSearchIndex?.(connId, '_all')}>
+              <Icon name="search" size={13} />
+              {t('Open Search Console')}
+            </S.Button>
           )}
-        </div>
+        </S.Stack>
       );
     }
 
     if (session.family === 'kv') {
       const namespaces = session.kvNamespaces ?? [];
       return (
-        <div className="ndb-explorer-body">
-          <button
-            type="button"
-            className="ndb-tree-item ndb-tree-action"
+        <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
+          <S.Button
+            variant="secondary"
+            size="xs"
             onClick={() => onOpenKvTab?.(connId, session.activeDatabase)}
           >
-            <Icon name="key" />
-            <span>{t('Open KV Browser')}</span>
-          </button>
+            <Icon name="key" size={13} />
+            {t('Open KV Browser')}
+          </S.Button>
           {namespaces.length > 0 && (
             <>
-              <div className="ndb-tree-section-label">
-                <span>{t('Namespaces')}</span>
-                <span className="ndb-count-pill">{namespaces.length}</span>
-              </div>
+              <S.Stack direction="row" align="center" gap={6} layout={{ px: 4, pt: 2 }}>
+                <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+                  {t('Namespaces')}
+                </S.Text>
+                <S.Badge tone="muted" variant="soft" size="xs">
+                  {String(namespaces.length)}
+                </S.Badge>
+              </S.Stack>
               {namespaces.map((ns) => (
-                <button
+                <TreeObjectRow
                   key={ns.id}
-                  type="button"
-                  className="ndb-tree-item"
+                  icon="folder"
+                  label={ns.name}
                   onClick={() => onOpenKvTab?.(connId, ns.id)}
-                >
-                  <Icon name="folder" />
-                  <span className="ndb-truncate">{ns.name}</span>
-                </button>
+                />
               ))}
             </>
           )}
-        </div>
+        </S.Stack>
       );
     }
 
     if (session.family === 'mq') {
       const vhosts = session.mqVhosts ?? ['/'];
       return (
-        <div className="ndb-explorer-body">
-          <button
-            type="button"
-            className="ndb-tree-item ndb-tree-action"
+        <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
+          <S.Button
+            variant="secondary"
+            size="xs"
             onClick={() => onOpenMqTab?.(connId, session.activeDatabase || '/')}
           >
-            <Icon name="server" />
-            <span>{t('Open Broker Console')}</span>
-          </button>
-          <div className="ndb-tree-section-label">
-            <span>{t('VHosts / Topics')}</span>
-            <span className="ndb-count-pill">{vhosts.length}</span>
-          </div>
+            <Icon name="server" size={13} />
+            {t('Open Broker Console')}
+          </S.Button>
+          <S.Stack direction="row" align="center" gap={6} layout={{ px: 4, pt: 2 }}>
+            <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+              {t('VHosts / Topics')}
+            </S.Text>
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(vhosts.length)}
+            </S.Badge>
+          </S.Stack>
           {vhosts.map((vh) => (
-            <button
+            <TreeObjectRow
               key={vh}
-              type="button"
-              className="ndb-tree-item"
+              icon="folder"
+              label={vh}
               onClick={() => onOpenMqTab?.(connId, vh)}
-            >
-              <Icon name="folder" />
-              <span className="ndb-truncate">{vh}</span>
-            </button>
+            />
           ))}
-        </div>
+        </S.Stack>
       );
     }
 
-    // Relational Explorer: separate User Schemas & folded System Schemas (P1-4)
-    const rawSchemas = session.schemas.length > 0 ? session.schemas : [{ name: session.activeSchema || 'main' }];
+    // Relational Explorer: separate User Schemas & folded System Schemas
+    const rawSchemas =
+      session.schemas.length > 0 ? session.schemas : [{ name: session.activeSchema || 'main' }];
     const userSchemas = rawSchemas
       .filter((s) => !isSystemSchema(s))
       .sort((a, b) => {
@@ -1945,85 +2118,84 @@ export function SidebarExplorer({
     const sysOpen = isExpanded(sysGroupKey, false);
 
     return (
-      <div className="ndb-explorer-body">
+      <S.Stack direction="col" gap={4} layout={{ pl: 10, pt: 4, pb: 4 }}>
         {session.databases.length > 1 && (
-          <div className="ndb-db-switcher">
-            <select
-              aria-label={t('Database')}
-              value={session.activeDatabase}
-              onChange={(e) => onSwitchDatabase(connId, e.currentTarget.value)}
-            >
-              {session.databases.map((db) => (
-                <option key={db.name} value={db.name}>
-                  {db.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <S.Select
+            size="xs"
+            value={session.activeDatabase}
+            options={session.databases.map((db) => ({ value: db.name, label: db.name }))}
+            onChange={(val) => onSwitchDatabase(connId, val)}
+          />
         )}
 
         {userSchemas.map((sch) => renderSchemaBranch(session, sch))}
 
         {systemSchemas.length > 0 && (
-          <div className="ndb-tree-branch ndb-system-schemas-group">
-            <button
-              type="button"
-              className="ndb-tree-row ndb-tree-folder"
-              onClick={() => toggleNode(sysGroupKey, false)}
-            >
-              <Icon name={sysOpen ? 'chevron-down' : 'chevron-right'} />
-              <span>{t('System Schemas')}</span>
-              <span className="ndb-count-pill">{systemSchemas.length}</span>
-            </button>
+          <S.Stack direction="col" gap={2}>
+            <TreeFolderRow
+              label={t('System Schemas')}
+              count={systemSchemas.length}
+              open={sysOpen}
+              onToggle={() => toggleNode(sysGroupKey, false)}
+            />
             {sysOpen && (
-              <div className="ndb-tree-children">
+              <S.Stack direction="col" gap={2} layout={{ pl: 8 }}>
                 {systemSchemas.map((sch) => renderSchemaBranch(session, sch))}
-              </div>
+              </S.Stack>
             )}
-          </div>
+          </S.Stack>
         )}
-      </div>
+      </S.Stack>
     );
   };
 
+  const settingsAnchorId = 'ndb_sidebar_io_menu';
+
   return (
-    <aside className="ndb-sidebar" aria-label={t('Connections')}>
-      <div className="ndb-sidebar-top">
-        <div className="ndb-sidebar-search">
-          <Icon name="search" />
-          <input
-            type="text"
-            placeholder={t('Search connections or objects...')}
-            value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
-          />
-        </div>
-        <div className="ndb-sidebar-actions">
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary ndb-btn-sm ndb-flex-1"
+    <S.Stack
+      direction="col"
+      layout={{
+        width: '100%',
+        height: '100%',
+        minHeight: 0,
+        surface: 'subtle',
+        border: 'right',
+      }}
+    >
+      <S.Stack direction="col" gap={6} layout={{ p: 8, flexShrink: 0, border: 'bottom' }}>
+        <S.Input
+          type="search"
+          size="xs"
+          placeholder={t('Search connections or objects...')}
+          value={search}
+          layout={{ width: '100%' }}
+          onChange={(val) => setSearch(val)}
+        />
+        <S.Stack direction="row" align="center" gap={6}>
+          <S.Button
+            variant="primary"
+            size="xs"
+            layout={{ flex: 1 }}
             onClick={onNewConnection}
           >
-            <Icon name="plus" />
-            {t('New')}
-          </button>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            {`+ ${t('New')}`}
+          </S.Button>
+          <S.Button
+            variant="secondary"
+            size="xs"
             title={t('Open Local SQLite File')}
             onClick={onOpenSqliteFile}
           >
-            <Icon name="folder" />
+            <Icon name="folder" size={12} />
             SQLite
-          </button>
-          <button
-            type="button"
-            className="ndb-icon-btn"
+          </S.Button>
+          <S.Button
+            anchorId={settingsAnchorId}
+            variant="ghost"
+            size="xs"
             title={t('Import / Export Connections')}
-            aria-label={t('Import / Export Connections')}
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              onOpenContextMenu(Math.round(rect.left), Math.round(rect.bottom + 4), [
+            onClick={() =>
+              openAnchoredMenu(settingsAnchorId, [
                 { id: 'import-conns', label: t('Import JSON / DBeaver'), onSelect: onImportConnections },
                 {
                   id: 'export-conns',
@@ -2031,104 +2203,154 @@ export function SidebarExplorer({
                   disabled: connections.length === 0,
                   onSelect: onExportConnections,
                 },
-              ]);
-            }}
+              ])
+            }
           >
-            <Icon name="settings" />
-          </button>
-        </div>
-      </div>
+            <Icon name="settings" size={13} />
+          </S.Button>
+        </S.Stack>
+      </S.Stack>
 
-      <div className="ndb-sidebar-scroll">
+      <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
         {groupedConnections.length === 0 ? (
-          <div className="ndb-sidebar-empty">
-            <Icon name="database" />
-            <p>{t('No connections yet')}</p>
-          </div>
+          <EmptyBox icon="database" title={t('No connections yet')} />
         ) : (
-          groupedConnections.map(([groupName, groupConns]) => {
-            const grpCollapsed = Boolean(groupName && collapsedGroups[groupName]);
-            return (
-              <div key={groupName || '__ungrouped'} className="ndb-conn-group">
-                {groupName && (
-                  <button
-                    type="button"
-                    className="ndb-group-header"
-                    onClick={() =>
-                      setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))
-                    }
-                  >
-                    <Icon name={grpCollapsed ? 'chevron-right' : 'chevron-down'} />
-                    <Icon name="folder" />
-                    <span className="ndb-truncate">{groupName}</span>
-                    <span className="ndb-count-pill">{groupConns.length}</span>
-                  </button>
-                )}
+          <S.Stack direction="col" gap={6} layout={{ p: 6 }}>
+            {groupedConnections.map(([groupName, groupConns]) => {
+              const grpCollapsed = Boolean(groupName && collapsedGroups[groupName]);
+              return (
+                <S.Stack key={groupName || '__ungrouped'} direction="col" gap={2}>
+                  {groupName && (
+                    <S.Button
+                      variant="ghost"
+                      size="xs"
+                      layout={{ width: '100%' }}
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))
+                      }
+                    >
+                      <S.Stack direction="row" align="center" gap={5} layout={{ width: '100%' }}>
+                        <Icon name={grpCollapsed ? 'chevron-right' : 'chevron-down'} size={12} />
+                        <Icon name="folder" size={13} />
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" truncate layout={{ flex: 1 }}>
+                          {groupName}
+                        </S.Text>
+                        <S.Badge tone="muted" variant="soft" size="xs">
+                          {String(groupConns.length)}
+                        </S.Badge>
+                      </S.Stack>
+                    </S.Button>
+                  )}
 
-                {!grpCollapsed &&
-                  groupConns.map((conn) => {
-                    const session = sessions[conn.id];
-                    const isOnline = Boolean(session);
-                    const isActive = activeConnectionId === conn.id;
-                    const isBusy = connectingId === conn.id;
-                    const connExpanded = isOnline && isExpanded(`conn:${conn.id}`, true);
-                    return (
-                      <div
-                        key={conn.id}
-                        className={`ndb-conn-node ${isActive ? 'is-active' : ''} ${isOnline ? 'is-online' : ''}`}
-                      >
-                        <div
-                          className="ndb-conn-row"
-                          onContextMenu={(e) => openConnMenu(e, conn)}
-                        >
-                          <button
-                            type="button"
-                            className="ndb-conn-row-btn"
-                            disabled={isBusy}
-                            onClick={() => {
-                              if (!isOnline) {
-                                onConnect(conn);
-                              } else {
-                                onSelectConnection(conn.id);
-                                toggleNode(`conn:${conn.id}`, true);
-                              }
-                            }}
-                          >
-                            <EnvColorDot color={conn.color} />
-                            <EngineIcon engine={conn.engine} theme={theme} size={18} />
-                            <span className="ndb-conn-row-name ndb-truncate" title={conn.name}>
-                              {conn.name}
-                            </span>
-                            {conn.readOnly && <span className="ndb-ro-mini" title={t('Read-Only')}>RO</span>}
-                            {conn.sshTunnel.enabled && <span className="ndb-ssh-mini">SSH</span>}
-                            {isBusy ? (
-                              <Icon name="loader" />
-                            ) : isOnline ? (
-                              <span className="ndb-online-dot" aria-label={t('Connected')} />
-                            ) : null}
-                          </button>
-                          {isOnline && (
-                            <button
-                              type="button"
-                              className="ndb-icon-btn ndb-conn-disconnect-btn"
-                              title={t('Disconnect')}
-                              aria-label={t('Disconnect')}
-                              onClick={() => onDisconnect(conn.id)}
+                  {!grpCollapsed &&
+                    groupConns.map((conn) => {
+                      const session = sessions[conn.id];
+                      const isOnline = Boolean(session);
+                      const isActive = activeConnectionId === conn.id;
+                      const isBusy = connectingId === conn.id;
+                      const connExpanded = isOnline && isExpanded(`conn:${conn.id}`, true);
+                      const connAnchor = safeAnchorId(`conn_${conn.id}`);
+                      return (
+                        <S.Stack key={conn.id} direction="col" gap={2}>
+                          <S.Stack direction="row" align="center" gap={2}>
+                            <S.Button
+                              variant="ghost"
+                              size="sm"
+                              active={isActive}
+                              disabled={isBusy}
+                              title={conn.name}
+                              layout={{ flex: 1, minWidth: 0 }}
+                              onClick={() => {
+                                if (!isOnline) {
+                                  onConnect(conn);
+                                } else {
+                                  onSelectConnection(conn.id);
+                                  toggleNode(`conn:${conn.id}`, true);
+                                }
+                              }}
                             >
-                              <Icon name="unplug" />
-                            </button>
-                          )}
-                        </div>
+                              <S.Stack direction="row" align="center" gap={6} layout={{ width: '100%' }}>
+                                <EnvColorDot color={conn.color} size={6} />
+                                <EngineIcon engine={conn.engine} theme={theme} size={17} />
+                                <S.Text variant="body" size="sm" weight={isActive ? 'semibold' : 'medium'} truncate layout={{ flex: 1 }}>
+                                  {conn.name}
+                                </S.Text>
+                                {conn.readOnly && (
+                                  <S.Badge tone="warning" variant="soft" size="xs">
+                                    RO
+                                  </S.Badge>
+                                )}
+                                {conn.sshTunnel.enabled && (
+                                  <S.Badge tone="primary" variant="soft" size="xs">
+                                    SSH
+                                  </S.Badge>
+                                )}
+                                {isBusy ? (
+                                  <Icon name="loader" size={12} />
+                                ) : isOnline ? (
+                                  <StatusDot tone="success" size={7} />
+                                ) : null}
+                              </S.Stack>
+                            </S.Button>
+                            <S.Button
+                              anchorId={connAnchor}
+                              variant="ghost"
+                              size="xs"
+                              title={t('Actions')}
+                              onClick={() => openAnchoredMenu(connAnchor, buildConnMenuItems(conn))}
+                            >
+                              ···
+                            </S.Button>
+                            {isOnline && (
+                              <S.Button
+                                variant="ghost"
+                                size="xs"
+                                title={t('Disconnect')}
+                                onClick={() => onDisconnect(conn.id)}
+                              >
+                                <Icon name="unplug" size={13} />
+                              </S.Button>
+                            )}
+                          </S.Stack>
 
-                        {connExpanded && session && renderSessionExplorer(session)}
-                      </div>
-                    );
-                  })}
-              </div>
-            );
-          })
+                          {connExpanded && session && renderSessionExplorer(session)}
+                        </S.Stack>
+                      );
+                    })}
+                </S.Stack>
+              );
+            })}
+          </S.Stack>
         )}
-      </div>
-    </aside>
+      </S.ScrollArea>
+
+      {/* Anchored Explorer Action Menu Popover */}
+      <S.Popover
+        anchor={activeMenu?.anchorId}
+        open={Boolean(activeMenu)}
+        width={220}
+        maxHeight={380}
+        onClose={() => setActiveMenu(null)}
+      >
+        {activeMenu && (
+          <MenuList>
+            {activeMenu.items.map((item) => (
+              <React.Fragment key={item.id}>
+                {item.dividerBefore && <S.Divider />}
+                <MenuItem
+                  label={item.label}
+                  danger={item.danger}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    setActiveMenu(null);
+                    item.onSelect();
+                  }}
+                />
+              </React.Fragment>
+            ))}
+          </MenuList>
+        )}
+      </S.Popover>
+    </S.Stack>
   );
 }

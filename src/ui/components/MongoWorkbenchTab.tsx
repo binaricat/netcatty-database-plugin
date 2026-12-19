@@ -1,20 +1,19 @@
 /**
- * MongoDB Specialist Workbench Tab (v0.3.0):
- * - Sub-tabs: Documents | Indexes | Schema Analyzer (field presence % + type distribution bars)
- * - EJSON-aware Filter / Sort / Projection / Pipeline & Insert / Replace / Delete (`parseMongoEjson` / `stringifyMongoEjson`)
+ * MongoDB Specialist Workbench Tab (SDK v2 Semantic):
+ * - Sub-tabs: Documents | Indexes | Schema Analyzer | Validation | GridFS | runCommand | Users | Manage
+ * - EJSON-aware Filter / Sort / Projection / Pipeline & Insert / Replace / Delete
  * - Pagination (Prev / Next / Skip / Limit)
- * - Table (`PluginDataGrid` with selected row action bar + double-click inline EJSON edit), Tree, JSON views
- * - Visual Aggregation Pipeline editor (Monaco JSON + quick stage presets `+$match`, `+$group`, `+$sort`, `+$project`, `+$limit`)
+ * - Table (S.DataGrid with selected row action bar + double-click inline EJSON edit), Tree, JSON views
+ * - Visual Aggregation Pipeline editor (S.CodeEditor + quick stage presets)
  * - Read-Only Safe Mode enforcement
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type {
+  PluginDataGridColumn,
+  PluginWorkbenchShortcut,
+} from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginDataGrid,
-  type PluginDataGridColumn,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import {
   parseMongoBulkDocuments,
@@ -28,6 +27,15 @@ import {
 } from '../../drivers/mongoDriver';
 import type { MongoDocument, MongoDriver } from '../../drivers/types';
 import { formatBytes } from '../i18n';
+import {
+  CodeBlock,
+  EmptyBox,
+  FormField,
+  SectionHeader,
+  Spacer,
+  StatusBanner,
+  Toolbar,
+} from '../semanticKit';
 import type { MongoWorkbenchTabState } from '../types';
 
 type ExtendedMongoDriver = MongoDriver & {
@@ -59,23 +67,31 @@ type ExtraMongoSubTab = 'validation' | 'gridfs' | 'console' | 'users' | 'manage'
 
 function ExplainTreeBranch({ node, depth = 0 }: { node: MongoExplainStageNode; depth?: number }) {
   return (
-    <div style={{ paddingLeft: `${depth * 16}px`, marginTop: '4px' }}>
-      <div className="ndb-inline-row" style={{ gap: '6px' }}>
-        <span className={`ndb-tag ndb-mono ${node.stage === 'COLLSCAN' ? 'ndb-tag-warn' : ''}`}>
+    <S.Stack direction="col" gap={4} layout={{ pl: depth * 16, pt: 3 }}>
+      <S.Stack direction="row" align="center" gap={6} wrap>
+        <S.Badge tone={node.stage === 'COLLSCAN' ? 'warning' : 'primary'} variant="soft" size="xs">
           {node.stage}
-        </span>
-        {node.indexName && <span className="ndb-mono ndb-muted">{`index: ${node.indexName}`}</span>}
+        </S.Badge>
+        {node.indexName && (
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`index: ${node.indexName}`}
+          </S.Text>
+        )}
         {node.nReturned !== undefined && (
-          <span className="ndb-mono ndb-muted">{`nReturned: ${node.nReturned}`}</span>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`nReturned: ${node.nReturned}`}
+          </S.Text>
         )}
         {node.executionTimeMillisEstimate !== undefined && (
-          <span className="ndb-mono ndb-muted">{`est: ${node.executionTimeMillisEstimate}ms`}</span>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`est: ${node.executionTimeMillisEstimate}ms`}
+          </S.Text>
         )}
-      </div>
+      </S.Stack>
       {node.children.map((ch, idx) => (
         <ExplainTreeBranch key={`${ch.stage}-${idx}`} node={ch} depth={depth + 1} />
       ))}
-    </div>
+    </S.Stack>
   );
 }
 
@@ -114,14 +130,14 @@ function TreeValueNode({ name, value, depth = 0 }: { name: string; value: unknow
   const isArr = Array.isArray(value);
 
   if (!isObj) {
-    const cls =
+    const tone: 'muted' | 'primary' | 'warning' | 'success' =
       value === null
-        ? 'ndb-json-null'
+        ? 'muted'
         : typeof value === 'number'
-          ? 'ndb-json-num'
+          ? 'primary'
           : typeof value === 'boolean'
-            ? 'ndb-json-bool'
-            : 'ndb-json-str';
+            ? 'warning'
+            : 'success';
     const display =
       value === null
         ? 'null'
@@ -131,10 +147,14 @@ function TreeValueNode({ name, value, depth = 0 }: { name: string; value: unknow
             ? `"${value}"`
             : String(value);
     return (
-      <div className="ndb-tree-kv" style={{ paddingLeft: `${depth * 16}px` }}>
-        <span className="ndb-json-key ndb-mono">{`${name}:`}</span>
-        <span className={`${cls} ndb-mono`}>{display}</span>
-      </div>
+      <S.Stack direction="row" align="baseline" gap={6} layout={{ pl: depth * 16, py: 1 }}>
+        <S.Text variant="mono" size="xs" weight="semibold">
+          {`${name}:`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone={tone} selectable>
+          {display}
+        </S.Text>
+      </S.Stack>
     );
   }
 
@@ -143,24 +163,47 @@ function TreeValueNode({ name, value, depth = 0 }: { name: string; value: unknow
     : Object.entries(value as Record<string, unknown>);
 
   return (
-    <div>
-      <button
-        type="button"
-        className="ndb-tree-kv-btn"
-        style={{ paddingLeft: `${depth * 16}px` }}
+    <S.Stack direction="col" gap={1}>
+      <S.Button
+        variant="ghost"
+        size="xs"
+        layout={{ pl: depth * 16 }}
         onClick={() => setOpen((v) => !v)}
       >
-        <Icon name={open ? 'chevron-down' : 'chevron-right'} />
-        <span className="ndb-json-key ndb-mono">{name}</span>
-        <span className="ndb-muted ndb-mono">
-          {isArr ? `[${entries.length}]` : `{${entries.length}}`}
-        </span>
-      </button>
+        <S.Stack direction="row" align="center" gap={5}>
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+          <S.Text variant="mono" size="xs" weight="semibold">
+            {name}
+          </S.Text>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {isArr ? `[${entries.length}]` : `{${entries.length}}`}
+          </S.Text>
+        </S.Stack>
+      </S.Button>
       {open &&
         entries.map(([k, v]) => <TreeValueNode key={k} name={k} value={v} depth={depth + 1} />)}
-    </div>
+    </S.Stack>
   );
 }
+
+const VALIDATION_LEVEL_OPTIONS = [
+  { value: 'strict', label: 'strict' },
+  { value: 'moderate', label: 'moderate' },
+  { value: 'off', label: 'off' },
+];
+
+const VALIDATION_ACTION_OPTIONS = [
+  { value: 'error', label: 'error' },
+  { value: 'warn', label: 'warn' },
+];
+
+const USER_ROLE_OPTIONS = [
+  { value: 'read', label: 'read' },
+  { value: 'readWrite', label: 'readWrite' },
+  { value: 'dbAdmin', label: 'dbAdmin' },
+  { value: 'dbOwner', label: 'dbOwner' },
+  { value: 'userAdmin', label: 'userAdmin' },
+];
 
 export function MongoWorkbenchTab({
   tab,
@@ -257,8 +300,7 @@ export function MongoWorkbenchTab({
     }
   };
 
-  const handleRunDistinct = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRunDistinct = async () => {
     if (!driver.distinctValues || !distinctField.trim()) return;
     setBusy(true);
     try {
@@ -406,6 +448,25 @@ export function MongoWorkbenchTab({
     }
   };
 
+  const handleCreateUser = async () => {
+    if (!extDriver.createUser || !newUserName.trim() || !newUserPwd) return;
+    setBusy(true);
+    try {
+      await extDriver.createUser(tab.database, newUserName.trim(), newUserPwd, [
+        { role: newUserRole, db: tab.database },
+      ]);
+      const created = newUserName.trim();
+      setNewUserName('');
+      setNewUserPwd('');
+      onNotify('success', `Created user ${created}`);
+      await loadUsers();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const tableColumns: PluginDataGridColumn[] = useMemo(() => {
     const keys = new Set<string>();
     for (const doc of tab.documents) {
@@ -495,8 +556,7 @@ export function MongoWorkbenchTab({
     }
   };
 
-  const handleCreateIndex = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateIndex = async () => {
     if (readOnly) {
       onNotify('warning', t('Read-only connection: write operation blocked'));
       return;
@@ -522,193 +582,229 @@ export function MongoWorkbenchTab({
   };
 
   return (
-    <div className="ndb-tab-pane">
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
       {/* Top Bar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-toolbar-group">
-          <span className="ndb-context-chip ndb-mono">{`${tab.database}.${tab.collection}`}</span>
-          <div className="ndb-segmented">
-            <button
-              type="button"
-              className={activeSubTab === 'documents' ? 'is-active' : ''}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'documents' });
-              }}
-            >
-              {t('Documents')}
-            </button>
-            <button
-              type="button"
-              className={activeSubTab === 'indexes' ? 'is-active' : ''}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'indexes' });
-                void onReloadIndexes();
-              }}
-            >
-              {`${t('Indexes')} (${tab.indexes.length})`}
-            </button>
-            <button
-              type="button"
-              className={activeSubTab === 'schema' ? 'is-active' : ''}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'schema' });
-                if (!tab.schemaAnalysis) void onAnalyzeSchema();
-              }}
-            >
-              {t('Schema')}
-            </button>
-            {driver.getCollectionValidation && (
-              <button
-                type="button"
-                className={activeSubTab === 'validation' ? 'is-active' : ''}
-                onClick={() => {
-                  setExtraSubTab('validation');
-                  if (!validationLoaded) void loadValidation();
-                }}
-              >
-                {'Validation'}
-              </button>
-            )}
-            {driver.listGridFsBuckets && (
-              <button
-                type="button"
-                className={activeSubTab === 'gridfs' ? 'is-active' : ''}
-                onClick={() => {
-                  setExtraSubTab('gridfs');
-                  void loadGridFsBuckets();
-                }}
-              >
-                {'GridFS'}
-              </button>
-            )}
-            <button
-              type="button"
-              className={activeSubTab === 'console' ? 'is-active' : ''}
-              onClick={() => setExtraSubTab('console')}
-            >
-              {'runCommand'}
-            </button>
-            {driver.listUsers && (
-              <button
-                type="button"
-                className={activeSubTab === 'users' ? 'is-active' : ''}
-                onClick={() => {
-                  setExtraSubTab('users');
-                  void loadUsers();
-                }}
-              >
-                {'Users'}
-              </button>
-            )}
-            <button
-              type="button"
-              className={activeSubTab === 'manage' ? 'is-active' : ''}
-              onClick={() => setExtraSubTab('manage')}
-            >
-              {'Manage'}
-            </button>
-          </div>
+      <Toolbar wrap px={10} py={6} gap={8}>
+        <S.Badge tone="primary" variant="soft" size="sm">
+          {`${tab.database}.${tab.collection}`}
+        </S.Badge>
 
-          {activeSubTab === 'documents' && (
-            <>
-              <div className="ndb-segmented">
-                <button
-                  type="button"
-                  className={tab.mode === 'find' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ mode: 'find' })}
-                >
-                  {t('Find')}
-                </button>
-                <button
-                  type="button"
-                  className={tab.mode === 'aggregate' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ mode: 'aggregate' })}
-                >
-                  {t('Aggregate')}
-                </button>
-              </div>
-
-              <div className="ndb-segmented">
-                <button
-                  type="button"
-                  className={tab.viewMode === 'table' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ viewMode: 'table' })}
-                >
-                  {t('Table')}
-                </button>
-                <button
-                  type="button"
-                  className={tab.viewMode === 'tree' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ viewMode: 'tree' })}
-                >
-                  {t('Tree')}
-                </button>
-                <button
-                  type="button"
-                  className={tab.viewMode === 'json' ? 'is-active' : ''}
-                  onClick={() => onUpdateTab({ viewMode: 'json' })}
-                >
-                  {t('JSON')}
-                </button>
-              </div>
-            </>
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={2}
+          wrap
+          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+        >
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'documents'}
+            onClick={() => {
+              setExtraSubTab(null);
+              onUpdateTab({ activeSubTab: 'documents' });
+            }}
+          >
+            {t('Documents')}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'indexes'}
+            onClick={() => {
+              setExtraSubTab(null);
+              onUpdateTab({ activeSubTab: 'indexes' });
+              void onReloadIndexes();
+            }}
+          >
+            {`${t('Indexes')} (${tab.indexes.length})`}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'schema'}
+            onClick={() => {
+              setExtraSubTab(null);
+              onUpdateTab({ activeSubTab: 'schema' });
+              if (!tab.schemaAnalysis) void onAnalyzeSchema();
+            }}
+          >
+            {t('Schema')}
+          </S.Button>
+          {driver.getCollectionValidation && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              active={activeSubTab === 'validation'}
+              onClick={() => {
+                setExtraSubTab('validation');
+                if (!validationLoaded) void loadValidation();
+              }}
+            >
+              Validation
+            </S.Button>
           )}
-        </div>
+          {driver.listGridFsBuckets && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              active={activeSubTab === 'gridfs'}
+              onClick={() => {
+                setExtraSubTab('gridfs');
+                void loadGridFsBuckets();
+              }}
+            >
+              GridFS
+            </S.Button>
+          )}
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'console'}
+            onClick={() => setExtraSubTab('console')}
+          >
+            runCommand
+          </S.Button>
+          {driver.listUsers && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              active={activeSubTab === 'users'}
+              onClick={() => {
+                setExtraSubTab('users');
+                void loadUsers();
+              }}
+            >
+              Users
+            </S.Button>
+          )}
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'manage'}
+            onClick={() => setExtraSubTab('manage')}
+          >
+            Manage
+          </S.Button>
+        </S.Stack>
 
-        <div className="ndb-spacer" />
+        {activeSubTab === 'documents' && (
+          <>
+            <S.Stack
+              direction="row"
+              align="center"
+              gap={2}
+              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+            >
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.mode === 'find'}
+                onClick={() => onUpdateTab({ mode: 'find' })}
+              >
+                {t('Find')}
+              </S.Button>
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.mode === 'aggregate'}
+                onClick={() => onUpdateTab({ mode: 'aggregate' })}
+              >
+                {t('Aggregate')}
+              </S.Button>
+            </S.Stack>
 
-        <div className="ndb-toolbar-group">
-          {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
+            <S.Stack
+              direction="row"
+              align="center"
+              gap={2}
+              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+            >
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.viewMode === 'table'}
+                onClick={() => onUpdateTab({ viewMode: 'table' })}
+              >
+                {t('Table')}
+              </S.Button>
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.viewMode === 'tree'}
+                onClick={() => onUpdateTab({ viewMode: 'tree' })}
+              >
+                {t('Tree')}
+              </S.Button>
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.viewMode === 'json'}
+                onClick={() => onUpdateTab({ viewMode: 'json' })}
+              >
+                {t('JSON')}
+              </S.Button>
+            </S.Stack>
+          </>
+        )}
+
+        <Spacer />
+
+        <S.Stack direction="row" align="center" gap={6} wrap>
+          {readOnly && (
+            <S.Badge tone="warning" variant="soft" size="xs">
+              {t('Read-Only')}
+            </S.Badge>
+          )}
           {tab.stats && (
-            <span className="ndb-tag ndb-mono">
+            <S.Badge tone="muted" variant="outline" size="xs">
               {`${tab.stats.count} docs · ${formatBytes(tab.stats.size)}`}
-            </span>
+            </S.Badge>
           )}
           {activeSubTab === 'documents' && (
             <>
               {driver.explainQuery && tab.mode === 'find' && (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+                <S.Button
+                  variant="ghost"
+                  size="xs"
                   disabled={busy}
                   onClick={() => void handleExplainQuery()}
                 >
-                  {'Explain'}
-                </button>
+                  Explain
+                </S.Button>
               )}
               {driver.distinctValues && (
-                <button
-                  type="button"
-                  className={`ndb-btn ndb-btn-sm ${showDistinct ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
+                <S.Button
+                  variant={showDistinct ? 'secondary' : 'ghost'}
+                  size="xs"
+                  active={showDistinct}
                   onClick={() => setShowDistinct((v) => !v)}
                 >
-                  {'Distinct'}
-                </button>
+                  Distinct
+                </S.Button>
               )}
               {!readOnly && (
-                <button
-                  type="button"
-                  className={`ndb-btn ndb-btn-sm ${showBulkImport ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
+                <S.Button
+                  variant={showBulkImport ? 'secondary' : 'ghost'}
+                  size="xs"
+                  active={showBulkImport}
                   onClick={() => setShowBulkImport((v) => !v)}
                 >
-                  {'Import'}
-                </button>
+                  Import
+                </S.Button>
               )}
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+              <S.Button
+                variant="ghost"
+                size="xs"
                 disabled={tab.documents.length === 0}
                 onClick={() => onCopyText?.(jsonAllText, 'EJSON Export')}
               >
-                {'Export EJSON'}
-              </button>
+                Export EJSON
+              </S.Button>
               {tab.mode === 'aggregate' && onPinToBi && (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+                <S.Button
+                  variant="ghost"
+                  size="xs"
                   disabled={tab.documents.length === 0}
                   title={t('Pin to BI Dashboard')}
                   onClick={() =>
@@ -721,552 +817,1042 @@ export function MongoWorkbenchTab({
                     })
                   }
                 >
-                  <Icon name="bar-chart-2" />
+                  <Icon name="bar-chart-2" size={12} />
                   {t('Pin to BI')}
-                </button>
+                </S.Button>
               )}
               {!readOnly && (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+                <S.Button
+                  variant="secondary"
+                  size="xs"
                   onClick={() => setShowInsert((v) => !v)}
                 >
-                  <Icon name="plus" />
+                  <Icon name="plus" size={12} />
                   {t('Insert Doc')}
-                </button>
+                </S.Button>
               )}
             </>
           )}
           {activeSubTab === 'schema' ? (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            <S.Button
+              variant="primary"
+              size="xs"
               disabled={tab.schemaLoading}
+              loading={tab.schemaLoading}
               onClick={() => void onAnalyzeSchema()}
             >
-              <Icon name={tab.schemaLoading ? 'loader' : 'refresh'} />
               {t('Analyze Schema')}
-            </button>
+            </S.Button>
           ) : activeSubTab === 'documents' || activeSubTab === 'indexes' ? (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            <S.Button
+              variant="primary"
+              size="xs"
               disabled={tab.loading}
+              loading={tab.loading}
               onClick={() => void onRun({ skip: 0 })}
             >
-              <Icon name={tab.loading ? 'loader' : 'play'} />
-              {t('Run')}
-            </button>
+              {`▶ ${t('Run')}`}
+            </S.Button>
           ) : null}
-        </div>
-      </div>
+        </S.Stack>
+      </Toolbar>
 
       {/* Query Inputs Bar */}
       {activeSubTab === 'documents' && (
-        <div className="ndb-mongo-query-bar">
+        <S.Box surface="subtle" border="bottom" layout={{ px: 10, py: 8, flexShrink: 0 }}>
           {tab.mode === 'find' ? (
-            <>
-              <label className="ndb-mongo-input-label">
-                <span>Filter (EJSON)</span>
-                <input
-                  type="text"
-                  className="ndb-mono"
+            <S.Stack direction="row" align="end" gap={8} wrap>
+              <FormField label="Filter (EJSON)" flex={2}>
+                <S.Input
+                  size="xs"
                   placeholder='{ "_id": { "$oid": "..." } }'
                   value={tab.filterJson}
-                  onChange={(e) => onUpdateTab({ filterJson: e.currentTarget.value })}
+                  onChange={(val) => onUpdateTab({ filterJson: val })}
+                  onSubmit={() => void onRun({ skip: 0 })}
                 />
-              </label>
-              <label className="ndb-mongo-input-label">
-                <span>Sort</span>
-                <input
-                  type="text"
-                  className="ndb-mono"
+              </FormField>
+              <FormField label="Sort" flex={1}>
+                <S.Input
+                  size="xs"
                   placeholder='{ "_id": -1 }'
                   value={tab.sortJson}
-                  onChange={(e) => onUpdateTab({ sortJson: e.currentTarget.value })}
+                  onChange={(val) => onUpdateTab({ sortJson: val })}
+                  onSubmit={() => void onRun({ skip: 0 })}
                 />
-              </label>
-              <label className="ndb-mongo-input-label">
-                <span>Projection</span>
-                <input
-                  type="text"
-                  className="ndb-mono"
+              </FormField>
+              <FormField label="Projection" flex={1}>
+                <S.Input
+                  size="xs"
                   placeholder="{}"
                   value={tab.projectionJson}
-                  onChange={(e) => onUpdateTab({ projectionJson: e.currentTarget.value })}
+                  onChange={(val) => onUpdateTab({ projectionJson: val })}
+                  onSubmit={() => void onRun({ skip: 0 })}
                 />
-              </label>
-              <label className="ndb-mongo-input-label ndb-mongo-limit">
-                <span>Limit</span>
-                <input
+              </FormField>
+              <FormField label="Limit" width={84}>
+                <S.Input
+                  size="xs"
                   type="number"
-                  className="ndb-mono"
-                  min={1}
-                  max={500}
-                  value={tab.limit}
-                  onChange={(e) => onUpdateTab({ limit: Math.max(1, Number(e.currentTarget.value) || 50) })}
+                  value={String(tab.limit)}
+                  onChange={(val) => onUpdateTab({ limit: Math.max(1, Number(val) || 50) })}
+                  onSubmit={() => void onRun({ skip: 0 })}
                 />
-              </label>
-            </>
+              </FormField>
+            </S.Stack>
           ) : (
-            <div className="ndb-mongo-agg-editor">
-              <div className="ndb-inline-row">
-                <span className="ndb-field-label">Aggregation Pipeline (EJSON)</span>
-                <div className="ndb-agg-presets">
+            <S.Stack direction="col" gap={6}>
+              <S.Stack direction="row" align="center" gap={6} wrap>
+                <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+                  Aggregation Pipeline (EJSON)
+                </S.Text>
+                <S.Stack direction="row" align="center" gap={4} wrap>
                   {AGG_STAGE_PRESETS.map((p) => (
-                    <button
+                    <S.Button
                       key={p.label}
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-mono"
+                      variant="ghost"
+                      size="xs"
                       onClick={() => handleAppendStage(p.stage)}
                     >
                       {p.label}
-                    </button>
+                    </S.Button>
                   ))}
-                </div>
-              </div>
-              <div className="ndb-mongo-editor-box">
-                <PluginCodeEditor
+                </S.Stack>
+              </S.Stack>
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.CodeEditor
                   value={tab.pipelineJson}
                   language="json"
                   height={120}
                   onChange={({ value }) => onUpdateTab({ pipelineJson: value })}
                   onShortcut={onShortcut}
                 />
-              </div>
-            </div>
+              </S.Box>
+            </S.Stack>
           )}
-        </div>
+        </S.Box>
       )}
 
       {/* Bulk JSON/EJSON Import Inline Drawer */}
       {showBulkImport && activeSubTab === 'documents' && !readOnly && (
-        <div className="ndb-mongo-inline-editor">
-          <div className="ndb-mongo-inline-head">
-            <strong>{'Bulk Import (JSON Array or NDJSON EJSON)'}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setShowBulkImport(false)}>
-              {t('Cancel')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-xs"
-              disabled={busy}
-              onClick={() => void handleBulkImport()}
-            >
-              {'Import Documents'}
-            </button>
-          </div>
-          <div className="ndb-mongo-editor-box">
-            <PluginCodeEditor
-              value={bulkImportText}
-              language="json"
-              height={150}
-              onChange={({ value }) => setBulkImportText(value)}
-            />
-          </div>
-        </div>
+        <S.Box surface="card" border="bottom" layout={{ p: 10, flexShrink: 0 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={8}>
+              <S.Text variant="h3" size="sm" weight="semibold">
+                Bulk Import (JSON Array or NDJSON EJSON)
+              </S.Text>
+              <Spacer />
+              <S.Button variant="ghost" size="xs" onClick={() => setShowBulkImport(false)}>
+                {t('Cancel')}
+              </S.Button>
+              <S.Button
+                variant="primary"
+                size="xs"
+                disabled={busy}
+                onClick={() => void handleBulkImport()}
+              >
+                Import Documents
+              </S.Button>
+            </S.Stack>
+            <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+              <S.CodeEditor
+                value={bulkImportText}
+                language="json"
+                height={150}
+                onChange={({ value }) => setBulkImportText(value)}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.Box>
       )}
 
       {/* Distinct Values Inspector */}
       {showDistinct && activeSubTab === 'documents' && (
-        <div className="ndb-mongo-inline-editor">
-          <form className="ndb-inline-row" onSubmit={(e) => void handleRunDistinct(e)}>
-            <strong>{'Distinct Field'}</strong>
-            <input
-              type="text"
-              className="ndb-mono ndb-input-compact"
-              placeholder="field.path"
-              value={distinctField}
-              onChange={(e) => setDistinctField(e.currentTarget.value)}
-            />
-            <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-xs" disabled={busy || !distinctField.trim()}>
-              {'Inspect'}
-            </button>
+        <S.Box surface="card" border="bottom" layout={{ p: 10, flexShrink: 0 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={8} wrap>
+              <S.Text variant="h3" size="sm" weight="semibold">
+                Distinct Field
+              </S.Text>
+              <S.Input
+                size="xs"
+                placeholder="field.path"
+                value={distinctField}
+                layout={{ width: 200 }}
+                onChange={(val) => setDistinctField(val)}
+                onSubmit={() => void handleRunDistinct()}
+              />
+              <S.Button
+                variant="primary"
+                size="xs"
+                disabled={busy || !distinctField.trim()}
+                onClick={() => void handleRunDistinct()}
+              >
+                Inspect
+              </S.Button>
+              {distinctResult && (
+                <S.Badge tone="primary" variant="soft" size="xs">
+                  {`${distinctResult.length} distinct`}
+                </S.Badge>
+              )}
+              <Spacer />
+              <S.Button variant="ghost" size="xs" onClick={() => setShowDistinct(false)}>
+                <Icon name="x" size={12} />
+              </S.Button>
+            </S.Stack>
             {distinctResult && (
-              <span className="ndb-tag ndb-mono">{`${distinctResult.length} distinct`}</span>
+              <S.ScrollArea axis="y" layout={{ maxHeight: 120 }}>
+                <S.Stack direction="row" align="center" gap={4} wrap>
+                  {distinctResult.slice(0, 200).map((val, i) => (
+                    <S.Badge key={i} tone="muted" variant="outline" size="xs">
+                      {stringifyMongoEjson(val, false)}
+                    </S.Badge>
+                  ))}
+                </S.Stack>
+              </S.ScrollArea>
             )}
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setShowDistinct(false)}>
-              <Icon name="x" />
-            </button>
-          </form>
-          {distinctResult && (
-            <div style={{ marginTop: '6px', maxHeight: '120px', overflow: 'auto', display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-              {distinctResult.slice(0, 200).map((val, i) => (
-                <span key={i} className="ndb-tag ndb-mono">
-                  {stringifyMongoEjson(val, false)}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
+          </S.Stack>
+        </S.Box>
       )}
 
       {/* Explain ExecutionStats Panel */}
       {explainSummary && activeSubTab === 'documents' && (
-        <div className="ndb-mongo-inline-editor">
-          <div className="ndb-mongo-inline-head">
-            <strong>{'Explain Plan (executionStats)'}</strong>
-            <span className={`ndb-tag ndb-mono ${explainSummary.isCollectionScan ? 'ndb-tag-warn' : 'ndb-tag-ok'}`}>
-              {explainSummary.winningStage}
-            </span>
-            <span className="ndb-tag ndb-mono">{`returned: ${explainSummary.nReturned}`}</span>
-            <span className="ndb-tag ndb-mono">{`keys: ${explainSummary.totalKeysExamined}`}</span>
-            <span className="ndb-tag ndb-mono">{`docs: ${explainSummary.totalDocsExamined}`}</span>
-            <span className="ndb-tag ndb-mono">{`${explainSummary.executionTimeMillis} ms`}</span>
-            <div className="ndb-spacer" />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-              onClick={() => setExplainShowRaw((v) => !v)}
-            >
-              {explainShowRaw ? 'Tree View' : 'Raw JSON'}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-              onClick={() => setExplainSummary(null)}
-            >
-              <Icon name="x" />
-            </button>
-          </div>
-          {explainShowRaw ? (
-            <pre className="ndb-code-pre ndb-mono" style={{ maxHeight: '220px', overflow: 'auto' }}>
-              {stringifyMongoEjson(explainSummary.raw, true)}
-            </pre>
-          ) : explainSummary.tree ? (
-            <div style={{ padding: '4px 0', maxHeight: '200px', overflow: 'auto' }}>
-              <ExplainTreeBranch node={explainSummary.tree} />
-            </div>
-          ) : null}
-        </div>
+        <S.Box surface="card" border="bottom" layout={{ p: 10, flexShrink: 0 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={6} wrap>
+              <S.Text variant="h3" size="sm" weight="semibold">
+                Explain Plan (executionStats)
+              </S.Text>
+              <S.Badge
+                tone={explainSummary.isCollectionScan ? 'warning' : 'success'}
+                variant="soft"
+                size="xs"
+              >
+                {explainSummary.winningStage}
+              </S.Badge>
+              <S.Badge tone="muted" variant="outline" size="xs">
+                {`returned: ${explainSummary.nReturned}`}
+              </S.Badge>
+              <S.Badge tone="muted" variant="outline" size="xs">
+                {`keys: ${explainSummary.totalKeysExamined}`}
+              </S.Badge>
+              <S.Badge tone="muted" variant="outline" size="xs">
+                {`docs: ${explainSummary.totalDocsExamined}`}
+              </S.Badge>
+              <S.Badge tone="muted" variant="outline" size="xs">
+                {`${explainSummary.executionTimeMillis} ms`}
+              </S.Badge>
+              <Spacer />
+              <S.Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setExplainShowRaw((v) => !v)}
+              >
+                {explainShowRaw ? 'Tree View' : 'Raw JSON'}
+              </S.Button>
+              <S.Button
+                variant="ghost"
+                size="xs"
+                onClick={() => setExplainSummary(null)}
+              >
+                <Icon name="x" size={12} />
+              </S.Button>
+            </S.Stack>
+            {explainShowRaw ? (
+              <CodeBlock code={stringifyMongoEjson(explainSummary.raw, true)} maxHeight={220} />
+            ) : explainSummary.tree ? (
+              <S.ScrollArea axis="y" layout={{ maxHeight: 200 }}>
+                <ExplainTreeBranch node={explainSummary.tree} />
+              </S.ScrollArea>
+            ) : null}
+          </S.Stack>
+        </S.Box>
       )}
 
       {/* Insert Document Inline Editor */}
       {showInsert && activeSubTab === 'documents' && !readOnly && (
-        <div className="ndb-mongo-inline-editor">
-          <div className="ndb-mongo-inline-head">
-            <strong>{t('Insert Doc')} (EJSON)</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setShowInsert(false)}>
-              {t('Cancel')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-xs"
-              disabled={busy}
-              onClick={() => void handleInsertDoc()}
-            >
-              Insert
-            </button>
-          </div>
-          <div className="ndb-mongo-editor-box">
-            <PluginCodeEditor
-              value={insertJson}
-              language="json"
-              height={160}
-              onChange={({ value }) => setInsertJson(value)}
-            />
-          </div>
-        </div>
+        <S.Box surface="card" border="bottom" layout={{ p: 10, flexShrink: 0 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={8}>
+              <S.Text variant="h3" size="sm" weight="semibold">
+                {`${t('Insert Doc')} (EJSON)`}
+              </S.Text>
+              <Spacer />
+              <S.Button variant="ghost" size="xs" onClick={() => setShowInsert(false)}>
+                {t('Cancel')}
+              </S.Button>
+              <S.Button
+                variant="primary"
+                size="xs"
+                disabled={busy}
+                onClick={() => void handleInsertDoc()}
+              >
+                Insert
+              </S.Button>
+            </S.Stack>
+            <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+              <S.CodeEditor
+                value={insertJson}
+                language="json"
+                height={160}
+                onChange={({ value }) => setInsertJson(value)}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.Box>
       )}
 
       {/* Inline Edit Document Drawer for Table View */}
       {activeSubTab === 'documents' && tab.viewMode === 'table' && editingIndex !== null && tab.documents[editingIndex] && (
-        <div className="ndb-mongo-inline-editor">
-          <div className="ndb-mongo-inline-head">
-            <strong className="ndb-mono">{`${t('Edit')} #${editingIndex + 1} (EJSON)`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setEditingIndex(null)}>
-              {t('Cancel')}
-            </button>
-            {!readOnly && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                disabled={busy}
-                onClick={() => void handleSaveEditDoc(tab.documents[editingIndex])}
-              >
-                {t('Save')}
-              </button>
-            )}
-          </div>
-          <div className="ndb-mongo-editor-box">
-            <PluginCodeEditor
-              value={editJson}
-              language="json"
-              readOnly={readOnly}
-              height={180}
-              onChange={({ value }) => setEditJson(value)}
-            />
-          </div>
-        </div>
+        <S.Box surface="card" border="bottom" layout={{ p: 10, flexShrink: 0 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={8}>
+              <S.Text variant="mono" size="sm" weight="semibold">
+                {`${t('Edit')} #${editingIndex + 1} (EJSON)`}
+              </S.Text>
+              <Spacer />
+              <S.Button variant="ghost" size="xs" onClick={() => setEditingIndex(null)}>
+                {t('Cancel')}
+              </S.Button>
+              {!readOnly && (
+                <S.Button
+                  variant="primary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void handleSaveEditDoc(tab.documents[editingIndex])}
+                >
+                  {t('Save')}
+                </S.Button>
+              )}
+            </S.Stack>
+            <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+              <S.CodeEditor
+                value={editJson}
+                language="json"
+                readOnly={readOnly}
+                height={180}
+                onChange={({ value }) => setEditJson(value)}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.Box>
       )}
 
       {/* Table View Selected Row Action Strip */}
       {activeSubTab === 'documents' && tab.viewMode === 'table' && selectedDoc && editingIndex === null && (
-        <div className="ndb-mongo-selection-bar">
-          <span className="ndb-mono ndb-muted">{`Selected #${(tab.selectedDocIndex ?? 0) + 1}`}</span>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+        <Toolbar px={10} py={5} gap={8} subtle>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`Selected #${(tab.selectedDocIndex ?? 0) + 1}`}
+          </S.Text>
+          <S.Button
+            variant="secondary"
+            size="xs"
             onClick={() => {
               setEditingIndex(tab.selectedDocIndex);
               setEditJson(stringifyMongoEjson(selectedDoc, true));
             }}
           >
             {readOnly ? t('Inspect / Edit Cell') : t('Edit')}
-          </button>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
             onClick={() => onCopyText?.(stringifyMongoEjson(selectedDoc, true), 'Document JSON')}
           >
-            {t('Copy')} JSON
-          </button>
+            {`${t('Copy')} JSON`}
+          </S.Button>
           {!readOnly && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+            <S.Button
+              variant="ghost"
+              size="xs"
               disabled={busy}
               onClick={() => void handleDeleteDoc(selectedDoc)}
             >
-              {t('Delete')}
-            </button>
+              <S.Text variant="body" size="xs" tone="danger">
+                {t('Delete')}
+              </S.Text>
+            </S.Button>
           )}
-        </div>
+        </Toolbar>
       )}
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 10, py: 6, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
       {/* Body */}
-      <div className="ndb-grid-host">
+      <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
         {activeSubTab === 'validation' ? (
-          <div className="ndb-structure-scroll">
-            <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '8px' }}>
-              <strong>{`Validation Rules (${tab.database}.${tab.collection})`}</strong>
-              <select
-                className="ndb-select-sm ndb-mono"
-                disabled={readOnly}
-                value={validationLevel}
-                onChange={(e) => setValidationLevel(e.currentTarget.value)}
-              >
-                <option value="strict">strict</option>
-                <option value="moderate">moderate</option>
-                <option value="off">off</option>
-              </select>
-              <select
-                className="ndb-select-sm ndb-mono"
-                disabled={readOnly}
-                value={validationAction}
-                onChange={(e) => setValidationAction(e.currentTarget.value)}
-              >
-                <option value="error">error</option>
-                <option value="warn">warn</option>
-              </select>
-              <div className="ndb-spacer" />
-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadValidation()}>
-                {t('Refresh')}
-              </button>
-              {!readOnly && driver.setCollectionValidation && (
-                <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-xs" disabled={busy} onClick={() => void saveValidation()}>
-                  {'Apply collMod'}
-                </button>
-              )}
-            </div>
-            <div className="ndb-mongo-editor-box">
-              <PluginCodeEditor
-                value={validatorJson}
-                language="json"
-                readOnly={readOnly}
-                height={300}
-                onChange={({ value }) => setValidatorJson(value)}
-                onShortcut={onShortcut}
-              />
-            </div>
-          </div>
-        ) : activeSubTab === 'gridfs' ? (
-          <div className="ndb-structure-scroll">
-            <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '8px' }}>
-              <strong>{`GridFS Buckets (${gridBuckets.length})`}</strong>
-              {gridBuckets.map((b) => (
-                <button
-                  key={b.name}
-                  type="button"
-                  className={`ndb-btn ndb-btn-xs ${selectedBucket === b.name ? 'ndb-btn-primary' : 'ndb-btn-secondary'}`}
-                  onClick={() => void loadGridFsFiles(b.name)}
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+              <S.Stack direction="row" align="center" gap={8} wrap>
+                <S.Text variant="h3" size="sm" weight="semibold">
+                  {`Validation Rules (${tab.database}.${tab.collection})`}
+                </S.Text>
+                <S.Select
+                  size="xs"
+                  disabled={readOnly}
+                  value={validationLevel}
+                  options={VALIDATION_LEVEL_OPTIONS}
+                  layout={{ width: 112 }}
+                  onChange={(val) => setValidationLevel(val)}
+                />
+                <S.Select
+                  size="xs"
+                  disabled={readOnly}
+                  value={validationAction}
+                  options={VALIDATION_ACTION_OPTIONS}
+                  layout={{ width: 96 }}
+                  onChange={(val) => setValidationAction(val)}
+                />
+                <Spacer />
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void loadValidation()}
                 >
-                  {`${b.name} (${b.filesCount ?? 0}${b.totalBytes !== undefined ? ` · ${formatBytes(b.totalBytes)}` : ''})`}
-                </button>
-              ))}
-              <div className="ndb-spacer" />
-              <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" disabled={busy} onClick={() => void loadGridFsBuckets()}>
-                {t('Refresh')}
-              </button>
-            </div>
-            {gridBuckets.length === 0 ? (
-              <div className="ndb-empty-center">
-                <p className="ndb-muted">No GridFS buckets (*.files / *.chunks) detected in this database.</p>
-              </div>
-            ) : (
-              <>
-                <table className="ndb-table">
-                  <thead>
-                    <tr>
-                      <th>Filename</th>
-                      <th>Size</th>
-                      <th>Content-Type</th>
-                      <th>Uploaded</th>
-                      <th>Metadata</th>
-                      <th>Preview</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {gridFiles.map((f, idx) => (
-                      <tr key={String(f._id ?? idx)}>
-                        <td className="ndb-mono"><strong>{f.filename || '(unnamed)'}</strong></td>
-                        <td className="ndb-mono">{formatBytes(f.length)}</td>
-                        <td className="ndb-mono ndb-muted">{f.contentType || '—'}</td>
-                        <td className="ndb-mono ndb-muted">{f.uploadDate || '—'}</td>
-                        <td className="ndb-mono ndb-muted">{f.metadata ? JSON.stringify(f.metadata) : '—'}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                            disabled={busy}
-                            onClick={() => void handlePreviewGridFile(f)}
-                          >
-                            {'Preview'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                {gridPreview && (
-                  <div className="ndb-section-box" style={{ marginTop: '10px' }}>
-                    <div className="ndb-inline-row" style={{ marginBottom: '6px' }}>
-                      <strong className="ndb-mono">{`${gridPreview.filename} (${formatBytes(gridPreview.bytesLength)}${gridPreview.truncated ? ', truncated' : ''})`}</strong>
-                      <div className="ndb-spacer" />
-                      {onCopyText && (
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                          onClick={() => onCopyText(gridPreview.textPreview, gridPreview.filename)}
-                        >
-                          {'Copy Content'}
-                        </button>
-                      )}
-                    </div>
-                    <pre className="ndb-code-pre ndb-mono" style={{ maxHeight: '220px', overflow: 'auto' }}>
-                      {gridPreview.textPreview}
-                    </pre>
-                  </div>
+                  {t('Refresh')}
+                </S.Button>
+                {!readOnly && driver.setCollectionValidation && (
+                  <S.Button
+                    variant="primary"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => void saveValidation()}
+                  >
+                    Apply collMod
+                  </S.Button>
                 )}
-              </>
-            )}
-          </div>
+              </S.Stack>
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.CodeEditor
+                  value={validatorJson}
+                  language="json"
+                  readOnly={readOnly}
+                  height={300}
+                  onChange={({ value }) => setValidatorJson(value)}
+                  onShortcut={onShortcut}
+                />
+              </S.Box>
+            </S.Stack>
+          </S.ScrollArea>
+        ) : activeSubTab === 'gridfs' ? (
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+              <S.Stack direction="row" align="center" gap={8} wrap>
+                <S.Text variant="h3" size="sm" weight="semibold">
+                  {`GridFS Buckets (${gridBuckets.length})`}
+                </S.Text>
+                {gridBuckets.map((b) => (
+                  <S.Button
+                    key={b.name}
+                    variant={selectedBucket === b.name ? 'primary' : 'secondary'}
+                    size="xs"
+                    onClick={() => void loadGridFsFiles(b.name)}
+                  >
+                    {`${b.name} (${b.filesCount ?? 0}${b.totalBytes !== undefined ? ` · ${formatBytes(b.totalBytes)}` : ''})`}
+                  </S.Button>
+                ))}
+                <Spacer />
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void loadGridFsBuckets()}
+                >
+                  {t('Refresh')}
+                </S.Button>
+              </S.Stack>
+
+              {gridBuckets.length === 0 ? (
+                <EmptyBox
+                  icon="folder"
+                  title="No GridFS buckets (*.files / *.chunks) detected in this database."
+                />
+              ) : (
+                <>
+                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                    <S.Stack direction="col" gap={0}>
+                      <S.Stack
+                        direction="row"
+                        align="center"
+                        gap={8}
+                        layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                      >
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Filename</S.Text>
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 84 }}>Size</S.Text>
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Content-Type</S.Text>
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Uploaded</S.Text>
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Metadata</S.Text>
+                        <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 76 }}>Preview</S.Text>
+                      </S.Stack>
+                      {gridFiles.map((f, idx) => (
+                        <S.Stack
+                          key={String(f._id ?? idx)}
+                          direction="row"
+                          align="center"
+                          gap={8}
+                          layout={{ px: 10, py: 6, border: 'bottom' }}
+                        >
+                          <S.Text variant="mono" size="xs" weight="semibold" truncate layout={{ flex: 2 }}>
+                            {f.filename || '(unnamed)'}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" layout={{ width: 84 }}>
+                            {formatBytes(f.length)}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 1 }}>
+                            {f.contentType || '—'}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 1 }}>
+                            {f.uploadDate || '—'}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 2 }}>
+                            {f.metadata ? JSON.stringify(f.metadata) : '—'}
+                          </S.Text>
+                          <S.Box layout={{ width: 76 }}>
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handlePreviewGridFile(f)}
+                            >
+                              Preview
+                            </S.Button>
+                          </S.Box>
+                        </S.Stack>
+                      ))}
+                    </S.Stack>
+                  </S.Box>
+
+                  {gridPreview && (
+                    <S.Card padding={12}>
+                      <S.Stack direction="col" gap={8}>
+                        <S.Stack direction="row" align="center" gap={8}>
+                          <S.Text variant="mono" size="xs" weight="semibold">
+                            {`${gridPreview.filename} (${formatBytes(gridPreview.bytesLength)}${gridPreview.truncated ? ', truncated' : ''})`}
+                          </S.Text>
+                          <Spacer />
+                          {onCopyText && (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => onCopyText(gridPreview.textPreview, gridPreview.filename)}
+                            >
+                              Copy Content
+                            </S.Button>
+                          )}
+                        </S.Stack>
+                        <CodeBlock code={gridPreview.textPreview} maxHeight={220} />
+                      </S.Stack>
+                    </S.Card>
+                  )}
+                </>
+              )}
+            </S.Stack>
+          </S.ScrollArea>
         ) : activeSubTab === 'console' ? (
-          <div className="ndb-structure-scroll">
-            <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '6px' }}>
-              <strong>{'runCommand Console'}</strong>
-              <input
-                type="text"
-                className="ndb-mono ndb-input-compact"
-                placeholder="Database"
-                value={cmdDb}
-                onChange={(e) => setCmdDb(e.currentTarget.value)}
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+              <S.Stack direction="row" align="center" gap={6} wrap>
+                <S.Text variant="h3" size="sm" weight="semibold">
+                  runCommand Console
+                </S.Text>
+                <S.Input
+                  size="xs"
+                  placeholder="Database"
+                  value={cmdDb}
+                  layout={{ width: 150 }}
+                  onChange={(val) => setCmdDb(val)}
+                />
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setCmdJson('{\n  "ping": 1\n}')}
+                >
+                  ping
+                </S.Button>
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setCmdJson('{\n  "serverStatus": 1\n}')}
+                >
+                  serverStatus
+                </S.Button>
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setCmdJson(`{\n  "collStats": "${tab.collection}"\n}`)}
+                >
+                  collStats
+                </S.Button>
+                <Spacer />
+                <S.Button
+                  variant="primary"
+                  size="xs"
+                  disabled={busy || readOnly}
+                  loading={busy}
+                  onClick={() => void handleRunRawCommand()}
+                >
+                  ▶ Execute
+                </S.Button>
+              </S.Stack>
+
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.CodeEditor
+                  value={cmdJson}
+                  language="json"
+                  height={140}
+                  onChange={({ value }) => setCmdJson(value)}
+                  onShortcut={onShortcut}
+                />
+              </S.Box>
+
+              <CodeBlock
+                code={cmdOutput || '// Command output will appear here'}
+                maxHeight={340}
               />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-mono"
-                onClick={() => setCmdJson('{\n  "ping": 1\n}')}
-              >
-                {'ping'}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-mono"
-                onClick={() => setCmdJson('{\n  "serverStatus": 1\n}')}
-              >
-                {'serverStatus'}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-mono"
-                onClick={() => setCmdJson(`{\n  "collStats": "${tab.collection}"\n}`)}
-              >
-                {'collStats'}
-              </button>
-              <div className="ndb-spacer" />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                disabled={busy || readOnly}
-                onClick={() => void handleRunRawCommand()}
-              >
-                <Icon name="play" />
-                {'Execute'}
-              </button>
-            </div>
-            <div className="ndb-mongo-editor-box" style={{ marginBottom: '8px' }}>
-              <PluginCodeEditor
-                value={cmdJson}
-                language="json"
-                height={140}
-                onChange={({ value }) => setCmdJson(value)}
-                onShortcut={onShortcut}
-              />
-            </div>
-            <pre className="ndb-code-pre ndb-mono" style={{ minHeight: '140px', maxHeight: '340px', overflow: 'auto' }}>
-              {cmdOutput || '// Command output will appear here'}
-            </pre>
-          </div>
+            </S.Stack>
+          </S.ScrollArea>
         ) : activeSubTab === 'users' ? (
-          <div className="ndb-structure-scroll">
-            <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-              <strong>{`Users in ${tab.database} (${usersList.length})`}</strong>
-              <div className="ndb-spacer" />
-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadUsers()}>
-                {t('Refresh')}
-              </button>
-            </div>
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>User</th>
-                  <th>DB</th>
-                  <th>Roles</th>
-                  {!readOnly && extDriver.dropUser && <th>Action</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {usersList.map((u) => (
-                  <tr key={`${u.db}.${u.user}`}>
-                    <td className="ndb-mono"><strong>{u.user}</strong></td>
-                    <td className="ndb-mono">{u.db}</td>
-                    <td className="ndb-mono">{u.roles.map((r) => `${r.role}@${r.db}`).join(', ') || '—'}</td>
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+              <SectionHeader
+                title={`Users in ${tab.database}`}
+                count={usersList.length}
+                actions={
+                  <S.Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => void loadUsers()}
+                  >
+                    {t('Refresh')}
+                  </S.Button>
+                }
+              />
+
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col" gap={0}>
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                  >
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>User</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>DB</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Roles</S.Text>
                     {!readOnly && extDriver.dropUser && (
-                      <td>
-                        {confirmDropUser === u.user ? (
-                          <div className="ndb-inline-row">
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-danger ndb-btn-xs"
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 140 }}>Action</S.Text>
+                    )}
+                  </S.Stack>
+                  {usersList.map((u) => (
+                    <S.Stack
+                      key={`${u.db}.${u.user}`}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 6, border: 'bottom' }}
+                    >
+                      <S.Text variant="mono" size="xs" weight="semibold" layout={{ flex: 1 }}>{u.user}</S.Text>
+                      <S.Text variant="mono" size="xs" layout={{ flex: 1 }}>{u.db}</S.Text>
+                      <S.Text variant="mono" size="xs" layout={{ flex: 2 }}>
+                        {u.roles.map((r) => `${r.role}@${r.db}`).join(', ') || '—'}
+                      </S.Text>
+                      {!readOnly && extDriver.dropUser && (
+                        <S.Stack direction="row" align="center" gap={4} layout={{ width: 140 }}>
+                          {confirmDropUser === u.user ? (
+                            <>
+                              <S.Button
+                                variant="destructive"
+                                size="xs"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    await extDriver.dropUser!(tab.database, u.user);
+                                    setConfirmDropUser(null);
+                                    onNotify('success', `Dropped user ${u.user}`);
+                                    await loadUsers();
+                                  } catch (err) {
+                                    onNotify('error', err instanceof Error ? err.message : String(err));
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                Confirm Drop
+                              </S.Button>
+                              <S.Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => setConfirmDropUser(null)}
+                              >
+                                {t('Cancel')}
+                              </S.Button>
+                            </>
+                          ) : (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => setConfirmDropUser(u.user)}
+                            >
+                              <S.Text variant="body" size="xs" tone="danger">Drop</S.Text>
+                            </S.Button>
+                          )}
+                        </S.Stack>
+                      )}
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.Box>
+
+              {!readOnly && extDriver.createUser && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={8}>
+                    <S.Text variant="h3" size="sm" weight="semibold">
+                      Create User
+                    </S.Text>
+                    <S.Stack direction="row" align="center" gap={6} wrap>
+                      <S.Input
+                        size="xs"
+                        placeholder="username"
+                        value={newUserName}
+                        layout={{ flex: 1, minWidth: 140 }}
+                        onChange={(val) => setNewUserName(val)}
+                        onSubmit={() => void handleCreateUser()}
+                      />
+                      <S.Input
+                        size="xs"
+                        type="password"
+                        placeholder="password"
+                        value={newUserPwd}
+                        layout={{ flex: 1, minWidth: 140 }}
+                        onChange={(val) => setNewUserPwd(val)}
+                        onSubmit={() => void handleCreateUser()}
+                      />
+                      <S.Select
+                        size="xs"
+                        value={newUserRole}
+                        options={USER_ROLE_OPTIONS}
+                        layout={{ width: 130 }}
+                        onChange={(val) => setNewUserRole(val)}
+                      />
+                      <S.Button
+                        variant="primary"
+                        size="xs"
+                        disabled={busy || !newUserName.trim() || !newUserPwd}
+                        onClick={() => void handleCreateUser()}
+                      >
+                        Create User
+                      </S.Button>
+                    </S.Stack>
+                  </S.Stack>
+                </S.Card>
+              )}
+            </S.Stack>
+          </S.ScrollArea>
+        ) : activeSubTab === 'manage' ? (
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <S.Text variant="h3" size="sm" weight="semibold">
+                    {`Rename Collection (${tab.collection})`}
+                  </S.Text>
+                  <S.Stack direction="row" align="center" gap={8} wrap>
+                    <S.Input
+                      size="xs"
+                      value={renameTo}
+                      placeholder="new_collection_name"
+                      layout={{ width: 220 }}
+                      onChange={(val) => setRenameTo(val)}
+                    />
+                    <S.Checkbox
+                      checked={renameDropTarget}
+                      label="dropTarget"
+                      onChange={(checked) => setRenameDropTarget(checked)}
+                    />
+                    <S.Button
+                      variant="primary"
+                      size="xs"
+                      disabled={busy || readOnly || !renameTo.trim() || !driver.renameCollection}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await driver.renameCollection!(tab.database, tab.collection, renameTo.trim(), renameDropTarget);
+                          onUpdateTab({ collection: renameTo.trim() });
+                          onNotify('success', `Renamed collection to ${renameTo.trim()}`);
+                        } catch (err) {
+                          onNotify('error', err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Rename
+                    </S.Button>
+                  </S.Stack>
+                </S.Stack>
+              </S.Card>
+
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <S.Text variant="h3" size="sm" weight="semibold">
+                    {`Clone Collection via $out (${tab.collection})`}
+                  </S.Text>
+                  <S.Stack direction="row" align="center" gap={8} wrap>
+                    <S.Input
+                      size="xs"
+                      value={cloneTo}
+                      placeholder="target_collection"
+                      layout={{ width: 220 }}
+                      onChange={(val) => setCloneTo(val)}
+                    />
+                    <S.Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy || readOnly || !cloneTo.trim() || !extDriver.cloneCollection}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await extDriver.cloneCollection!(tab.database, tab.collection, cloneTo.trim());
+                          onNotify('success', `Cloned ${tab.collection} to ${cloneTo.trim()}`);
+                        } catch (err) {
+                          onNotify('error', err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Clone
+                    </S.Button>
+                  </S.Stack>
+                </S.Stack>
+              </S.Card>
+
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <S.Text variant="h3" size="sm" weight="semibold">
+                    Create Database
+                  </S.Text>
+                  <S.Stack direction="row" align="center" gap={8} wrap>
+                    <S.Input
+                      size="xs"
+                      value={newDbName}
+                      placeholder="new_database"
+                      layout={{ width: 180 }}
+                      onChange={(val) => setNewDbName(val)}
+                    />
+                    <S.Input
+                      size="xs"
+                      value={newDbColl}
+                      placeholder="initial collection"
+                      layout={{ width: 180 }}
+                      onChange={(val) => setNewDbColl(val)}
+                    />
+                    <S.Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy || readOnly || !newDbName.trim()}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          if (extDriver.createDatabase) {
+                            await extDriver.createDatabase(newDbName.trim(), newDbColl.trim() || 'init');
+                          } else {
+                            await driver.createCollection(newDbName.trim(), newDbColl.trim() || 'init');
+                          }
+                          onNotify('success', `Created database ${newDbName.trim()}`);
+                          setNewDbName('');
+                        } catch (err) {
+                          onNotify('error', err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Create DB
+                    </S.Button>
+                  </S.Stack>
+                </S.Stack>
+              </S.Card>
+
+              {driver.dropDatabase && (
+                <S.Card padding={12} tone="danger">
+                  <S.Stack direction="col" gap={8}>
+                    <S.Text variant="h3" size="sm" weight="semibold" tone="danger">
+                      {`Drop Database (${tab.database})`}
+                    </S.Text>
+                    <S.Stack direction="row" align="center" gap={8} wrap>
+                      <S.Input
+                        size="xs"
+                        placeholder={`Type "${tab.database}" to confirm`}
+                        value={dropDbConfirmText}
+                        layout={{ width: 240 }}
+                        onChange={(val) => setDropDbConfirmText(val)}
+                      />
+                      <S.Button
+                        variant="destructive"
+                        size="xs"
+                        disabled={busy || readOnly || dropDbConfirmText.trim() !== tab.database}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await driver.dropDatabase!(tab.database);
+                            setDropDbConfirmText('');
+                            onNotify('success', `Dropped database ${tab.database}`);
+                          } catch (err) {
+                            onNotify('error', err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Drop Database
+                      </S.Button>
+                    </S.Stack>
+                  </S.Stack>
+                </S.Card>
+              )}
+            </S.Stack>
+          </S.ScrollArea>
+        ) : activeSubTab === 'schema' ? (
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            {tab.schemaLoading ? (
+              <EmptyBox icon="loader" title={t('Loading...')} />
+            ) : !tab.schemaAnalysis ? (
+              <EmptyBox
+                icon="sparkles"
+                title="Schema Analyzer"
+                description="Click Analyze Schema to inspect field types and coverage."
+                actionLabel={t('Analyze Schema')}
+                onAction={() => void onAnalyzeSchema()}
+              />
+            ) : (
+              <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+                <S.Stack direction="row" align="center" gap={6} wrap>
+                  <S.Badge tone="primary" variant="soft" size="xs">
+                    {`Sampled ${tab.schemaAnalysis.sampleCount} of ${tab.schemaAnalysis.totalDocuments} docs`}
+                  </S.Badge>
+                  <S.Badge tone="muted" variant="outline" size="xs">
+                    {`${tab.schemaAnalysis.fields.length} unique paths`}
+                  </S.Badge>
+                </S.Stack>
+
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Stack direction="col" gap={0}>
+                    <S.Stack
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                    >
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Field Path</S.Text>
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 110 }}>Presence</S.Text>
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Type Distribution</S.Text>
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Sample Values</S.Text>
+                    </S.Stack>
+                    {tab.schemaAnalysis.fields.map((field) => (
+                      <S.Stack
+                        key={field.path}
+                        direction="row"
+                        align="start"
+                        gap={8}
+                        layout={{ px: 10, py: 7, border: 'bottom' }}
+                      >
+                        <S.Text variant="mono" size="xs" weight="semibold" selectable layout={{ flex: 2 }}>
+                          {field.path}
+                        </S.Text>
+                        <S.Text variant="mono" size="xs" layout={{ width: 110 }}>
+                          {`${field.percentage}% (${field.count})`}
+                        </S.Text>
+                        <S.Stack direction="col" gap={4} layout={{ flex: 2 }}>
+                          {field.types.map((tp) => (
+                            <S.Stack key={tp.type} direction="row" align="center" gap={6}>
+                              <S.Badge tone="primary" variant="soft" size="xs">
+                                {tp.type}
+                              </S.Badge>
+                              <S.Box
+                                surface="muted"
+                                radius="full"
+                                overflow="hidden"
+                                layout={{ width: 80, height: 6, flexShrink: 0 }}
+                              >
+                                <S.Box
+                                  surface="primary"
+                                  radius="full"
+                                  layout={{ width: `${tp.percentage}%`, height: '100%' }}
+                                />
+                              </S.Box>
+                              <S.Text variant="mono" size="xs" tone="muted">
+                                {`${tp.percentage}%`}
+                              </S.Text>
+                            </S.Stack>
+                          ))}
+                        </S.Stack>
+                        <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 2 }}>
+                          {field.samples.slice(0, 3).join(', ') || '—'}
+                        </S.Text>
+                      </S.Stack>
+                    ))}
+                  </S.Stack>
+                </S.Box>
+              </S.Stack>
+            )}
+          </S.ScrollArea>
+        ) : activeSubTab === 'indexes' ? (
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col" gap={0}>
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                  >
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>{t('Name')}</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Key Spec</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 84 }}>{t('Unique')}</S.Text>
+                    {!readOnly && (
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 72 }}>Action</S.Text>
+                    )}
+                  </S.Stack>
+                  {tab.indexes.map((idx) => (
+                    <S.Stack
+                      key={idx.name}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 6, border: 'bottom' }}
+                    >
+                      <S.Text variant="mono" size="xs" weight="semibold" layout={{ flex: 1 }}>
+                        {idx.name}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" selectable layout={{ flex: 2 }}>
+                        {JSON.stringify(idx.key)}
+                      </S.Text>
+                      <S.Box layout={{ width: 84 }}>
+                        <S.Badge tone={idx.unique ? 'primary' : 'muted'} variant="soft" size="xs">
+                          {idx.unique ? 'UNIQUE' : 'No'}
+                        </S.Badge>
+                      </S.Box>
+                      {!readOnly && (
+                        <S.Box layout={{ width: 72 }}>
+                          {idx.name !== '_id_' && (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
                               disabled={busy}
                               onClick={async () => {
                                 setBusy(true);
                                 try {
-                                  await extDriver.dropUser!(tab.database, u.user);
-                                  setConfirmDropUser(null);
-                                  onNotify('success', `Dropped user ${u.user}`);
-                                  await loadUsers();
+                                  await driver.dropIndexes(tab.database, tab.collection, idx.name);
+                                  onNotify('success', `Dropped index ${idx.name}`);
+                                  await onReloadIndexes();
                                 } catch (err) {
                                   onNotify('error', err instanceof Error ? err.message : String(err));
                                 } finally {
@@ -1274,450 +1860,220 @@ export function MongoWorkbenchTab({
                                 }
                               }}
                             >
-                              {'Confirm Drop'}
-                            </button>
-                            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setConfirmDropUser(null)}>
-                              {t('Cancel')}
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                            onClick={() => setConfirmDropUser(u.user)}
-                          >
-                            {'Drop'}
-                          </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {!readOnly && extDriver.createUser && (
-              <form
-                className="ndb-add-row-form"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!newUserName.trim() || !newUserPwd) return;
-                  setBusy(true);
-                  try {
-                    await extDriver.createUser!(tab.database, newUserName.trim(), newUserPwd, [
-                      { role: newUserRole, db: tab.database },
-                    ]);
-                    setNewUserName('');
-                    setNewUserPwd('');
-                    onNotify('success', `Created user ${newUserName.trim()}`);
-                    await loadUsers();
-                  } catch (err) {
-                    onNotify('error', err instanceof Error ? err.message : String(err));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <strong>{'Create User'}</strong>
-                <div className="ndb-add-row-inputs">
-                  <input type="text" className="ndb-mono" placeholder="username" value={newUserName} onChange={(e) => setNewUserName(e.currentTarget.value)} />
-                  <input type="password" className="ndb-mono" placeholder="password" value={newUserPwd} onChange={(e) => setNewUserPwd(e.currentTarget.value)} />
-                  <select className="ndb-select-sm ndb-mono" value={newUserRole} onChange={(e) => setNewUserRole(e.currentTarget.value)}>
-                    <option value="read">read</option>
-                    <option value="readWrite">readWrite</option>
-                    <option value="dbAdmin">dbAdmin</option>
-                    <option value="dbOwner">dbOwner</option>
-                    <option value="userAdmin">userAdmin</option>
-                  </select>
-                  <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !newUserName.trim() || !newUserPwd}>
-                    {'Create User'}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        ) : activeSubTab === 'manage' ? (
-          <div className="ndb-structure-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div className="ndb-section-box">
-              <strong>{`Rename Collection (${tab.collection})`}</strong>
-              <div className="ndb-inline-row" style={{ marginTop: '6px', gap: '8px' }}>
-                <input type="text" className="ndb-mono" value={renameTo} onChange={(e) => setRenameTo(e.currentTarget.value)} placeholder="new_collection_name" />
-                <label className="ndb-checkbox-row">
-                  <input type="checkbox" checked={renameDropTarget} onChange={(e) => setRenameDropTarget(e.currentTarget.checked)} />
-                  <span>dropTarget</span>
-                </label>
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                  disabled={busy || readOnly || !renameTo.trim() || !driver.renameCollection}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await driver.renameCollection!(tab.database, tab.collection, renameTo.trim(), renameDropTarget);
-                      onUpdateTab({ collection: renameTo.trim() });
-                      onNotify('success', `Renamed collection to ${renameTo.trim()}`);
-                    } catch (err) {
-                      onNotify('error', err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {'Rename'}
-                </button>
-              </div>
-            </div>
+                              <S.Text variant="body" size="xs" tone="danger">Drop</S.Text>
+                            </S.Button>
+                          )}
+                        </S.Box>
+                      )}
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.Box>
 
-            <div className="ndb-section-box">
-              <strong>{`Clone Collection via $out (${tab.collection})`}</strong>
-              <div className="ndb-inline-row" style={{ marginTop: '6px', gap: '8px' }}>
-                <input type="text" className="ndb-mono" value={cloneTo} onChange={(e) => setCloneTo(e.currentTarget.value)} placeholder="target_collection" />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                  disabled={busy || readOnly || !cloneTo.trim() || !extDriver.cloneCollection}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await extDriver.cloneCollection!(tab.database, tab.collection, cloneTo.trim());
-                      onNotify('success', `Cloned ${tab.collection} to ${cloneTo.trim()}`);
-                    } catch (err) {
-                      onNotify('error', err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {'Clone'}
-                </button>
-              </div>
-            </div>
-
-            <div className="ndb-section-box">
-              <strong>{'Create Database'}</strong>
-              <div className="ndb-inline-row" style={{ marginTop: '6px', gap: '8px' }}>
-                <input type="text" className="ndb-mono" value={newDbName} onChange={(e) => setNewDbName(e.currentTarget.value)} placeholder="new_database" />
-                <input type="text" className="ndb-mono" value={newDbColl} onChange={(e) => setNewDbColl(e.currentTarget.value)} placeholder="initial collection" />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                  disabled={busy || readOnly || !newDbName.trim()}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      if (extDriver.createDatabase) {
-                        await extDriver.createDatabase(newDbName.trim(), newDbColl.trim() || 'init');
-                      } else {
-                        await driver.createCollection(newDbName.trim(), newDbColl.trim() || 'init');
-                      }
-                      onNotify('success', `Created database ${newDbName.trim()}`);
-                      setNewDbName('');
-                    } catch (err) {
-                      onNotify('error', err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {'Create DB'}
-                </button>
-              </div>
-            </div>
-
-            {driver.dropDatabase && (
-              <div className="ndb-section-box">
-                <strong className="ndb-text-danger">{`Drop Database (${tab.database})`}</strong>
-                <div className="ndb-inline-row" style={{ marginTop: '6px', gap: '8px' }}>
-                  <input
-                    type="text"
-                    className="ndb-mono"
-                    placeholder={`Type "${tab.database}" to confirm`}
-                    value={dropDbConfirmText}
-                    onChange={(e) => setDropDbConfirmText(e.currentTarget.value)}
-                  />
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-danger ndb-btn-sm"
-                    disabled={busy || readOnly || dropDbConfirmText.trim() !== tab.database}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await driver.dropDatabase!(tab.database);
-                        setDropDbConfirmText('');
-                        onNotify('success', `Dropped database ${tab.database}`);
-                      } catch (err) {
-                        onNotify('error', err instanceof Error ? err.message : String(err));
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    {'Drop Database'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        ) : activeSubTab === 'schema' ? (
-          <div className="ndb-structure-scroll">
-            {tab.schemaLoading ? (
-              <div className="ndb-empty-center">
-                <Icon name="loader" />
-                <p>{t('Loading...')}</p>
-              </div>
-            ) : !tab.schemaAnalysis ? (
-              <div className="ndb-empty-center">
-                <p>Click Analyze Schema to inspect field types and coverage.</p>
-              </div>
-            ) : (
-              <>
-                <div className="ndb-diff-summary-bar ndb-mono">
-                  <span className="ndb-tag">{`Sampled ${tab.schemaAnalysis.sampleCount} of ${tab.schemaAnalysis.totalDocuments} docs`}</span>
-                  <span className="ndb-tag">{`${tab.schemaAnalysis.fields.length} unique paths`}</span>
-                </div>
-                <table className="ndb-table">
-                  <thead>
-                    <tr>
-                      <th>Field Path</th>
-                      <th>Presence</th>
-                      <th>Type Distribution</th>
-                      <th>Sample Values</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tab.schemaAnalysis.fields.map((field) => (
-                      <tr key={field.path}>
-                        <td className="ndb-mono"><strong>{field.path}</strong></td>
-                        <td className="ndb-mono">{`${field.percentage}% (${field.count})`}</td>
-                        <td>
-                          <div className="ndb-schema-types">
-                            {field.types.map((tp) => (
-                              <div key={tp.type} className="ndb-schema-type-row">
-                                <span className="ndb-type-chip ndb-mono">{tp.type}</span>
-                                <span className="ndb-schema-bar">
-                                  <span className="ndb-schema-bar-fill" style={{ width: `${tp.percentage}%` }} />
-                                </span>
-                                <span className="ndb-mono ndb-muted">{`${tp.percentage}%`}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="ndb-mono ndb-muted">{field.samples.slice(0, 3).join(', ') || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
-          </div>
-        ) : activeSubTab === 'indexes' ? (
-          <div className="ndb-structure-scroll">
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>{t('Name')}</th>
-                  <th>Key Spec</th>
-                  <th>{t('Unique')}</th>
-                  {!readOnly && <th>Action</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {tab.indexes.map((idx) => (
-                  <tr key={idx.name}>
-                    <td className="ndb-mono"><strong>{idx.name}</strong></td>
-                    <td className="ndb-mono">{JSON.stringify(idx.key)}</td>
-                    <td>{idx.unique ? 'UNIQUE' : 'No'}</td>
-                    {!readOnly && (
-                      <td>
-                        {idx.name !== '_id_' && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusy(true);
-                              try {
-                                await driver.dropIndexes(tab.database, tab.collection, idx.name);
-                                onNotify('success', `Dropped index ${idx.name}`);
-                                await onReloadIndexes();
-                              } catch (err) {
-                                onNotify('error', err instanceof Error ? err.message : String(err));
-                              } finally {
-                                setBusy(false);
-                              }
-                            }}
-                          >
-                            Drop
-                          </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            {!readOnly && (
-              <form className="ndb-add-row-form" onSubmit={(e) => void handleCreateIndex(e)}>
-                <strong>{t('Add Index')}</strong>
-                <div className="ndb-add-row-inputs">
-                  <input
-                    type="text"
-                    className="ndb-mono"
-                    placeholder='{ "field": 1 }'
-                    value={newIdxKeyJson}
-                    onChange={(e) => setNewIdxKeyJson(e.currentTarget.value)}
-                  />
-                  <input
-                    type="text"
-                    className="ndb-mono"
-                    placeholder="Index name (optional)"
-                    value={newIdxName}
-                    onChange={(e) => setNewIdxName(e.currentTarget.value)}
-                  />
-                  <label className="ndb-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={newIdxUnique}
-                      onChange={(e) => setNewIdxUnique(e.currentTarget.checked)}
-                    />
-                    <span>{t('Unique')}</span>
-                  </label>
-                  <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy}>
-                    Create Index
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        ) : tab.viewMode === 'table' ? (
-          <PluginDataGrid
-            columns={tableColumns}
-            rows={tab.documents}
-            loading={tab.loading}
-            emptyMessage="No documents matched"
-            onCellSelect={({ rowIndex }) => onUpdateTab({ selectedDocIndex: rowIndex })}
-            onCellDoubleClick={({ rowIndex }) => {
-              const doc = tab.documents[rowIndex];
-              if (!doc) return;
-              onUpdateTab({ selectedDocIndex: rowIndex });
-              setEditingIndex(rowIndex);
-              setEditJson(stringifyMongoEjson(doc, true));
-            }}
-            onCellCopy={({ text }) => onCopyText?.(text, 'Field')}
-            onShortcut={onShortcut}
-          />
-        ) : tab.viewMode === 'json' ? (
-          <div className="ndb-editor-host">
-            <PluginCodeEditor value={jsonAllText} language="json" readOnly wordWrap="on" onShortcut={onShortcut} />
-          </div>
-        ) : (
-          <div className="ndb-structure-scroll ndb-mongo-tree-list">
-            {tab.documents.map((doc, idx) => {
-              const isEditing = editingIndex === idx;
-              return (
-                <div key={String(doc._id ?? idx)} className="ndb-mongo-doc-card">
-                  <div className="ndb-mongo-doc-head">
-                    <span className="ndb-mono ndb-muted">{`#${tab.skip + idx + 1} · _id: ${stringifyMongoEjson(doc._id, false)}`}</span>
-                    <div className="ndb-spacer" />
-                    {isEditing ? (
-                      <>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                          disabled={busy}
-                          onClick={() => void handleSaveEditDoc(doc)}
-                        >
-                          {t('Save')}
-                        </button>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                          onClick={() => setEditingIndex(null)}
-                        >
-                          {t('Cancel')}
-                        </button>
-                      </>
-                    ) : (
-                      !readOnly && (
-                        <>
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                            onClick={() => {
-                              setEditingIndex(idx);
-                              setEditJson(stringifyMongoEjson(doc, true));
-                            }}
-                          >
-                            {t('Edit')}
-                          </button>
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                            disabled={busy}
-                            onClick={() => void handleDeleteDoc(doc)}
-                          >
-                            {t('Delete')}
-                          </button>
-                        </>
-                      )
-                    )}
-                  </div>
-                  {isEditing ? (
-                    <div className="ndb-mongo-editor-box">
-                      <PluginCodeEditor
-                        value={editJson}
-                        language="json"
-                        height={180}
-                        onChange={({ value }) => setEditJson(value)}
+              {!readOnly && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={8}>
+                    <S.Text variant="h3" size="sm" weight="semibold">
+                      {t('Add Index')}
+                    </S.Text>
+                    <S.Stack direction="row" align="center" gap={8} wrap>
+                      <S.Input
+                        size="xs"
+                        placeholder='{ "field": 1 }'
+                        value={newIdxKeyJson}
+                        layout={{ flex: 2, minWidth: 160 }}
+                        onChange={(val) => setNewIdxKeyJson(val)}
+                        onSubmit={() => void handleCreateIndex()}
                       />
-                    </div>
-                  ) : (
-                    <div className="ndb-mongo-doc-tree">
-                      {Object.entries(doc).map(([k, v]) => (
-                        <TreeValueNode key={k} name={k} value={v} depth={0} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-            {tab.documents.length === 0 && (
-              <div className="ndb-empty-center">
-                <p>No documents matched</p>
-              </div>
-            )}
-          </div>
+                      <S.Input
+                        size="xs"
+                        placeholder="Index name (optional)"
+                        value={newIdxName}
+                        layout={{ flex: 1, minWidth: 150 }}
+                        onChange={(val) => setNewIdxName(val)}
+                        onSubmit={() => void handleCreateIndex()}
+                      />
+                      <S.Checkbox
+                        checked={newIdxUnique}
+                        label={t('Unique')}
+                        onChange={(checked) => setNewIdxUnique(checked)}
+                      />
+                      <S.Button
+                        variant="primary"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() => void handleCreateIndex()}
+                      >
+                        Create Index
+                      </S.Button>
+                    </S.Stack>
+                  </S.Stack>
+                </S.Card>
+              )}
+            </S.Stack>
+          </S.ScrollArea>
+        ) : tab.viewMode === 'table' ? (
+          <S.Box layout={{ flex: 1, minHeight: 0 }}>
+            <S.DataGrid
+              columns={tableColumns}
+              rows={tab.documents}
+              loading={tab.loading}
+              emptyMessage="No documents matched"
+              layout={{ flex: 1, height: '100%' }}
+              onCellSelect={({ rowIndex }) => onUpdateTab({ selectedDocIndex: rowIndex })}
+              onCellDoubleClick={({ rowIndex }) => {
+                const doc = tab.documents[rowIndex];
+                if (!doc) return;
+                onUpdateTab({ selectedDocIndex: rowIndex });
+                setEditingIndex(rowIndex);
+                setEditJson(stringifyMongoEjson(doc, true));
+              }}
+              onCellCopy={({ text }) => onCopyText?.(text, 'Field')}
+              onShortcut={onShortcut}
+            />
+          </S.Box>
+        ) : tab.viewMode === 'json' ? (
+          <S.Box layout={{ flex: 1, minHeight: 0 }}>
+            <S.CodeEditor
+              value={jsonAllText}
+              language="json"
+              readOnly
+              wordWrap="on"
+              layout={{ flex: 1, height: '100%' }}
+              onShortcut={onShortcut}
+            />
+          </S.Box>
+        ) : (
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+              {tab.documents.map((doc, idx) => {
+                const isEditing = editingIndex === idx;
+                return (
+                  <S.Card key={String(doc._id ?? idx)} padding={10}>
+                    <S.Stack direction="col" gap={8}>
+                      <S.Stack
+                        direction="row"
+                        align="center"
+                        gap={6}
+                        layout={{ pb: 6, border: 'bottom' }}
+                      >
+                        <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 1 }}>
+                          {`#${tab.skip + idx + 1} · _id: ${stringifyMongoEjson(doc._id, false)}`}
+                        </S.Text>
+                        {isEditing ? (
+                          <>
+                            <S.Button
+                              variant="primary"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handleSaveEditDoc(doc)}
+                            >
+                              {t('Save')}
+                            </S.Button>
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => setEditingIndex(null)}
+                            >
+                              {t('Cancel')}
+                            </S.Button>
+                          </>
+                        ) : (
+                          !readOnly && (
+                            <>
+                              <S.Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => {
+                                  setEditingIndex(idx);
+                                  setEditJson(stringifyMongoEjson(doc, true));
+                                }}
+                              >
+                                {t('Edit')}
+                              </S.Button>
+                              <S.Button
+                                variant="ghost"
+                                size="xs"
+                                disabled={busy}
+                                onClick={() => void handleDeleteDoc(doc)}
+                              >
+                                <S.Text variant="body" size="xs" tone="danger">
+                                  {t('Delete')}
+                                </S.Text>
+                              </S.Button>
+                            </>
+                          )
+                        )}
+                      </S.Stack>
+                      {isEditing ? (
+                        <S.Box surface="subtle" border="all" radius="md" overflow="hidden">
+                          <S.CodeEditor
+                            value={editJson}
+                            language="json"
+                            height={180}
+                            onChange={({ value }) => setEditJson(value)}
+                          />
+                        </S.Box>
+                      ) : (
+                        <S.Stack direction="col" gap={2}>
+                          {Object.entries(doc).map(([k, v]) => (
+                            <TreeValueNode key={k} name={k} value={v} depth={0} />
+                          ))}
+                        </S.Stack>
+                      )}
+                    </S.Stack>
+                  </S.Card>
+                );
+              })}
+              {tab.documents.length === 0 && (
+                <EmptyBox icon="database" title="No documents matched" />
+              )}
+            </S.Stack>
+          </S.ScrollArea>
         )}
-      </div>
+      </S.Stack>
 
       {/* Footer Strip with Pagination */}
-      <div className="ndb-result-strip ndb-mono">
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={10}
+        layout={{ px: 10, py: 5, surface: 'subtle', border: 'top', flexShrink: 0 }}
+      >
         {activeSubTab === 'documents' && tab.mode === 'find' && (
-          <div className="ndb-pager">
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+          <S.Stack direction="row" align="center" gap={6}>
+            <S.Button
+              variant="ghost"
+              size="xs"
               disabled={tab.loading || tab.skip <= 0}
               onClick={() => void onRun({ skip: Math.max(0, tab.skip - tab.limit) })}
             >
               {t('Prev')}
-            </button>
-            <span>{`${t('Page')} ${currentPage} / ${totalPages}`}</span>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+            </S.Button>
+            <S.Text variant="mono" size="xs">
+              {`${t('Page')} ${currentPage} / ${totalPages}`}
+            </S.Text>
+            <S.Button
+              variant="ghost"
+              size="xs"
               disabled={tab.loading || tab.skip + tab.limit >= tab.totalCount}
               onClick={() => void onRun({ skip: tab.skip + tab.limit })}
             >
               {t('Next')}
-            </button>
-          </div>
+            </S.Button>
+          </S.Stack>
         )}
-        <span>{`${tab.documents.length} of ${tab.totalCount} documents`}</span>
-        <span>{`${tab.executionMs} ms`}</span>
-        <span className="ndb-spacer" />
-        <span className="ndb-muted">{`MongoDB ${driver.serverVersion}`}</span>
-      </div>
-    </div>
+        <S.Text variant="mono" size="xs">
+          {`${tab.documents.length} of ${tab.totalCount} documents`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.executionMs} ms`}
+        </S.Text>
+        <Spacer />
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`MongoDB ${driver.serverVersion}`}
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

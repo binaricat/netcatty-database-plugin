@@ -1,18 +1,19 @@
 /**
- * Interactive ER Diagram Tab powered by host-rendered `PluginErCanvas` (v0.3.0):
+ * Interactive ER Diagram Tab powered by host-rendered `S.ErCanvas` (SDK v2):
  * - Displays FK ON DELETE / ON UPDATE actions on relations
  * - Double-click table card opens Table Data directly
  * - Native SVG export via host `onExportSvg` -> `ui.saveFile`
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type {
+  PluginErRelation,
+  PluginErTable,
+  PluginWorkbenchShortcut,
+} from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo } from 'react';
-import {
-  PluginErCanvas,
-  type PluginErRelation,
-  type PluginErTable,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
+import { EmptyBox, Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import type { ErDiagramTabState } from '../types';
 
 export interface ErDiagramTabProps {
@@ -86,95 +87,108 @@ export function ErDiagramTab({
   }, [tab.graph, tab.filter]);
 
   return (
-    <div className="ndb-tab-pane">
-      <div className="ndb-toolbar">
-        <div className="ndb-toolbar-group">
-          <span className="ndb-context-chip ndb-mono">
-            {`${tab.database}${tab.schema ? ` / ${tab.schema}` : ''}`}
-          </span>
-          <div className="ndb-compact-search">
-            <Icon name="search" />
-            <input
-              type="text"
-              placeholder={t('Filter tables...')}
-              value={tab.filter}
-              onChange={(e) => onUpdateTab({ filter: e.currentTarget.value })}
-            />
-          </div>
-          {tab.selectedTable && (
-            <div className="ndb-er-selection">
-              <span className="ndb-tag ndb-mono">{tab.selectedTable}</span>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                onClick={() => onOpenTableData(tab.selectedTable!, tab.schema)}
-              >
-                {t('Open Data')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                onClick={() => onOpenTableStructure(tab.selectedTable!, tab.schema)}
-              >
-                {t('Design Structure')}
-              </button>
-            </div>
-          )}
-        </div>
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
+      <Toolbar>
+        <S.Badge tone="muted" variant="soft" size="sm">
+          {`${tab.database}${tab.schema ? ` / ${tab.schema}` : ''}`}
+        </S.Badge>
+        <S.Input
+          type="search"
+          size="xs"
+          placeholder={t('Filter tables...')}
+          value={tab.filter}
+          onChange={(value) => onUpdateTab({ filter: value })}
+          layout={{ width: 200 }}
+        />
+        {tab.selectedTable && (
+          <S.Stack direction="row" align="center" gap={6}>
+            <S.Badge tone="primary" variant="soft" size="sm">
+              {tab.selectedTable}
+            </S.Badge>
+            <S.Button
+              variant="secondary"
+              size="xs"
+              onClick={() => onOpenTableData(tab.selectedTable!, tab.schema)}
+            >
+              {t('Open Data')}
+            </S.Button>
+            <S.Button
+              variant="ghost"
+              size="xs"
+              onClick={() => onOpenTableStructure(tab.selectedTable!, tab.schema)}
+            >
+              {t('Design Structure')}
+            </S.Button>
+          </S.Stack>
+        )}
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
-        <div className="ndb-toolbar-group">
-          <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onDumpSql}>
-            <Icon name="file-code" />
+        <S.Stack direction="row" align="center" gap={6}>
+          <S.Button variant="secondary" size="sm" onClick={onDumpSql}>
+            <Icon name="file-code" size={13} />
             {t('Dump SQL')}
-          </button>
-          <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onOpenSchemaDiff}>
+          </S.Button>
+          <S.Button variant="secondary" size="sm" onClick={onOpenSchemaDiff}>
             {t('Schema Diff')}
-          </button>
-          <button
-            type="button"
-            className="ndb-icon-btn"
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
             title={t('Refresh')}
             disabled={tab.loading}
             onClick={onReload}
           >
-            <Icon name={tab.loading ? 'loader' : 'refresh'} />
-          </button>
-        </div>
-      </div>
+            <Icon name={tab.loading ? 'loader' : 'refresh'} size={14} />
+          </S.Button>
+        </S.Stack>
+      </Toolbar>
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
-      <div className="ndb-er-host">
+      <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
         {tab.loading && !tab.graph ? (
-          <div className="ndb-empty-center">
-            <Icon name="loader" />
-            <p>{t('Loading...')}</p>
-          </div>
+          <EmptyBox icon="loader" title={t('Loading...')} />
         ) : (
-          <PluginErCanvas
+          <S.ErCanvas
             tables={erTables}
             relations={erRelations}
+            layout={{ flex: 1, minHeight: 360 }}
             onTableClick={({ table }) => onUpdateTab({ selectedTable: table })}
             onTableDoubleClick={({ table, schema }) => onOpenTableData(table, schema ?? tab.schema)}
             onExportSvg={onExportSvg ? ({ svg }) => onExportSvg(svg) : undefined}
             onShortcut={onShortcut}
           />
         )}
-      </div>
+      </S.Stack>
 
-      <div className="ndb-result-strip ndb-mono">
-        <span>{`${erTables.length} tables`}</span>
-        <span>{`${erRelations.length} foreign keys`}</span>
-        <span className="ndb-spacer" />
-        <span className="ndb-muted">{t('Drag cards to arrange · Scroll to zoom · Double-click to open data')}</span>
-      </div>
-    </div>
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={12}
+        layout={{
+          px: 12,
+          py: 6,
+          flexShrink: 0,
+          surface: 'subtle',
+          border: 'top',
+        }}
+      >
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${erTables.length} tables`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${erRelations.length} foreign keys`}
+        </S.Text>
+        <Spacer />
+        <S.Text variant="caption" size="xs" tone="muted">
+          {t('Drag cards to arrange · Scroll to zoom · Double-click to open data')}
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

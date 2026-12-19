@@ -76,7 +76,7 @@ import type {
   BiPipelineStage,
 } from '../bi/types';
 import type { DriverId } from '../driverRegistry';
-import type { PluginCodeEditorDiagnostic, PluginDataGridSort } from '@netcatty/plugin-sdk/host-react';
+import type { PluginCodeEditorDiagnostic, PluginDataGridSort } from '@netcatty/plugin-sdk/semantic';
 import type { HostStreamTargetRef } from '../hostStreamEndpoint';
 
 export type { TableSummary, ViewSummary };

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from './_semanticTestHelper';
 import { SqliteDriver, buildSqliteTableRebuildDdl, parseSqliteCheckConstraints } from '../src/drivers/sqliteDriver';
 import { ClickHouseDriver, parseClickHouseCheckConstraints } from '../src/drivers/clickhouseDriver';
 import { CassandraDriver } from '../src/drivers/cassandraDriver';
@@ -719,7 +719,7 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
     arguments: undefined,
     definition: 'CREATE FUNCTION proj.ds.calc(x INT64) AS (x);',
   };
-  const unknownHtml = renderToStaticMarkup(
+  const unknownRes = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: unknownSigTab,
       session: bqSession,
@@ -728,9 +728,9 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(unknownHtml, />Execute</);
+  assert.doesNotMatch(unknownRes.text, /\bExecute\b/);
 
-  const knownHtml = renderToStaticMarkup(
+  const knownRes = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: { ...unknownSigTab, arguments: 'IN x INT64' },
       session: bqSession,
@@ -739,7 +739,7 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
       onCopyDdl: () => {},
     }),
   );
-  assert.match(knownHtml, /Execute/);
+  assert.match(knownRes.text, /\bExecute\b/);
 
   // Body-only view definition is read-only (no Edit Source button).
   const bodyOnlyViewTab: ObjectDefTabState = {
@@ -753,7 +753,7 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
     name: 'v_orders',
     definition: 'SELECT id, total FROM orders',
   };
-  const bodyOnlyHtml = renderToStaticMarkup(
+  const bodyOnlyRes = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: bodyOnlyViewTab,
       session: bqSession,
@@ -762,9 +762,9 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(bodyOnlyHtml, /Edit Source/);
+  assert.doesNotMatch(bodyOnlyRes.text, /Edit Source/);
 
-  const ddlViewHtml = renderToStaticMarkup(
+  const ddlViewRes = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: { ...bodyOnlyViewTab, definition: 'ALTER VIEW `proj`.`ds`.`v_orders` AS\nSELECT id, total FROM orders;' },
       session: bqSession,
@@ -773,10 +773,10 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
       onCopyDdl: () => {},
     }),
   );
-  assert.match(ddlViewHtml, /Edit Source/);
+  assert.match(ddlViewRes.text, /Edit Source/);
 
   // HTTP SQL routines with OUT/INOUT params or unsupported engines hide Execute.
-  const outParamHtml = renderToStaticMarkup(
+  const outParamRes = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: { ...unknownSigTab, objectKind: 'procedure', arguments: 'IN x INT64, OUT y INT64' },
       session: bqSession,
@@ -785,14 +785,14 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(outParamHtml, />Execute</);
+  assert.doesNotMatch(outParamRes.text, /\bExecute\b/);
 
   const unsupportedSession = {
     connectionId: 'c-db',
     connection: { id: 'c-db', name: 'Databend', engine: 'databend', readOnly: false } as ActiveSession['connection'],
     family: 'http_sql',
   } as ActiveSession;
-  const unsupportedHtml = renderToStaticMarkup(
+  const unsupportedRes = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: { ...unknownSigTab, arguments: 'IN x INT' },
       session: unsupportedSession,
@@ -801,7 +801,7 @@ test('ObjectDefTab treats body-only views as read-only and hides Execute for HTT
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(unsupportedHtml, />Execute</);
+  assert.doesNotMatch(unsupportedRes.text, /\bExecute\b/);
 });
 
 test('SQLite rebuild qualifies main tables against temp shadowing, rejects INTEGER PRIMARY KEY DESC, preserves non-integer NOT NULL PKs, and detects real AUTOINCREMENT', async () => {
@@ -1182,7 +1182,7 @@ test('SQLite rebuild protects triggers on other tables, rejects incompatible AUT
     buildColumnAlterSpec('sqlite', col, { name: 'note', dataType: 'TEXT', nullable: true, unique: false, defaultValue: null, comment: 'ignored' }),
     null,
   );
-  const sqliteHtml = renderToStaticMarkup(
+  const sqliteRes = renderSemantic(
     React.createElement(StructureDesignerTab, {
       tab: {
         id: 'st-sqlite',
@@ -1212,7 +1212,8 @@ test('SQLite rebuild protects triggers on other tables, rejects incompatible AUT
       onOpenData: () => {},
     }),
   );
-  assert.match(sqliteHtml, /placeholder="Unsupported in SQLite"[^>]*disabled=""|disabled=""[^>]*placeholder="Unsupported in SQLite"/);
+  const commentInputs = sqliteRes.findAll('Input').filter((n) => n.props.placeholder === 'Unsupported in SQLite');
+  assert.equal(commentInputs.length > 0 && commentInputs.every((n) => n.props.disabled === true), true);
 });
 
 test('HTTP SQL routine generation preserves exact numerics, escapes Snowflake backslashes, parses Trino types, and survives HttpSqlDriver.query splitting', async (t) => {
@@ -1340,7 +1341,7 @@ test('Cassandra dropObject forwards owning table for triggers, ObjectDefTab keep
     connection: { id: 'c-sf', name: 'Snowflake', engine: 'snowflake', readOnly: false } as ActiveSession['connection'],
     family: 'http_sql',
   } as ActiveSession;
-  const sfBodyRoutineHtml = renderToStaticMarkup(
+  const sfBodyRoutine = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: {
         id: 'def-sf-fn',
@@ -1361,10 +1362,10 @@ test('Cassandra dropObject forwards owning table for triggers, ObjectDefTab keep
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(sfBodyRoutineHtml, /Edit Source/);
-  assert.match(sfBodyRoutineHtml, />Execute</);
+  assert.doesNotMatch(sfBodyRoutine.text, /Edit Source/);
+  assert.match(sfBodyRoutine.text, /\bExecute\b/);
 
-  const sfCreateBodyProcHtml = renderToStaticMarkup(
+  const sfCreateBodyProc = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: {
         id: 'def-sf-proc',
@@ -1385,14 +1386,14 @@ test('Cassandra dropObject forwards owning table for triggers, ObjectDefTab keep
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(sfCreateBodyProcHtml, /Edit Source/);
+  assert.doesNotMatch(sfCreateBodyProc.text, /Edit Source/);
 
   const trinoSession = {
     connectionId: 'c-trino',
     connection: { id: 'c-trino', name: 'Trino', engine: 'trino', readOnly: false } as ActiveSession['connection'],
     family: 'http_sql',
   } as ActiveSession;
-  const trinoTsHtml = renderToStaticMarkup(
+  const trinoTs = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: {
         id: 'def-trino-ts',
@@ -1413,8 +1414,8 @@ test('Cassandra dropObject forwards owning table for triggers, ObjectDefTab keep
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(trinoTsHtml, />Execute</);
-  assert.doesNotMatch(trinoTsHtml, /Edit Source/);
+  assert.doesNotMatch(trinoTs.text, /\bExecute\b/);
+  assert.doesNotMatch(trinoTs.text, /Edit Source/);
 
   // 3. Overloaded routines in the same schema or across databases get distinct tab identities.
   const { matchesObjectDefTab } = await import('../src/ui/DatabaseWorkbench');
@@ -1716,7 +1717,7 @@ END;`;
   // 9. CreateTableDrawer initializes Auto Increment off for ClickHouse (valid preview, enabled Create button) and on for PostgreSQL.
   ensureDomShims();
   const { CreateTableDrawer } = await import('../src/ui/components/AuxDrawers');
-  const chHtml = renderToStaticMarkup(
+  const chRes = renderSemantic(
     React.createElement(CreateTableDrawer, {
       target: { connectionId: 'c-ch', database: 'default', schema: 'default' },
       session: {
@@ -1730,16 +1731,19 @@ END;`;
       onClose: () => {},
     }),
   );
-  assert.doesNotMatch(chHtml, /Auto-increment columns are unsupported/i);
-  assert.match(chHtml, /CREATE TABLE IF NOT EXISTS/);
-  assert.doesNotMatch(chHtml, /<button[^>]*disabled=""[^>]*>[^<]*Create Table<\/button>/);
+  assert.doesNotMatch(chRes.text, /Auto-increment columns are unsupported/i);
+  assert.match(chRes.text, /CREATE TABLE IF NOT EXISTS/);
+  const createBtns = chRes.findAll('Button').filter((b) =>
+    (b.children ?? []).some((c) => c.kind === 'text' && c.text.includes('Create Table')),
+  );
+  assert.equal(createBtns.length > 0 && createBtns.every((b) => b.props.disabled !== true), true);
 
   const pgMockDriver = {
     dialect: 'postgres',
     generateCreateTableDdl: (db: string, schema: string, spec: Parameters<typeof buildCreateTableDdl>[3]) =>
       buildCreateTableDdl('postgres', db, schema, spec),
   } as unknown as RelationalDriver;
-  const pgHtml = renderToStaticMarkup(
+  const pgRes = renderSemantic(
     React.createElement(CreateTableDrawer, {
       target: { connectionId: 'c-pg', database: 'app', schema: 'public' },
       session: {
@@ -1753,7 +1757,7 @@ END;`;
       onClose: () => {},
     }),
   );
-  assert.match(pgHtml, /BIGSERIAL/);
+  assert.match(pgRes.text, /BIGSERIAL/);
 });
 
 test('Round-5 SQLite rebuild preserves double-quoted dependent views via native rename and refuses unsafe view drops/chains', async () => {
@@ -2027,7 +2031,7 @@ SELECT 2;`);
 
   ensureDomShims();
   const { ObjectDefTab } = await import('../src/ui/components/ObjectDefTab');
-  const bqArrayHtml = renderToStaticMarkup(
+  const bqArray = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: {
         id: 'def-bq-arr',
@@ -2052,9 +2056,9 @@ SELECT 2;`);
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(bqArrayHtml, />Execute</);
+  assert.doesNotMatch(bqArray.text, /\bExecute\b/);
 
-  const sfVariantHtml = renderToStaticMarkup(
+  const sfVariant = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: {
         id: 'def-sf-var',
@@ -2078,7 +2082,7 @@ SELECT 2;`);
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(sfVariantHtml, />Execute</);
+  assert.doesNotMatch(sfVariant.text, /\bExecute\b/);
 
   // 6. ClickHouse getTableStructure parses CHECK constraints from SHOW CREATE TABLE and allows dropping them.
   const chDdl = `CREATE TABLE analytics.orders
@@ -2199,7 +2203,7 @@ test('Round-6 SQLite rebuild safety: stale snapshot/preview rejection, duplicate
     // StructureDesignerTab disables Drop controls for duplicate-named CHECK constraints while keeping unique ones enabled.
     ensureDomShims();
     const { StructureDesignerTab } = await import('../src/ui/components/StructureDesignerTab');
-    const dupHtml = renderToStaticMarkup(
+    const dupRes = renderSemantic(
       React.createElement(StructureDesignerTab, {
         tab: {
           id: 'struct-dup',
@@ -2230,11 +2234,13 @@ test('Round-6 SQLite rebuild safety: stale snapshot/preview rejection, duplicate
         onOpenData: () => {},
       }),
     );
-    const dropMatches = [...dupHtml.matchAll(/<button[^>]*>Drop<\/button>/g)].map((m) => m[0]);
-    assert.equal(dropMatches.length, 3);
-    assert.match(dropMatches[0], /disabled=""/);
-    assert.match(dropMatches[1], /disabled=""/);
-    assert.doesNotMatch(dropMatches[2], /disabled=/);
+    const dropBtns = dupRes.findAll('Button').filter((b) =>
+      (b.children ?? []).some((c) => c.kind === 'text' && c.text.trim() === 'Drop'),
+    );
+    assert.equal(dropBtns.length, 3);
+    assert.equal(dropBtns[0].props.disabled, true);
+    assert.equal(dropBtns[1].props.disabled, true);
+    assert.notEqual(dropBtns[2].props.disabled, true);
 
     // 3. P2 #4: Preserve exact declared SQLite types and quoting during rebuilds (e.g. "INTEGER " PRIMARY KEY is NOT a rowid alias).
     await driver.query('CREATE TABLE quoted_pk (id "INTEGER " PRIMARY KEY, tag "PRIMARY KEY", val TEXT);');
@@ -2401,7 +2407,7 @@ test('Round-6 Schema Diff manual rebuild, PostgreSQL Multi-DB, Databricks gating
 
   ensureDomShims();
   const { ObjectDefTab } = await import('../src/ui/components/ObjectDefTab');
-  const dbxArrayHtml = renderToStaticMarkup(
+  const dbxArray = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: {
         id: 'def-dbx-arr',
@@ -2425,7 +2431,7 @@ test('Round-6 Schema Diff manual rebuild, PostgreSQL Multi-DB, Databricks gating
       onCopyDdl: () => {},
     }),
   );
-  assert.doesNotMatch(dbxArrayHtml, />Execute</);
+  assert.doesNotMatch(dbxArray.text, /\bExecute\b/);
 
   // 4. P2 #7: ClickHouse CHECK parser preserves commas inside [1, 2] array literals.
   const chArrayDdl = `CREATE TABLE analytics.flags_tbl
@@ -4748,14 +4754,8 @@ test('Round-11 A7, A8, A9, A10, A11: stale diff target guard, partial Data Compa
   });
   assert.equal(plainExplainAllow.action, 'allow');
 
-  // UI visual contract check: zero corner radii and compact lock/unlock session toggle.
-  const css = readFileSync('src/style.css', 'utf8');
-  assert.match(css, /--plugin-radius:\s*0px;/);
-  assert.match(css, /--plugin-radius-sm:\s*0px;/);
-  assert.match(css, /--plugin-radius-lg:\s*0px;/);
-  assert.match(css, /\.ndb-rw-toggle\s*\{/);
+  // UI semantic v2 contract check: compact lock/unlock session toggle with zero legacy CSS/className.
   const workbenchSrc = readFileSync('src/ui/DatabaseWorkbench.tsx', 'utf8');
-  assert.match(workbenchSrc, /className=\{`ndb-rw-toggle/);
   assert.match(workbenchSrc, /name=\{activeSession\.connection\.readOnly \? 'lock' : 'unlock'\}/);
-  assert.doesNotMatch(workbenchSrc, /ndb-btn-amber[\s\S]{0,200}name="shield"/);
+  assert.doesNotMatch(workbenchSrc, /className=/);
 });

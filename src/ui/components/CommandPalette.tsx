@@ -3,8 +3,10 @@
  * Fuzzy-searches across Connections, Tables/Views/Collections, Open Tabs, and Actions.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
 import { Icon, type IconName } from '../../Icon';
+import { Spacer } from '../semanticKit';
 
 export interface CommandPaletteItem {
   id: string;
@@ -62,6 +64,7 @@ export function filterPaletteItems(
 export interface CommandPaletteProps {
   open: boolean;
   items: CommandPaletteItem[];
+  anchorId?: string;
   t: (key: string, vars?: Record<string, string | number>) => string;
   onClose: () => void;
 }
@@ -73,7 +76,13 @@ const GROUP_LABELS: Record<CommandPaletteItem['group'], string> = {
   object: 'Tables & Views',
 };
 
-export function CommandPalette({ open, items, t, onClose }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  items,
+  anchorId = 'ndb-palette-anchor',
+  t,
+  onClose,
+}: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -90,27 +99,16 @@ export function CommandPalette({ open, items, t, onClose }: CommandPaletteProps)
     item.onSelect();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (filtered.length > 0) setActiveIndex((prev) => (prev + 1) % filtered.length);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (filtered.length > 0) setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      executeItem(filtered[safeIndex]);
-    }
-  };
-
   // Group filtered items preserving order
   let flatIdx = 0;
-  const groups: Array<{ group: CommandPaletteItem['group']; entries: Array<{ item: CommandPaletteItem; index: number }> }> = [];
-  const byGroup = new Map<CommandPaletteItem['group'], Array<{ item: CommandPaletteItem; index: number }>>();
+  const groups: Array<{
+    group: CommandPaletteItem['group'];
+    entries: Array<{ item: CommandPaletteItem; index: number }>;
+  }> = [];
+  const byGroup = new Map<
+    CommandPaletteItem['group'],
+    Array<{ item: CommandPaletteItem; index: number }>
+  >();
   for (const item of filtered) {
     const arr = byGroup.get(item.group) ?? [];
     arr.push({ item, index: flatIdx++ });
@@ -122,66 +120,100 @@ export function CommandPalette({ open, items, t, onClose }: CommandPaletteProps)
   }
 
   return (
-    <div
-      className="ndb-palette-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t('Command Palette')}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      onKeyDown={handleKeyDown}
+    <S.Popover
+      open={open}
+      anchor={anchorId}
+      width={540}
+      maxHeight={460}
+      onClose={onClose}
     >
-      <div className="ndb-palette-card">
-        <div className="ndb-palette-input-row">
-          <Icon name="search" />
-          <input
-            type="text"
-            autoFocus
+      <S.Stack direction="col" layout={{ surface: 'card', radius: 'lg' }}>
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={8}
+          layout={{ px: 10, py: 8, border: 'bottom', surface: 'subtle' }}
+        >
+          <S.Input
+            type="search"
+            size="sm"
             placeholder={t('Search connections, tables, tabs, or actions...')}
             value={query}
-            onChange={(e) => {
-              setQuery(e.currentTarget.value);
+            layout={{ flex: 1 }}
+            onChange={(val) => {
+              setQuery(val);
               setActiveIndex(0);
             }}
+            onSubmit={() => executeItem(filtered[safeIndex])}
           />
-          <span className="ndb-kbd ndb-mono">ESC</span>
-        </div>
+          <S.Badge tone="muted" variant="outline" size="xs">
+            ESC
+          </S.Badge>
+          <S.Button variant="ghost" size="xs" title={t('Close')} onClick={onClose}>
+            <Icon name="x" size={13} />
+          </S.Button>
+        </S.Stack>
 
-        <div className="ndb-palette-list" role="listbox">
+        <S.ScrollArea axis="y" layout={{ maxHeight: 380 }}>
           {filtered.length === 0 ? (
-            <div className="ndb-palette-empty">{t('No matching commands or objects')}</div>
+            <S.Stack direction="col" align="center" justify="center" layout={{ p: 20 }}>
+              <S.Text variant="caption" tone="muted" size="sm">
+                {t('No matching commands or objects')}
+              </S.Text>
+            </S.Stack>
           ) : (
-            groups.map(({ group, entries }) => (
-              <div key={group} className="ndb-palette-group">
-                <div className="ndb-palette-group-label">{t(GROUP_LABELS[group])}</div>
-                {entries.map(({ item, index }) => {
-                  const active = index === safeIndex;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      className={`ndb-palette-item ${active ? 'is-active' : ''}`}
-                      onMouseEnter={() => setActiveIndex(index)}
-                      onClick={() => executeItem(item)}
-                    >
-                      <Icon name={item.icon} />
-                      <span className="ndb-palette-item-main">
-                        <strong className="ndb-truncate">{item.title}</strong>
-                        {item.subtitle && <small className="ndb-truncate ndb-mono">{item.subtitle}</small>}
-                      </span>
-                      {item.badge && <span className="ndb-tag">{item.badge}</span>}
-                      {item.shortcut && <span className="ndb-kbd ndb-mono">{item.shortcut}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            ))
+            <S.Stack direction="col" gap={6} layout={{ p: 8 }}>
+              {groups.map(({ group, entries }) => (
+                <S.Stack key={group} direction="col" gap={2}>
+                  <S.Box layout={{ px: 6, py: 2 }}>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+                      {t(GROUP_LABELS[group])}
+                    </S.Text>
+                  </S.Box>
+                  {entries.map(({ item, index }) => {
+                    const active = index === safeIndex;
+                    return (
+                      <S.Button
+                        key={item.id}
+                        variant="ghost"
+                        size="sm"
+                        active={active}
+                        layout={{ width: '100%' }}
+                        onClick={() => executeItem(item)}
+                      >
+                        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+                          <Icon name={item.icon} size={14} />
+                          <S.Stack direction="col" gap={1} layout={{ flex: 1, minWidth: 0 }}>
+                            <S.Text variant="body" size="sm" weight="medium" truncate>
+                              {item.title}
+                            </S.Text>
+                            {item.subtitle && (
+                              <S.Text variant="caption" tone="muted" size="xs" truncate>
+                                {item.subtitle}
+                              </S.Text>
+                            )}
+                          </S.Stack>
+                          <Spacer />
+                          {item.badge && (
+                            <S.Badge tone="muted" variant="soft" size="xs">
+                              {item.badge}
+                            </S.Badge>
+                          )}
+                          {item.shortcut && (
+                            <S.Badge tone="muted" variant="outline" size="xs">
+                              {item.shortcut}
+                            </S.Badge>
+                          )}
+                        </S.Stack>
+                      </S.Button>
+                    );
+                  })}
+                </S.Stack>
+              ))}
+            </S.Stack>
           )}
-        </div>
-      </div>
-    </div>
+        </S.ScrollArea>
+      </S.Stack>
+    </S.Popover>
   );
 }

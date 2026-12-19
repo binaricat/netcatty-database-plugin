@@ -1,22 +1,29 @@
 /**
- * Search, Document & Vector HTTP Specialist Workbench Tab:
+ * Search, Document & Vector HTTP Specialist Workbench Tab (SDK v2 Semantic):
  * Supports Elasticsearch, Easysearch, Meilisearch, CouchDB, Qdrant, ChromaDB, Weaviate,
  * Apache Solr, Milvus REST v2, Amazon DynamoDB (AWS SigV4), and Apache HBase REST.
  * - ES/OS depth: Settings, Stats, Aliases (view/add/remove), Cluster Health & Nodes,
  *   Truncate / _delete_by_query, _profile query breakdown
  * - Meilisearch depth: dedicated Tasks, API Keys, and Index Settings sub-tabs
- * - Strictly borderless Monitor-style, zero inline svg/canvas, zero node:* imports
+ * - Pure `@netcatty/plugin-sdk/semantic` primitives, zero inline HTML/SVG, zero node:* imports
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type {
+  PluginDataGridColumn,
+  PluginWorkbenchShortcut,
+} from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginDataGrid,
-  type PluginDataGridColumn,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type { SearchDriver, SearchQueryResult } from '../../drivers/types';
+import {
+  CodeBlock,
+  EmptyBox,
+  SectionHeader,
+  Spacer,
+  StatusBanner,
+  Toolbar,
+} from '../semanticKit';
 import type { SearchWorkbenchTabState } from '../types';
 
 export interface SearchWorkbenchTabProps {
@@ -47,6 +54,14 @@ type ExtendedSearchDriver = SearchDriver & {
 };
 
 type ExtraSearchSubTab = 'settings' | 'stats' | 'aliases' | 'cluster' | 'tasks' | 'keys';
+type ActiveSearchSubTab = 'documents' | 'mapping' | 'raw' | ExtraSearchSubTab;
+
+const HTTP_METHOD_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'GET', label: 'GET' },
+  { value: 'POST', label: 'POST' },
+  { value: 'PUT', label: 'PUT' },
+  { value: 'DELETE', label: 'DELETE' },
+];
 
 function queryPlaceholderForEngine(engine: string): string {
   switch (engine) {
@@ -113,8 +128,7 @@ export function SearchWorkbenchTab({
   const [rawBody, setRawBody] = useState('');
   const [rawResult, setRawResult] = useState<{ status: number; body: string } | null>(null);
 
-  const activeSubTab: 'documents' | 'mapping' | 'raw' | ExtraSearchSubTab =
-    extraSubTab ?? tab.activeSubTab;
+  const activeSubTab: ActiveSearchSubTab = extraSubTab ?? tab.activeSubTab;
 
   const { columns, rows } = useMemo(() => {
     const keySet = new Set<string>(['_id']);
@@ -367,687 +381,738 @@ export function SearchWorkbenchTab({
     }
   };
 
-  return (
-    <div className="ndb-tab-pane">
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-toolbar-group">
-          <span className="ndb-context-chip ndb-mono">{`${driver.engine} / ${tab.index}`}</span>
-          <div className="ndb-segmented">
-            <button
-              type="button"
-              className={`ndb-seg-btn${activeSubTab === 'documents' ? ' active is-active' : ''}`}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'documents' });
-              }}
-            >
-              {t('Documents')}
-            </button>
-            <button
-              type="button"
-              className={`ndb-seg-btn${activeSubTab === 'mapping' ? ' active is-active' : ''}`}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'mapping' });
-                if (!tab.mapping) void onLoadMapping();
-              }}
-            >
-              {t('Mapping / Schema')}
-            </button>
-            {(isEsLike || isMeili) && extDriver.getIndexSettings && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'settings' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab('settings');
-                  void loadSettings();
-                }}
-              >
-                {'Settings'}
-              </button>
-            )}
-            {isEsLike && driver.getIndexStats && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'stats' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab('stats');
-                  void loadStats();
-                }}
-              >
-                {'Stats'}
-              </button>
-            )}
-            {isEsLike && driver.getIndexAliases && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'aliases' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab('aliases');
-                  void loadAliases();
-                }}
-              >
-                {'Aliases'}
-              </button>
-            )}
-            {isEsLike && driver.getClusterHealth && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'cluster' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab('cluster');
-                  void loadCluster();
-                }}
-              >
-                {'Cluster'}
-              </button>
-            )}
-            {isMeili && extDriver.listMeiliTasks && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'tasks' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab('tasks');
-                  void loadMeiliTasks();
-                }}
-              >
-                {'Tasks'}
-              </button>
-            )}
-            {isMeili && extDriver.listMeiliKeys && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'keys' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab('keys');
-                  void loadMeiliKeys();
-                }}
-              >
-                {'API Keys'}
-              </button>
-            )}
-            {driver.rawRequest && (
-              <button
-                type="button"
-                className={`ndb-seg-btn${activeSubTab === 'raw' ? ' active is-active' : ''}`}
-                onClick={() => {
-                  setExtraSubTab(null);
-                  onUpdateTab({ activeSubTab: 'raw' });
-                }}
-              >
-                {t('REST Console')}
-              </button>
-            )}
-          </div>
-        </div>
+  const subTabItems = useMemo(() => {
+    const items: Array<{ id: ActiveSearchSubTab; label: string }> = [
+      { id: 'documents', label: t('Documents') },
+      { id: 'mapping', label: t('Mapping / Schema') },
+    ];
+    if ((isEsLike || isMeili) && extDriver.getIndexSettings) {
+      items.push({ id: 'settings', label: 'Settings' });
+    }
+    if (isEsLike && driver.getIndexStats) {
+      items.push({ id: 'stats', label: 'Stats' });
+    }
+    if (isEsLike && driver.getIndexAliases) {
+      items.push({ id: 'aliases', label: 'Aliases' });
+    }
+    if (isEsLike && driver.getClusterHealth) {
+      items.push({ id: 'cluster', label: 'Cluster' });
+    }
+    if (isMeili && extDriver.listMeiliTasks) {
+      items.push({ id: 'tasks', label: 'Tasks' });
+    }
+    if (isMeili && extDriver.listMeiliKeys) {
+      items.push({ id: 'keys', label: 'API Keys' });
+    }
+    if (driver.rawRequest) {
+      items.push({ id: 'raw', label: t('REST Console') });
+    }
+    return items;
+  }, [t, isEsLike, isMeili, driver, extDriver]);
 
-        <div className="ndb-spacer" />
+  const handleSelectSubTab = (id: string) => {
+    const next = id as ActiveSearchSubTab;
+    if (next === 'documents') {
+      setExtraSubTab(null);
+      onUpdateTab({ activeSubTab: 'documents' });
+    } else if (next === 'mapping') {
+      setExtraSubTab(null);
+      onUpdateTab({ activeSubTab: 'mapping' });
+      if (!tab.mapping) void onLoadMapping();
+    } else if (next === 'raw') {
+      setExtraSubTab(null);
+      onUpdateTab({ activeSubTab: 'raw' });
+    } else {
+      setExtraSubTab(next);
+      if (next === 'settings') void loadSettings();
+      else if (next === 'stats') void loadStats();
+      else if (next === 'aliases') void loadAliases();
+      else if (next === 'cluster') void loadCluster();
+      else if (next === 'tasks') void loadMeiliTasks();
+      else if (next === 'keys') void loadMeiliKeys();
+    }
+  };
+
+  const clusterNodeRows = useMemo(
+    () =>
+      clusterNodes.map((n) => ({
+        name: String(n.name ?? '—'),
+        ip: String(n.ip ?? '—'),
+        role: String(n['node.role'] ?? '—'),
+        master: String(n.master ?? '—'),
+        heap: String(n['heap.percent'] ?? '—'),
+        ram: String(n['ram.percent'] ?? '—'),
+        cpu: String(n.cpu ?? '—'),
+        load1m: String(n.load_1m ?? '—'),
+      })),
+    [clusterNodes],
+  );
+
+  const meiliTaskRows = useMemo(
+    () =>
+      meiliTasks.map((task, idx) => ({
+        uid: String(task.uid ?? idx),
+        indexUid: String(task.indexUid ?? '—'),
+        type: String(task.type ?? '—'),
+        status: String(task.status ?? '—'),
+        duration: String(task.duration ?? '—'),
+        enqueuedAt: String(task.enqueuedAt ?? '—'),
+      })),
+    [meiliTasks],
+  );
+
+  const meiliKeyRows = useMemo(
+    () =>
+      meiliKeys.map((k) => ({
+        name: String(k.name ?? '(unnamed)'),
+        uid: String(k.uid ?? '—'),
+        actions: Array.isArray(k.actions) ? k.actions.join(', ') : '—',
+        indexes: Array.isArray(k.indexes) ? k.indexes.join(', ') : '—',
+        expiresAt: String(k.expiresAt ?? 'never'),
+      })),
+    [meiliKeys],
+  );
+
+  return (
+    <S.Stack
+      direction="col"
+      layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}
+    >
+      <Toolbar>
+        <S.Badge tone="muted" variant="soft" size="sm">
+          {`${driver.engine} / ${tab.index}`}
+        </S.Badge>
+        <S.Tabs
+          variant="pill"
+          value={activeSubTab}
+          items={subTabItems}
+          onChange={handleSelectSubTab}
+        />
+
+        <Spacer />
 
         {activeSubTab === 'documents' && (
-          <div className="ndb-toolbar-group">
-            <div className="ndb-segmented">
-              <button
-                type="button"
-                className={`ndb-seg-btn${tab.viewMode === 'table' ? ' active is-active' : ''}`}
-                onClick={() => onUpdateTab({ viewMode: 'table' })}
-              >
-                {t('Table')}
-              </button>
-              <button
-                type="button"
-                className={`ndb-seg-btn${tab.viewMode === 'json' ? ' active is-active' : ''}`}
-                onClick={() => onUpdateTab({ viewMode: 'json' })}
-              >
-                {'JSON'}
-              </button>
-            </div>
+          <S.Stack direction="row" align="center" gap={6} wrap>
+            <S.Tabs
+              variant="pill"
+              value={tab.viewMode}
+              items={[
+                { id: 'table', label: t('Table') },
+                { id: 'json', label: 'JSON' },
+              ]}
+              onChange={(id) => onUpdateTab({ viewMode: id as 'table' | 'json' })}
+            />
             {isEsLike && extDriver.profileSearch && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+              <S.Button
+                variant="ghost"
+                size="sm"
                 disabled={busy}
                 onClick={() => void handleProfileSearch()}
               >
                 {'Profile'}
-              </button>
+              </S.Button>
             )}
             {!readOnly && driver.deleteByQuery && (isEsLike || driver.engine === 'solr' || isMeili) && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm ndb-text-danger"
+              <S.Button
+                variant="destructive"
+                size="sm"
                 onClick={() => {
                   setShowDeleteByQuery((v) => !v);
                   setConfirmDeleteByQuery(false);
                 }}
               >
                 {'Truncate / Del Query'}
-              </button>
+              </S.Button>
             )}
             {!readOnly && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+              <S.Button
+                variant="secondary"
+                size="sm"
                 onClick={() => setShowInsert((v) => !v)}
               >
-                <Icon name="plus" />
+                <Icon name="plus" size={13} />
                 {t('Insert')}
-              </button>
+              </S.Button>
             )}
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            <S.Button
+              variant="primary"
+              size="sm"
+              icon="search"
               disabled={tab.loading}
+              loading={tab.loading}
               onClick={() => void onRunSearch({ from: 0 })}
             >
-              <Icon name={tab.loading ? 'loader' : 'play'} />
               {t('Search')}
-            </button>
-          </div>
+            </S.Button>
+          </S.Stack>
         )}
-      </div>
+      </Toolbar>
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 10, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
       {activeSubTab === 'documents' && (
-        <div className="ndb-search-body">
-          <div className="ndb-search-query-bar">
-            <input
-              type="text"
-              className="ndb-input ndb-mono"
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar subtle={false} px={10} py={6} gap={8}>
+            <S.Input
+              type="search"
+              size="sm"
               value={tab.queryText}
               placeholder={queryPlaceholderForEngine(driver.engine)}
-              onChange={(e) => onUpdateTab({ queryText: e.currentTarget.value })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void onRunSearch({ from: 0 });
-              }}
+              layout={{ flex: 1, minWidth: 160 }}
+              onChange={(value) => onUpdateTab({ queryText: value })}
+              onSubmit={() => void onRunSearch({ from: 0 })}
             />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+            <S.Button
+              variant="ghost"
+              size="sm"
               disabled={tab.from <= 0 || tab.loading}
               onClick={() => void onRunSearch({ from: Math.max(0, tab.from - tab.size) })}
             >
               {t('Prev')}
-            </button>
-            <span className="ndb-muted ndb-mono">
+            </S.Button>
+            <S.Text variant="mono" size="xs" tone="muted">
               {`${tab.from + 1}–${Math.min(tab.totalCount, tab.from + tab.documents.length)} / ${tab.totalCount}`}
-            </span>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+            </S.Text>
+            <S.Button
+              variant="ghost"
+              size="sm"
               disabled={tab.from + tab.size >= tab.totalCount || tab.loading}
               onClick={() => void onRunSearch({ from: tab.from + tab.size })}
             >
               {t('Next')}
-            </button>
-          </div>
+            </S.Button>
+          </Toolbar>
 
           {showDeleteByQuery && !readOnly && (
-            <div className="ndb-inline-panel">
-              <div className="ndb-toolbar-group">
-                <strong className="ndb-text-danger">
+            <S.Stack
+              direction="col"
+              gap={8}
+              layout={{ px: 10, py: 8, flexShrink: 0, surface: 'danger-soft', border: 'bottom' }}
+            >
+              <S.Stack direction="row" align="center" gap={8}>
+                <S.Text variant="body" size="sm" weight="semibold" tone="danger">
                   {isEsLike ? '_delete_by_query / Truncate' : 'Truncate / Delete by Query'}
-                </strong>
-                <div className="ndb-spacer" />
+                </S.Text>
+                <Spacer />
                 {!confirmDeleteByQuery ? (
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-secondary ndb-btn-xs ndb-text-danger"
+                  <S.Button
+                    variant="secondary"
+                    size="xs"
                     onClick={() => setConfirmDeleteByQuery(true)}
                   >
                     {'Execute Delete'}
-                  </button>
+                  </S.Button>
                 ) : (
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-danger ndb-btn-xs"
+                  <S.Button
+                    variant="destructive"
+                    size="xs"
                     disabled={busy}
                     onClick={() => void handleDeleteByQuery()}
                   >
                     {'Confirm Delete Matching Docs'}
-                  </button>
+                  </S.Button>
                 )}
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                <S.Button
+                  variant="ghost"
+                  size="xs"
                   onClick={() => {
                     setShowDeleteByQuery(false);
                     setConfirmDeleteByQuery(false);
                   }}
                 >
                   {t('Cancel')}
-                </button>
-              </div>
-              <div className="ndb-inline-editor">
-                <PluginCodeEditor
-                  value={deleteQueryJson}
-                  language="json"
-                  lineNumbers="on"
-                  minimap={false}
-                  height={100}
-                  onChange={(d) => setDeleteQueryJson(d.value)}
-                />
-              </div>
-            </div>
+                </S.Button>
+              </S.Stack>
+              <S.CodeEditor
+                value={deleteQueryJson}
+                language="json"
+                lineNumbers="on"
+                minimap={false}
+                height={100}
+                onChange={(d) => setDeleteQueryJson(d.value)}
+              />
+            </S.Stack>
           )}
 
           {profileOutput !== null && (
-            <div className="ndb-inline-panel">
-              <div className="ndb-toolbar-group">
-                <strong>{'Query _profile Breakdown'}</strong>
-                <div className="ndb-spacer" />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+            <S.Stack
+              direction="col"
+              gap={8}
+              layout={{ px: 10, py: 8, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+            >
+              <S.Stack direction="row" align="center" gap={8}>
+                <S.Text variant="body" size="sm" weight="semibold">
+                  {'Query _profile Breakdown'}
+                </S.Text>
+                <Spacer />
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  title={t('Close')}
                   onClick={() => setProfileOutput(null)}
                 >
-                  <Icon name="x" />
-                </button>
-              </div>
-              <pre className="ndb-code-pre ndb-mono" style={{ maxHeight: '220px', overflow: 'auto' }}>
-                {JSON.stringify(profileOutput, null, 2)}
-              </pre>
-            </div>
+                  <Icon name="x" size={13} />
+                </S.Button>
+              </S.Stack>
+              <CodeBlock code={JSON.stringify(profileOutput, null, 2)} maxHeight={220} />
+            </S.Stack>
           )}
 
           {showInsert && (
-            <div className="ndb-inline-panel">
-              <div className="ndb-toolbar-group">
-                <input
-                  type="text"
-                  className="ndb-input ndb-mono"
+            <S.Stack
+              direction="col"
+              gap={8}
+              layout={{ px: 10, py: 8, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+            >
+              <S.Stack direction="row" align="center" gap={8}>
+                <S.Input
+                  size="sm"
                   placeholder="Optional Document / Point / Row Key ID"
                   value={insertId}
-                  onChange={(e) => setInsertId(e.currentTarget.value)}
+                  onChange={(value) => setInsertId(value)}
+                  layout={{ flex: 1, minWidth: 160 }}
                 />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-sm"
+                <S.Button
+                  variant="primary"
+                  size="sm"
                   disabled={busy}
                   onClick={() => void handleInsert()}
                 >
                   {t('Save')}
-                </button>
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                  onClick={() => setShowInsert(false)}
-                >
+                </S.Button>
+                <S.Button variant="ghost" size="sm" onClick={() => setShowInsert(false)}>
                   {t('Cancel')}
-                </button>
-              </div>
-              <div className="ndb-inline-editor">
-                <PluginCodeEditor
-                  value={insertJson}
-                  language="json"
-                  lineNumbers="on"
-                  minimap={false}
-                  height={140}
-                  onChange={(d) => setInsertJson(d.value)}
-                  onShortcut={onShortcut}
-                />
-              </div>
-            </div>
+                </S.Button>
+              </S.Stack>
+              <S.CodeEditor
+                value={insertJson}
+                language="json"
+                lineNumbers="on"
+                minimap={false}
+                height={140}
+                onChange={(d) => setInsertJson(d.value)}
+                onShortcut={onShortcut}
+              />
+            </S.Stack>
           )}
 
           {tab.viewMode === 'table' ? (
-            <div className="ndb-grid-host">
-              <PluginDataGrid
+            <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+              <S.DataGrid
                 columns={columns}
                 rows={rows}
                 loading={tab.loading}
                 emptyMessage={t('No documents found.')}
+                layout={{ flex: 1, minHeight: 240 }}
                 onShortcut={onShortcut}
               />
-            </div>
+            </S.Stack>
           ) : (
-            <div className="ndb-json-scroll">
-              {tab.documents.map((doc) => (
-                <div key={doc.id} className="ndb-doc-card">
-                  <div className="ndb-doc-card-head">
-                    <span className="ndb-mono">
-                      {`id: ${doc.id}${doc.score !== undefined ? `  score: ${doc.score}` : ''}`}
-                    </span>
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                        disabled={busy}
-                        onClick={() => void handleDeleteDoc(doc.id)}
-                      >
-                        {t('Delete')}
-                      </button>
-                    )}
-                  </div>
-                  <pre className="ndb-code-pre ndb-mono">{JSON.stringify(doc.source, null, 2)}</pre>
-                </div>
-              ))}
-              {tab.documents.length === 0 && (
-                <div className="ndb-empty-center">
-                  <p className="ndb-muted">{t('No documents found.')}</p>
-                </div>
+            <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+              {tab.documents.length > 0 ? (
+                <S.Stack direction="col" gap={8} layout={{ p: 12 }}>
+                  {tab.documents.map((doc) => (
+                    <S.Card key={doc.id} padding={10}>
+                      <S.Stack direction="col" gap={6}>
+                        <S.Stack direction="row" align="center" gap={8}>
+                          <S.Text variant="mono" size="xs" weight="semibold" selectable>
+                            {`id: ${doc.id}${doc.score !== undefined ? `  score: ${doc.score}` : ''}`}
+                          </S.Text>
+                          <Spacer />
+                          {!readOnly && (
+                            <S.Button
+                              variant="destructive"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handleDeleteDoc(doc.id)}
+                            >
+                              {t('Delete')}
+                            </S.Button>
+                          )}
+                        </S.Stack>
+                        <CodeBlock code={JSON.stringify(doc.source, null, 2)} maxHeight={260} />
+                      </S.Stack>
+                    </S.Card>
+                  ))}
+                </S.Stack>
+              ) : (
+                <EmptyBox icon="search" title={t('No documents found.')} />
               )}
-            </div>
+            </S.ScrollArea>
           )}
-        </div>
+        </S.Stack>
       )}
 
       {activeSubTab === 'mapping' && (
-        <div className="ndb-json-scroll">
-          {driver.engine === 'milvus' && !readOnly && extDriver.renameIndex && (
-            <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '6px' }}>
-              <input
-                type="text"
-                className="ndb-mono ndb-input-compact"
-                placeholder="Rename collection to..."
-                value={milvusRenameTo}
-                onChange={(e) => setMilvusRenameTo(e.currentTarget.value)}
-              />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                disabled={busy || !milvusRenameTo.trim()}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await extDriver.renameIndex!(tab.index, milvusRenameTo.trim());
-                    onUpdateTab({ index: milvusRenameTo.trim() });
-                    setMilvusRenameTo('');
-                    onNotify('success', 'Renamed Milvus collection');
-                  } catch (err) {
-                    onNotify('error', err instanceof Error ? err.message : String(err));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                {'Rename Collection'}
-              </button>
-            </div>
-          )}
-          <pre className="ndb-code-pre ndb-mono">
-            {JSON.stringify(tab.mapping ?? {}, null, 2)}
-          </pre>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            {driver.engine === 'milvus' && !readOnly && extDriver.renameIndex && (
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Input
+                  size="xs"
+                  placeholder="Rename collection to..."
+                  value={milvusRenameTo}
+                  onChange={(value) => setMilvusRenameTo(value)}
+                  layout={{ width: 220 }}
+                />
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy || !milvusRenameTo.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await extDriver.renameIndex!(tab.index, milvusRenameTo.trim());
+                      onUpdateTab({ index: milvusRenameTo.trim() });
+                      setMilvusRenameTo('');
+                      onNotify('success', 'Renamed Milvus collection');
+                    } catch (err) {
+                      onNotify('error', err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {'Rename Collection'}
+                </S.Button>
+              </S.Stack>
+            )}
+            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Text variant="mono" size="xs" selectable>
+                {JSON.stringify(tab.mapping ?? {}, null, 2)}
+              </S.Text>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {activeSubTab === 'settings' && (
-        <div className="ndb-search-body">
-          <div className="ndb-inline-row" style={{ padding: '6px 8px', gap: '8px' }}>
-            <strong>{`Index Settings (${tab.index})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadSettings()}>
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar px={10} py={6} gap={8}>
+            <S.Text variant="h3" size="sm" weight="semibold">
+              {`Index Settings (${tab.index})`}
+            </S.Text>
+            <Spacer />
+            <S.Button
+              variant="secondary"
+              size="xs"
+              disabled={busy}
+              onClick={() => void loadSettings()}
+            >
               {t('Refresh')}
-            </button>
+            </S.Button>
             {!readOnly && extDriver.updateIndexSettings && (
-              <button type="button" className="ndb-btn ndb-btn-primary ndb-btn-xs" disabled={busy} onClick={() => void handleSaveSettings()}>
+              <S.Button
+                variant="primary"
+                size="xs"
+                disabled={busy}
+                onClick={() => void handleSaveSettings()}
+              >
                 {'Update Settings'}
-              </button>
+              </S.Button>
             )}
-          </div>
-          <div className="ndb-editor-host">
-            <PluginCodeEditor
+          </Toolbar>
+          <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+            <S.CodeEditor
               value={settingsJson || '{}'}
               language="json"
               readOnly={readOnly}
               lineNumbers="on"
               minimap={false}
               wordWrap="on"
+              layout={{ flex: 1, minHeight: 260 }}
               onChange={(d) => setSettingsJson(d.value)}
               onShortcut={onShortcut}
             />
-          </div>
-        </div>
+          </S.Stack>
+        </S.Stack>
       )}
 
       {activeSubTab === 'stats' && (
-        <div className="ndb-json-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Index Stats (${tab.index})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadStats()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <pre className="ndb-code-pre ndb-mono">{JSON.stringify(statsData ?? {}, null, 2)}</pre>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title={`Index Stats (${tab.index})`}
+              actions={
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void loadStats()}
+                >
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Text variant="mono" size="xs" selectable>
+                {JSON.stringify(statsData ?? {}, null, 2)}
+              </S.Text>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {activeSubTab === 'aliases' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '8px' }}>
-            <strong>{`Aliases for ${tab.index} (${aliasNames.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadAliases()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>Alias</th>
-                {!readOnly && <th>Action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {aliasNames.map((alias) => (
-                <tr key={alias}>
-                  <td className="ndb-mono"><strong>{alias}</strong></td>
-                  {!readOnly && (
-                    <td>
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                        disabled={busy}
-                        onClick={() => void handleRemoveAlias(alias)}
-                      >
-                        {'Remove'}
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-              {aliasNames.length === 0 && (
-                <tr>
-                  <td colSpan={readOnly ? 1 : 2} className="ndb-muted">No aliases assigned to this index.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-          {!readOnly && extDriver.updateIndexAliases && (
-            <div className="ndb-inline-row" style={{ marginTop: '8px', gap: '6px' }}>
-              <input
-                type="text"
-                className="ndb-mono ndb-input-compact"
-                placeholder="new_alias_name"
-                value={newAliasName}
-                onChange={(e) => setNewAliasName(e.currentTarget.value)}
-              />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                disabled={busy || !newAliasName.trim()}
-                onClick={() => void handleAddAlias()}
-              >
-                {'Add Alias'}
-              </button>
-            </div>
-          )}
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title={`Aliases for ${tab.index}`}
+              count={aliasNames.length}
+              actions={
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void loadAliases()}
+                >
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+
+            {aliasNames.length > 0 ? (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col">
+                  {aliasNames.map((alias, idx) => (
+                    <S.Stack
+                      key={alias}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{
+                        px: 12,
+                        py: 8,
+                        border: idx > 0 ? 'top' : 'none',
+                      }}
+                    >
+                      <S.Text variant="mono" size="sm" weight="semibold" selectable>
+                        {alias}
+                      </S.Text>
+                      <Spacer />
+                      {!readOnly && (
+                        <S.Button
+                          variant="destructive"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => void handleRemoveAlias(alias)}
+                        >
+                          {'Remove'}
+                        </S.Button>
+                      )}
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.Box>
+            ) : (
+              <S.Box surface="subtle" border="all" radius="md" layout={{ p: 12 }}>
+                <S.Text variant="caption" size="sm" tone="muted">
+                  {'No aliases assigned to this index.'}
+                </S.Text>
+              </S.Box>
+            )}
+
+            {!readOnly && extDriver.updateIndexAliases && (
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Input
+                  size="xs"
+                  placeholder="new_alias_name"
+                  value={newAliasName}
+                  onChange={(value) => setNewAliasName(value)}
+                  onSubmit={() => void handleAddAlias()}
+                  layout={{ width: 220 }}
+                />
+                <S.Button
+                  variant="primary"
+                  size="xs"
+                  disabled={busy || !newAliasName.trim()}
+                  onClick={() => void handleAddAlias()}
+                >
+                  {'Add Alias'}
+                </S.Button>
+              </S.Stack>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {activeSubTab === 'cluster' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '8px' }}>
-            <strong>{'Cluster Health & Nodes'}</strong>
-            {clusterHealth && (
-              <>
-                <span
-                  className={`ndb-tag ndb-mono ${
-                    clusterHealth.status === 'green'
-                      ? 'ndb-tag-ok'
-                      : clusterHealth.status === 'yellow'
-                        ? 'ndb-tag-warn'
-                        : 'ndb-tag-danger'
-                  }`}
-                >
-                  {String(clusterHealth.status ?? 'unknown')}
-                </span>
-                <span className="ndb-tag ndb-mono">{`nodes: ${String(clusterHealth.number_of_nodes ?? 0)}`}</span>
-                <span className="ndb-tag ndb-mono">{`active_shards: ${String(clusterHealth.active_shards ?? 0)}`}</span>
-                <span className="ndb-tag ndb-mono">{`unassigned: ${String(clusterHealth.unassigned_shards ?? 0)}`}</span>
-              </>
-            )}
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadCluster()}>
-              {t('Refresh')}
-            </button>
-          </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <S.Stack direction="row" align="center" gap={8} wrap>
+              <S.Text variant="h3" size="sm" weight="semibold">
+                {'Cluster Health & Nodes'}
+              </S.Text>
+              {clusterHealth && (
+                <>
+                  <S.Badge
+                    tone={
+                      clusterHealth.status === 'green'
+                        ? 'success'
+                        : clusterHealth.status === 'yellow'
+                          ? 'warning'
+                          : 'danger'
+                    }
+                    variant="soft"
+                    size="xs"
+                  >
+                    {String(clusterHealth.status ?? 'unknown')}
+                  </S.Badge>
+                  <S.Badge tone="muted" variant="outline" size="xs">
+                    {`nodes: ${String(clusterHealth.number_of_nodes ?? 0)}`}
+                  </S.Badge>
+                  <S.Badge tone="muted" variant="outline" size="xs">
+                    {`active_shards: ${String(clusterHealth.active_shards ?? 0)}`}
+                  </S.Badge>
+                  <S.Badge tone="muted" variant="outline" size="xs">
+                    {`unassigned: ${String(clusterHealth.unassigned_shards ?? 0)}`}
+                  </S.Badge>
+                </>
+              )}
+              <Spacer />
+              <S.Button
+                variant="secondary"
+                size="xs"
+                disabled={busy}
+                onClick={() => void loadCluster()}
+              >
+                {t('Refresh')}
+              </S.Button>
+            </S.Stack>
 
-          {clusterNodes.length > 0 && (
-            <table className="ndb-table" style={{ marginBottom: '10px' }}>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>IP</th>
-                  <th>Role</th>
-                  <th>Master</th>
-                  <th>Heap %</th>
-                  <th>RAM %</th>
-                  <th>CPU</th>
-                  <th>Load 1m</th>
-                </tr>
-              </thead>
-              <tbody>
-                {clusterNodes.map((n, idx) => (
-                  <tr key={String(n.name ?? idx)}>
-                    <td className="ndb-mono"><strong>{String(n.name ?? '—')}</strong></td>
-                    <td className="ndb-mono">{String(n.ip ?? '—')}</td>
-                    <td className="ndb-mono">{String(n['node.role'] ?? '—')}</td>
-                    <td className="ndb-mono">{String(n.master ?? '—')}</td>
-                    <td className="ndb-mono">{String(n['heap.percent'] ?? '—')}</td>
-                    <td className="ndb-mono">{String(n['ram.percent'] ?? '—')}</td>
-                    <td className="ndb-mono">{String(n.cpu ?? '—')}</td>
-                    <td className="ndb-mono">{String(n.load_1m ?? '—')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <pre className="ndb-code-pre ndb-mono">{JSON.stringify(clusterHealth ?? {}, null, 2)}</pre>
-        </div>
+            {clusterNodeRows.length > 0 && (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Table
+                  compact
+                  striped
+                  columns={[
+                    { key: 'name', label: 'Name' },
+                    { key: 'ip', label: 'IP' },
+                    { key: 'role', label: 'Role' },
+                    { key: 'master', label: 'Master' },
+                    { key: 'heap', label: 'Heap %' },
+                    { key: 'ram', label: 'RAM %' },
+                    { key: 'cpu', label: 'CPU' },
+                    { key: 'load1m', label: 'Load 1m' },
+                  ]}
+                  rows={clusterNodeRows}
+                />
+              </S.Box>
+            )}
+
+            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Text variant="mono" size="xs" selectable>
+                {JSON.stringify(clusterHealth ?? {}, null, 2)}
+              </S.Text>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {activeSubTab === 'tasks' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Meilisearch Tasks (${meiliTasks.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadMeiliTasks()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>UID</th>
-                <th>Index</th>
-                <th>Type</th>
-                <th>Status</th>
-                <th>Duration</th>
-                <th>Enqueued At</th>
-              </tr>
-            </thead>
-            <tbody>
-              {meiliTasks.map((task, idx) => (
-                <tr key={String(task.uid ?? idx)}>
-                  <td className="ndb-mono">{String(task.uid ?? idx)}</td>
-                  <td className="ndb-mono">{String(task.indexUid ?? '—')}</td>
-                  <td className="ndb-mono">{String(task.type ?? '—')}</td>
-                  <td>
-                    <span className={`ndb-tag ndb-mono ${task.status === 'succeeded' ? 'ndb-tag-ok' : task.status === 'failed' ? 'ndb-tag-danger' : 'ndb-tag-warn'}`}>
-                      {String(task.status ?? '—')}
-                    </span>
-                  </td>
-                  <td className="ndb-mono ndb-muted">{String(task.duration ?? '—')}</td>
-                  <td className="ndb-mono ndb-muted">{String(task.enqueuedAt ?? '—')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Meilisearch Tasks"
+              count={meiliTasks.length}
+              actions={
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void loadMeiliTasks()}
+                >
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Table
+                compact
+                striped
+                columns={[
+                  { key: 'uid', label: 'UID' },
+                  { key: 'indexUid', label: 'Index' },
+                  { key: 'type', label: 'Type' },
+                  { key: 'status', label: 'Status' },
+                  { key: 'duration', label: 'Duration' },
+                  { key: 'enqueuedAt', label: 'Enqueued At' },
+                ]}
+                rows={meiliTaskRows}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {activeSubTab === 'keys' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Meilisearch API Keys (${meiliKeys.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadMeiliKeys()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>UID</th>
-                <th>Actions</th>
-                <th>Indexes</th>
-                <th>Expires</th>
-              </tr>
-            </thead>
-            <tbody>
-              {meiliKeys.map((k, idx) => (
-                <tr key={String(k.uid ?? idx)}>
-                  <td className="ndb-mono"><strong>{String(k.name ?? '(unnamed)')}</strong></td>
-                  <td className="ndb-mono">{String(k.uid ?? '—')}</td>
-                  <td className="ndb-mono">{Array.isArray(k.actions) ? k.actions.join(', ') : '—'}</td>
-                  <td className="ndb-mono">{Array.isArray(k.indexes) ? k.indexes.join(', ') : '—'}</td>
-                  <td className="ndb-mono ndb-muted">{String(k.expiresAt ?? 'never')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Meilisearch API Keys"
+              count={meiliKeys.length}
+              actions={
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => void loadMeiliKeys()}
+                >
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Table
+                compact
+                striped
+                columns={[
+                  { key: 'name', label: 'Name' },
+                  { key: 'uid', label: 'UID' },
+                  { key: 'actions', label: 'Actions' },
+                  { key: 'indexes', label: 'Indexes' },
+                  { key: 'expiresAt', label: 'Expires' },
+                ]}
+                rows={meiliKeyRows}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {activeSubTab === 'raw' && (
-        <div className="ndb-search-body">
-          <div className="ndb-search-query-bar">
-            <select
-              className="ndb-select"
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar subtle={false} px={10} py={6} gap={8}>
+            <S.Select
+              size="sm"
               value={rawMethod}
-              onChange={(e) => setRawMethod(e.currentTarget.value as 'GET' | 'POST' | 'PUT' | 'DELETE')}
-            >
-              <option value="GET">GET</option>
-              <option value="POST">POST</option>
-              <option value="PUT">PUT</option>
-              <option value="DELETE">DELETE</option>
-            </select>
-            <input
-              type="text"
-              className="ndb-input ndb-mono"
+              options={HTTP_METHOD_OPTIONS}
+              onChange={(value) => setRawMethod(value as 'GET' | 'POST' | 'PUT' | 'DELETE')}
+              layout={{ width: 100 }}
+            />
+            <S.Input
+              size="sm"
               value={rawPath}
               placeholder="/_cluster/health"
-              onChange={(e) => setRawPath(e.currentTarget.value)}
+              layout={{ flex: 1, minWidth: 160 }}
+              onChange={(value) => setRawPath(value)}
+              onSubmit={() => void handleRawRequest()}
             />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            <S.Button
+              variant="primary"
+              size="sm"
               disabled={busy}
               onClick={() => void handleRawRequest()}
             >
               {t('Send')}
-            </button>
-          </div>
-          <div className="ndb-inline-editor">
-            <PluginCodeEditor
+            </S.Button>
+          </Toolbar>
+          <S.Box border="bottom" layout={{ flexShrink: 0 }}>
+            <S.CodeEditor
               value={rawBody}
               language="json"
               lineNumbers="on"
@@ -1057,27 +1122,50 @@ export function SearchWorkbenchTab({
               onChange={(d) => setRawBody(d.value)}
               onShortcut={onShortcut}
             />
-          </div>
-          <div className="ndb-json-scroll">
+          </S.Box>
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
             {rawResult ? (
-              <pre className="ndb-code-pre ndb-mono">
-                {`HTTP ${rawResult.status}\n\n${rawResult.body}`}
-              </pre>
+              <S.Box layout={{ p: 12 }}>
+                <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                  <S.Text variant="mono" size="xs" selectable>
+                    {`HTTP ${rawResult.status}\n\n${rawResult.body}`}
+                  </S.Text>
+                </S.Box>
+              </S.Box>
             ) : (
-              <div className="ndb-empty-center">
-                <p className="ndb-muted">{t('Send a REST request to inspect the raw response.')}</p>
-              </div>
+              <EmptyBox
+                icon="file-code"
+                title={t('REST Console')}
+                description={t('Send a REST request to inspect the raw response.')}
+              />
             )}
-          </div>
-        </div>
+          </S.ScrollArea>
+        </S.Stack>
       )}
 
-      <div className="ndb-result-strip ndb-mono">
-        <span>{`${tab.documents.length} / ${tab.totalCount} docs`}</span>
-        <span>{`${tab.executionMs} ms`}</span>
-        <span className="ndb-spacer" />
-        <span className="ndb-muted">{driver.serverVersion}</span>
-      </div>
-    </div>
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={12}
+        layout={{
+          px: 12,
+          py: 6,
+          flexShrink: 0,
+          surface: 'subtle',
+          border: 'top',
+        }}
+      >
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.documents.length} / ${tab.totalCount} docs`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.executionMs} ms`}
+        </S.Text>
+        <Spacer />
+        <S.Text variant="mono" size="xs" tone="muted">
+          {driver.serverVersion}
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

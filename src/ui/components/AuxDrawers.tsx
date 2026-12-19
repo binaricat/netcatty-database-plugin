@@ -1,5 +1,5 @@
 /**
- * Harmonious `AsidePanel`-style docked right drawers (v0.3.0 — never destroying active tabs):
+ * Harmonious `DrawerShell`-based docked right drawers (SDK v2 — never destroying active tabs):
  * - AI SQL Assistant (`context.ai` via `DraftStream`, supports 1-click Fix with AI pre-fill)
  * - Query History & Saved Snippets
  * - Cell & Row Inspector (Monaco JSON/text editor)
@@ -7,13 +7,13 @@
  * - Destructive SQL Confirmation Drawer (P0-2)
  * - SQL Parameter Binding Prompt Drawer (P0-6)
  * - Import Data Wizard (CSV / JSON / SQL / XLSX via `ui.openFile` + column mapping)
- * - Create Table Designer (Columns with Default/Unique/AutoInc/Comment + Foreign Keys + CHECK constraints)
+ * - Create Table Designer (Columns with Default/Unique/AutoInc/Comment + Foreign Keys)
  * - Create MongoDB Collection Drawer
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as S from '@netcatty/plugin-sdk/semantic';
 import type { PluginContext } from '@netcatty/plugin-sdk';
-import { PluginCodeEditor } from '@netcatty/plugin-sdk/host-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../Icon';
 import { DraftStream, extractSqlDraft } from '../../domain';
 import { dialectSupportsAutoIncrement } from '../../drivers/sqlDialect';
@@ -33,6 +33,15 @@ import {
   importXlsx,
   type ImportedTableData,
 } from '../../sql/index';
+import {
+  CodeBlock,
+  DrawerShell,
+  EmptyBox,
+  FormField,
+  SectionHeader,
+  Spacer,
+  StatusBanner,
+} from '../semanticKit';
 import { engineToMonacoLanguage, engineToSqlDialect, schemaCacheKey } from '../sessionManager';
 import { executeTableImport } from '../tableImport';
 import type {
@@ -151,98 +160,69 @@ export function AiAssistantDrawer({
   }, [output, mode]);
 
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={t('AI SQL Assistant')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="sparkles" />
-          <div>
-            <h2>{t('AI SQL Assistant')}</h2>
-            <p className="ndb-drawer-subtitle">
-              {modelName || (session ? `${session.connection.name} · ${session.activeSchema || session.activeDatabase}` : 'Schema-aware SQL drafting')}
-            </p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('AI SQL Assistant')}
+      subtitle={
+        modelName ||
+        (session
+          ? `${session.connection.name} · ${session.activeSchema || session.activeDatabase}`
+          : 'Schema-aware SQL drafting')
+      }
+      icon="sparkles"
+      width={480}
+      onClose={onClose}
+      closeLabel={t('Close')}
+    >
+      <S.Tabs
+        variant="pill"
+        value={mode}
+        items={[
+          { id: 'generate', label: t('Generate') },
+          { id: 'explain', label: t('Explain') },
+          { id: 'optimize', label: t('Optimize') },
+          { id: 'fix', label: t('Fix Error') },
+        ]}
+        onChange={(id) => setMode(id as typeof mode)}
+      />
 
-      <div className="ndb-drawer-body ndb-form-body">
-        <div className="ndb-pill-tabs">
-          {(
-            [
-              ['generate', t('Generate')],
-              ['explain', t('Explain')],
-              ['optimize', t('Optimize')],
-              ['fix', t('Fix Error')],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`ndb-pill-tab ${mode === id ? 'is-active' : ''}`}
-              onClick={() => setMode(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      <S.Stack
+        direction="col"
+        gap={8}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+      >
+        <S.Textarea
+          rows={4}
+          placeholder={
+            mode === 'generate'
+              ? 'Describe the query you need, e.g. Top 10 customers by total order amount in the last 30 days...'
+              : 'Additional instructions (optional), e.g. Focus on index usage or explain error message...'
+          }
+          value={prompt}
+          onChange={(val) => setPrompt(val)}
+        />
+        <S.Stack direction="row" align="center" gap={6} wrap>
+          {extractedSql && (
+            <S.Button variant="secondary" size="sm" onClick={() => onInsertSql(extractedSql)}>
+              <Icon name="arrow-right" size={13} />
+              {t('Insert into Editor')}
+            </S.Button>
+          )}
+          <Spacer />
+          {running && (
+            <S.Button variant="secondary" size="sm" onClick={handleStop}>
+              {t('Stop')}
+            </S.Button>
+          )}
+          <S.Button variant="primary" size="sm" icon="sparkles" disabled={running} loading={running} onClick={() => void handleRun()}>
+            {running ? t('Generating...') : t('Run Assistant')}
+          </S.Button>
+        </S.Stack>
+      </S.Stack>
 
-        <div className="ndb-ai-composer">
-          <textarea
-            className="ndb-ai-textarea"
-            rows={4}
-            aria-label={mode === 'generate' ? 'Describe the query you need' : 'Additional instructions (optional)'}
-            placeholder={
-              mode === 'generate'
-                ? 'Describe the query you need, e.g. Top 10 customers by total order amount in the last 30 days...'
-                : 'Additional instructions (optional), e.g. Focus on index usage or explain error message...'
-            }
-            value={prompt}
-            onChange={(e) => setPrompt(e.currentTarget.value)}
-          />
-          <div className="ndb-ai-composer-bar">
-            {extractedSql && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                onClick={() => onInsertSql(extractedSql)}
-              >
-                <Icon name="arrow-right" />
-                {t('Insert into Editor')}
-              </button>
-            )}
-            {running && (
-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={handleStop}>
-                {t('Stop')}
-              </button>
-            )}
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
-              disabled={running}
-              onClick={() => void handleRun()}
-            >
-              <Icon name={running ? 'loader' : 'sparkles'} />
-              {running ? t('Generating...') : t('Run Assistant')}
-            </button>
-          </div>
-        </div>
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
 
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {output && (
-          <div className="ndb-ai-output">
-            <pre className="ndb-mono">{output}</pre>
-          </div>
-        )}
-      </div>
-    </aside>
+      {output && <CodeBlock code={output} maxHeight={380} />}
+    </DrawerShell>
   );
 }
 
@@ -303,171 +283,165 @@ export function HistorySnippetsDrawer({
     [snippets, q],
   );
 
+  const handleSaveNewSnippet = () => {
+    if (!snipTitle.trim() || !snipSql.trim()) return;
+    const tags = snipTags.split(',').map((s) => s.trim()).filter(Boolean);
+    onSaveSnippet(snipTitle.trim(), snipSql.trim(), tags);
+    setSnipTitle('');
+    setSnipTags('');
+  };
+
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={t('Query History & Snippets')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="book-open" />
-          <div>
-            <h2>{t('Query History & Snippets')}</h2>
-            <p className="ndb-drawer-subtitle">{`${history.length} executed · ${snippets.length} saved`}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Query History & Snippets')}
+      subtitle={`${history.length} executed · ${snippets.length} saved`}
+      icon="book-open"
+      width={480}
+      onClose={onClose}
+      closeLabel={t('Close')}
+    >
+      <S.Stack direction="row" align="center" gap={8}>
+        <S.Tabs
+          variant="pill"
+          value={tab}
+          items={[
+            { id: 'history', label: t('History'), badge: history.length },
+            { id: 'snippets', label: t('Snippets'), badge: snippets.length },
+          ]}
+          onChange={(id) => setTab(id as 'history' | 'snippets')}
+        />
+        <Spacer />
+        {tab === 'history' && history.length > 0 && (
+          <S.Button variant="ghost" size="xs" onClick={onClearHistory}>
+            {t('Clear')}
+          </S.Button>
+        )}
+      </S.Stack>
 
-      <div className="ndb-drawer-body ndb-form-body">
-        <div className="ndb-inline-row">
-          <div className="ndb-segmented">
-            <button type="button" className={tab === 'history' ? 'is-active' : ''} onClick={() => setTab('history')}>
-              {`${t('History')} (${history.length})`}
-            </button>
-            <button type="button" className={tab === 'snippets' ? 'is-active' : ''} onClick={() => setTab('snippets')}>
-              {`${t('Snippets')} (${snippets.length})`}
-            </button>
-          </div>
-          <div className="ndb-spacer" />
-          {tab === 'history' && history.length > 0 && (
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={onClearHistory}>
-              {t('Clear')}
-            </button>
-          )}
-        </div>
+      <S.Input
+        type="search"
+        size="sm"
+        placeholder="Search SQL..."
+        value={search}
+        onChange={(val) => setSearch(val)}
+        layout={{ width: '100%' }}
+      />
 
-        <div className="ndb-picker-search">
-          <Icon name="search" />
-          <input
-            type="text"
-            placeholder="Search SQL..."
-            value={search}
-            onChange={(e) => setSearch(e.currentTarget.value)}
-          />
-        </div>
-
-        {tab === 'snippets' && (
-          <form
-            className="ndb-section-box"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!snipTitle.trim() || !snipSql.trim()) return;
-              const tags = snipTags.split(',').map((s) => s.trim()).filter(Boolean);
-              onSaveSnippet(snipTitle.trim(), snipSql.trim(), tags);
-              setSnipTitle('');
-              setSnipTags('');
-            }}
-          >
-            <strong>{`Save New Snippet (${currentDialect})`}</strong>
-            <div className="ndb-form-grid">
-              <input
-                type="text"
-                placeholder="Snippet title"
-                value={snipTitle}
-                onChange={(e) => setSnipTitle(e.currentTarget.value)}
-              />
-              <input
-                type="text"
-                placeholder="tags, comma-separated"
-                value={snipTags}
-                onChange={(e) => setSnipTags(e.currentTarget.value)}
-              />
-            </div>
-            <textarea
-              rows={3}
-              className="ndb-mono"
-              placeholder="SELECT ..."
-              value={snipSql}
-              onChange={(e) => setSnipSql(e.currentTarget.value)}
+      {tab === 'snippets' && (
+        <S.Stack
+          direction="col"
+          gap={8}
+          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+        >
+          <S.Text variant="h3" size="sm" weight="semibold">
+            {`Save New Snippet (${currentDialect})`}
+          </S.Text>
+          <S.Grid columns={2} gap={8}>
+            <S.Input
+              size="xs"
+              placeholder="Snippet title"
+              value={snipTitle}
+              onChange={(val) => setSnipTitle(val)}
+              onSubmit={handleSaveNewSnippet}
             />
-            <button
-              type="submit"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            <S.Input
+              size="xs"
+              placeholder="tags, comma-separated"
+              value={snipTags}
+              onChange={(val) => setSnipTags(val)}
+              onSubmit={handleSaveNewSnippet}
+            />
+          </S.Grid>
+          <S.Textarea
+            rows={3}
+            placeholder="SELECT ..."
+            value={snipSql}
+            onChange={(val) => setSnipSql(val)}
+          />
+          <S.Stack direction="row" justify="end">
+            <S.Button
+              variant="primary"
+              size="sm"
               disabled={!snipTitle.trim() || !snipSql.trim()}
+              onClick={handleSaveNewSnippet}
             >
               Save Snippet
-            </button>
-          </form>
-        )}
+            </S.Button>
+          </S.Stack>
+        </S.Stack>
+      )}
 
-        <div className="ndb-card-list">
-          {tab === 'history' ? (
-            filteredHistory.length === 0 ? (
-              <p className="ndb-tree-empty">{t('No results')}</p>
-            ) : (
-              filteredHistory.map((item) => (
-                <div key={item.id} className="ndb-history-card">
-                  <div className="ndb-history-meta">
-                    <span className={item.success ? 'ndb-tag ndb-tag-ok' : 'ndb-tag ndb-tag-danger'}>
-                      {item.success ? 'OK' : 'ERR'}
-                    </span>
-                    <span className="ndb-muted">{item.connectionName}</span>
-                    <span className="ndb-mono ndb-muted">{`${item.executionMs} ms · ${item.rowCount} rows`}</span>
-                    <span className="ndb-spacer" />
-                    <span className="ndb-muted">{new Date(item.executedAt).toLocaleTimeString()}</span>
-                  </div>
-                  <pre className="ndb-history-sql ndb-mono">{item.sql.slice(0, 240)}</pre>
-                  <div className="ndb-inline-row">
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                      onClick={() => onInsertSql(item.sql)}
-                    >
-                      {t('Insert into Editor')}
-                    </button>
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                      onClick={() => onOpenNewQuery(item.sql)}
-                    >
-                      {t('New Query')}
-                    </button>
-                  </div>
-                </div>
-              ))
-            )
-          ) : filteredSnippets.length === 0 ? (
-            <p className="ndb-tree-empty">No saved snippets yet.</p>
+      <S.Stack direction="col" gap={8}>
+        {tab === 'history' ? (
+          filteredHistory.length === 0 ? (
+            <EmptyBox icon="history" title={t('No results')} />
           ) : (
-            filteredSnippets.map((snip) => (
-              <div key={snip.id} className="ndb-history-card">
-                <div className="ndb-history-meta">
-                  <strong>{snip.title}</strong>
-                  {snip.tags.map((tag) => (
-                    <span key={tag} className="ndb-tag">{tag}</span>
-                  ))}
-                  <span className="ndb-spacer" />
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                    onClick={() => onDeleteSnippet(snip.id)}
-                  >
-                    {t('Delete')}
-                  </button>
-                </div>
-                <pre className="ndb-history-sql ndb-mono">{snip.sql.slice(0, 260)}</pre>
-                <div className="ndb-inline-row">
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                    onClick={() => onInsertSql(snip.sql)}
-                  >
-                    {t('Insert into Editor')}
-                  </button>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                    onClick={() => onOpenNewQuery(snip.sql)}
-                  >
-                    {t('New Query')}
-                  </button>
-                </div>
-              </div>
+            filteredHistory.map((item) => (
+              <S.Card key={item.id} padding={10}>
+                <S.Stack direction="col" gap={8}>
+                  <S.Stack direction="row" align="center" gap={6} wrap>
+                    <S.Badge tone={item.success ? 'success' : 'danger'} variant="soft" size="xs">
+                      {item.success ? 'OK' : 'ERR'}
+                    </S.Badge>
+                    <S.Text variant="caption" tone="muted" size="xs">
+                      {item.connectionName}
+                    </S.Text>
+                    <S.Text variant="mono" tone="muted" size="xs">
+                      {`${item.executionMs} ms · ${item.rowCount} rows`}
+                    </S.Text>
+                    <Spacer />
+                    <S.Text variant="caption" tone="muted" size="xs">
+                      {new Date(item.executedAt).toLocaleTimeString()}
+                    </S.Text>
+                  </S.Stack>
+                  <CodeBlock code={item.sql.slice(0, 240)} maxHeight={120} />
+                  <S.Stack direction="row" align="center" gap={6}>
+                    <S.Button variant="secondary" size="xs" onClick={() => onInsertSql(item.sql)}>
+                      {t('Insert into Editor')}
+                    </S.Button>
+                    <S.Button variant="ghost" size="xs" onClick={() => onOpenNewQuery(item.sql)}>
+                      {t('New Query')}
+                    </S.Button>
+                  </S.Stack>
+                </S.Stack>
+              </S.Card>
             ))
-          )}
-        </div>
-      </div>
-    </aside>
+          )
+        ) : filteredSnippets.length === 0 ? (
+          <EmptyBox icon="book-open" title="No saved snippets yet." />
+        ) : (
+          filteredSnippets.map((snip) => (
+            <S.Card key={snip.id} padding={10}>
+              <S.Stack direction="col" gap={8}>
+                <S.Stack direction="row" align="center" gap={6} wrap>
+                  <S.Text variant="body" size="sm" weight="semibold">
+                    {snip.title}
+                  </S.Text>
+                  {snip.tags.map((tag) => (
+                    <S.Badge key={tag} tone="muted" variant="soft" size="xs">
+                      {tag}
+                    </S.Badge>
+                  ))}
+                  <Spacer />
+                  <S.Button variant="destructive" size="xs" onClick={() => onDeleteSnippet(snip.id)}>
+                    {t('Delete')}
+                  </S.Button>
+                </S.Stack>
+                <CodeBlock code={snip.sql.slice(0, 260)} maxHeight={120} />
+                <S.Stack direction="row" align="center" gap={6}>
+                  <S.Button variant="secondary" size="xs" onClick={() => onInsertSql(snip.sql)}>
+                    {t('Insert into Editor')}
+                  </S.Button>
+                  <S.Button variant="ghost" size="xs" onClick={() => onOpenNewQuery(snip.sql)}>
+                    {t('New Query')}
+                  </S.Button>
+                </S.Stack>
+              </S.Stack>
+            </S.Card>
+          ))
+        )}
+      </S.Stack>
+    </DrawerShell>
   );
 }
 
@@ -513,7 +487,6 @@ export function CellInspectorDrawer({
     typeof target.value === 'object' ||
     (draft.trim().startsWith('{') && draft.trim().endsWith('}')) ||
     (draft.trim().startsWith('[') && draft.trim().endsWith(']'));
-  const isXml = !isJson && draft.trim().startsWith('<') && draft.trim().endsWith('>');
 
   const hexDump = useMemo(() => {
     const bytes =
@@ -534,96 +507,86 @@ export function CellInspectorDrawer({
   }, [target.value, draft, isNull]);
 
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={t('Cell & Row Inspector')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="eye" />
-          <div>
-            <h2>{t('Cell & Row Inspector')}</h2>
-            <p className="ndb-drawer-subtitle ndb-mono">{`Row #${target.rowIndex + 1} · ${target.colName}`}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
-
-      <div className="ndb-drawer-body ndb-drawer-editor-body">
-        <div className="ndb-inline-row">
-          <div className="ndb-segmented">
-            <button type="button" className={viewMode === 'cell' ? 'is-active' : ''} onClick={() => setViewMode('cell')}>
-              Cell Value
-            </button>
-            <button type="button" className={viewMode === 'hex' ? 'is-active' : ''} onClick={() => setViewMode('hex')}>
-              Hex / Binary
-            </button>
-            <button type="button" className={viewMode === 'row' ? 'is-active' : ''} onClick={() => setViewMode('row')}>
-              Full Row JSON
-            </button>
-          </div>
-          <div className="ndb-spacer" />
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-            onClick={() =>
-              onCopy(
-                viewMode === 'cell' ? (isNull ? 'NULL' : draft) : viewMode === 'hex' ? hexDump : rowJson,
-                target.colName,
-              )
-            }
-          >
-            {t('Copy')}
-          </button>
-        </div>
-
-        <div className="ndb-editor-host ndb-drawer-monaco">
-          {viewMode === 'cell' ? (
-            <PluginCodeEditor
-              value={isNull ? '' : draft}
-              language={isJson ? 'json' : 'plaintext'}
-              readOnly={!target.editable}
-              wordWrap="on"
-              placeholder={isNull ? 'NULL' : undefined}
-              onChange={({ value }) => {
-                setIsNull(false);
-                setDraft(value);
-              }}
-            />
-          ) : viewMode === 'hex' ? (
-            <PluginCodeEditor value={hexDump} language="plaintext" readOnly wordWrap="off" />
-          ) : (
-            <PluginCodeEditor value={rowJson} language="json" readOnly wordWrap="on" />
-          )}
-        </div>
-      </div>
-
-      {viewMode === 'cell' && target.editable && onSaveCell && (
-        <footer className="ndb-drawer-footer">
-          <label className="ndb-checkbox-row">
-            <input
-              type="checkbox"
+    <DrawerShell
+      title={t('Cell & Row Inspector')}
+      subtitle={`Row #${target.rowIndex + 1} · ${target.colName}`}
+      icon="eye"
+      width={500}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        viewMode === 'cell' && target.editable && onSaveCell ? (
+          <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+            <S.Checkbox
               checked={isNull}
-              onChange={(e) => setIsNull(e.currentTarget.checked)}
+              label="NULL"
+              onChange={(checked) => setIsNull(checked)}
             />
-            <span>NULL</span>
-          </label>
-          <div className="ndb-spacer" />
-          <button type="button" className="ndb-btn ndb-btn-secondary" onClick={onClose}>
-            {t('Cancel')}
-          </button>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary"
-            onClick={() => {
-              onSaveCell(target.rowIndex, target.colName, draft, isNull);
-              onClose();
+            <Spacer />
+            <S.Button variant="secondary" size="sm" onClick={onClose}>
+              {t('Cancel')}
+            </S.Button>
+            <S.Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                onSaveCell(target.rowIndex, target.colName, draft, isNull);
+                onClose();
+              }}
+            >
+              Apply to Cell
+            </S.Button>
+          </S.Stack>
+        ) : undefined
+      }
+    >
+      <S.Stack direction="row" align="center" gap={8}>
+        <S.Tabs
+          variant="pill"
+          value={viewMode}
+          items={[
+            { id: 'cell', label: 'Cell Value' },
+            { id: 'hex', label: 'Hex / Binary' },
+            { id: 'row', label: 'Full Row JSON' },
+          ]}
+          onChange={(id) => setViewMode(id as 'cell' | 'hex' | 'row')}
+        />
+        <Spacer />
+        <S.Button
+          variant="ghost"
+          size="xs"
+          onClick={() =>
+            onCopy(
+              viewMode === 'cell' ? (isNull ? 'NULL' : draft) : viewMode === 'hex' ? hexDump : rowJson,
+              target.colName,
+            )
+          }
+        >
+          {t('Copy')}
+        </S.Button>
+      </S.Stack>
+
+      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 360 }}>
+        {viewMode === 'cell' ? (
+          <S.CodeEditor
+            value={isNull ? '' : draft}
+            language={isJson ? 'json' : 'plaintext'}
+            readOnly={!target.editable}
+            wordWrap="on"
+            placeholder={isNull ? 'NULL' : undefined}
+            height={380}
+            onChange={({ value }) => {
+              setIsNull(false);
+              setDraft(value);
             }}
-          >
-            Apply to Cell
-          </button>
-        </footer>
-      )}
-    </aside>
+          />
+        ) : viewMode === 'hex' ? (
+          <S.CodeEditor value={hexDump} language="plaintext" readOnly wordWrap="off" height={380} />
+        ) : (
+          <S.CodeEditor value={rowJson} language="json" readOnly wordWrap="on" height={380} />
+        )}
+      </S.Box>
+    </DrawerShell>
   );
 }
 
@@ -647,68 +610,52 @@ export function SqlPreviewDrawer({
   const lang = target.dialect === 'postgres' ? 'pgsql' : target.dialect === 'mysql' ? 'mysql' : 'sql';
 
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={target.title}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="file-code" />
-          <div>
-            <h2>{target.title}</h2>
-            {target.subtitle && <p className="ndb-drawer-subtitle">{target.subtitle}</p>}
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
-
-      <div className="ndb-drawer-body ndb-drawer-editor-body">
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error}</span>
-          </div>
-        )}
-        <div className="ndb-editor-host ndb-drawer-monaco">
-          <PluginCodeEditor value={target.sql} language={lang} readOnly wordWrap="on" />
-        </div>
-      </div>
-
-      <footer className="ndb-drawer-footer">
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-secondary"
-          onClick={() => onCopy(target.sql, target.title)}
-        >
-          {`${t('Copy')} SQL`}
-        </button>
-        <div className="ndb-spacer" />
-        <button type="button" className="ndb-btn ndb-btn-ghost" onClick={onClose}>
-          {t('Close')}
-        </button>
-        {target.onConfirm && (
-          <button
-            type="button"
-            className={`ndb-btn ${target.danger ? 'ndb-btn-danger' : 'ndb-btn-primary'}`}
-            disabled={applying}
-            onClick={async () => {
-              setApplying(true);
-              setError(null);
-              try {
-                await target.onConfirm!();
-                onClose();
-              } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
-              } finally {
-                setApplying(false);
-              }
-            }}
-          >
-            <Icon name={applying ? 'loader' : 'check'} />
-            {target.confirmLabel || t('Commit')}
-          </button>
-        )}
-      </footer>
-    </aside>
+    <DrawerShell
+      title={target.title}
+      subtitle={target.subtitle}
+      icon="file-code"
+      width={500}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <S.Button variant="secondary" size="sm" onClick={() => onCopy(target.sql, target.title)}>
+            {`${t('Copy')} SQL`}
+          </S.Button>
+          <Spacer />
+          <S.Button variant="ghost" size="sm" onClick={onClose}>
+            {t('Close')}
+          </S.Button>
+          {target.onConfirm && (
+            <S.Button
+              variant={target.danger ? 'destructive' : 'primary'}
+              size="sm"
+              disabled={applying}
+              onClick={async () => {
+                setApplying(true);
+                setError(null);
+                try {
+                  await target.onConfirm!();
+                  onClose();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setApplying(false);
+                }
+              }}
+            >
+              <Icon name={applying ? 'loader' : 'check'} size={13} />
+              {target.confirmLabel || t('Commit')}
+            </S.Button>
+          )}
+        </S.Stack>
+      }
+    >
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
+      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 380 }}>
+        <S.CodeEditor value={target.sql} language={lang} readOnly wordWrap="on" height={400} />
+      </S.Box>
+    </DrawerShell>
   );
 }
 
@@ -730,71 +677,63 @@ export function ConfirmSqlDrawer({
   const lang = target.dialect === 'postgres' ? 'pgsql' : target.dialect === 'mysql' ? 'mysql' : 'sql';
 
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={t('Destructive SQL Warning')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="alert-circle" />
-          <div>
-            <h2>{t('Destructive SQL Warning')}</h2>
-            <p className="ndb-drawer-subtitle">{target.title}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Destructive SQL Warning')}
+      subtitle={target.title}
+      icon="alert-circle"
+      width={500}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <Spacer />
+          <S.Button variant="secondary" size="sm" onClick={onClose}>
+            {t('Cancel')}
+          </S.Button>
+          <S.Button
+            variant="destructive"
+            size="sm"
+            disabled={running}
+            onClick={async () => {
+              setRunning(true);
+              setError(null);
+              try {
+                await target.onConfirm();
+                onClose();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setRunning(false);
+              }
+            }}
+          >
+            <Icon name={running ? 'loader' : 'play'} size={13} />
+            {t('Execute Anyway')}
+          </S.Button>
+        </S.Stack>
+      }
+    >
+      <StatusBanner
+        tone="danger"
+        icon="alert-circle"
+        title={t('This statement may modify or delete large amounts of data.')}
+        message={
+          <S.Stack direction="col" gap={3}>
+            {target.assessment.destructiveReasons.map((reason, idx) => (
+              <S.Text key={idx} variant="caption" tone="danger" size="xs">
+                {`• ${reason}`}
+              </S.Text>
+            ))}
+          </S.Stack>
+        }
+      />
 
-      <div className="ndb-drawer-body ndb-drawer-editor-body">
-        <div className="ndb-banner ndb-banner-error" role="alert">
-          <Icon name="alert-circle" />
-          <div>
-            <strong>{t('This statement may modify or delete large amounts of data.')}</strong>
-            <ul className="ndb-risk-list">
-              {target.assessment.destructiveReasons.map((reason, idx) => (
-                <li key={idx}>{reason}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
 
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <span>{error}</span>
-          </div>
-        )}
-
-        <div className="ndb-editor-host ndb-drawer-monaco">
-          <PluginCodeEditor value={target.sql} language={lang} readOnly wordWrap="on" />
-        </div>
-      </div>
-
-      <footer className="ndb-drawer-footer">
-        <div className="ndb-spacer" />
-        <button type="button" className="ndb-btn ndb-btn-secondary" onClick={onClose}>
-          {t('Cancel')}
-        </button>
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-danger"
-          disabled={running}
-          onClick={async () => {
-            setRunning(true);
-            setError(null);
-            try {
-              await target.onConfirm();
-              onClose();
-            } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
-            } finally {
-              setRunning(false);
-            }
-          }}
-        >
-          <Icon name={running ? 'loader' : 'play'} />
-          {t('Execute Anyway')}
-        </button>
-      </footer>
-    </aside>
+      <S.Box border="all" radius="md" overflow="hidden" layout={{ flex: 1, minHeight: 320 }}>
+        <S.CodeEditor value={target.sql} language={lang} readOnly wordWrap="on" height={340} />
+      </S.Box>
+    </DrawerShell>
   );
 }
 
@@ -843,74 +782,70 @@ export function SqlParameterDrawer({
   const lang = target.dialect === 'postgres' ? 'pgsql' : target.dialect === 'mysql' ? 'mysql' : 'sql';
 
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={t('Bind SQL Parameters')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="file-code" />
-          <div>
-            <h2>{t('Bind SQL Parameters')}</h2>
-            <p className="ndb-drawer-subtitle">{`${target.parameters.length} parameter(s) detected`}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Bind SQL Parameters')}
+      subtitle={`${target.parameters.length} parameter(s) detected`}
+      icon="file-code"
+      width={500}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <Spacer />
+          <S.Button variant="ghost" size="sm" onClick={onClose}>
+            {t('Cancel')}
+          </S.Button>
+          <S.Button
+            variant="primary"
+            size="sm"
+            disabled={running}
+            loading={running}
+            onClick={async () => {
+              setRunning(true);
+              try {
+                await target.onExecute(boundSql, values);
+                onClose();
+              } finally {
+                setRunning(false);
+              }
+            }}
+          >
+            {`▶ ${t('Run with Parameters')}`}
+          </S.Button>
+        </S.Stack>
+      }
+    >
+      <S.Stack
+        direction="col"
+        gap={8}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+      >
+        {target.parameters.map((param) => (
+          <S.Stack key={param.name} direction="row" align="center" gap={8}>
+            <S.Badge tone="primary" variant="soft" size="xs">
+              {param.raw}
+            </S.Badge>
+            <S.Input
+              size="xs"
+              disabled={Boolean(nullFlags[param.name])}
+              placeholder={nullFlags[param.name] ? 'NULL' : `Value for ${param.name}`}
+              value={values[param.name] ?? ''}
+              onChange={(val) => setValues((prev) => ({ ...prev, [param.name]: val }))}
+              layout={{ flex: 1, minWidth: 0 }}
+            />
+            <S.Checkbox
+              checked={Boolean(nullFlags[param.name])}
+              label="NULL"
+              onChange={(checked) => setNullFlags((prev) => ({ ...prev, [param.name]: checked }))}
+            />
+          </S.Stack>
+        ))}
+      </S.Stack>
 
-      <div className="ndb-drawer-body ndb-form-body">
-        <div className="ndb-section-box">
-          {target.parameters.map((param) => (
-            <div key={param.name} className="ndb-param-row">
-              <span className="ndb-tag ndb-mono">{param.raw}</span>
-              <input
-                type="text"
-                className="ndb-mono ndb-flex-1"
-                disabled={Boolean(nullFlags[param.name])}
-                placeholder={nullFlags[param.name] ? 'NULL' : `Value for ${param.name}`}
-                value={values[param.name] ?? ''}
-                onChange={(e) => setValues((prev) => ({ ...prev, [param.name]: e.currentTarget.value }))}
-              />
-              <label className="ndb-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(nullFlags[param.name])}
-                  onChange={(e) => setNullFlags((prev) => ({ ...prev, [param.name]: e.currentTarget.checked }))}
-                />
-                <span>NULL</span>
-              </label>
-            </div>
-          ))}
-        </div>
-
-        <div className="ndb-create-preview">
-          <PluginCodeEditor value={boundSql} language={lang} readOnly height={160} wordWrap="on" />
-        </div>
-      </div>
-
-      <footer className="ndb-drawer-footer">
-        <div className="ndb-spacer" />
-        <button type="button" className="ndb-btn ndb-btn-ghost" onClick={onClose}>
-          {t('Cancel')}
-        </button>
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-primary"
-          disabled={running}
-          onClick={async () => {
-            setRunning(true);
-            try {
-              await target.onExecute(boundSql, values);
-              onClose();
-            } finally {
-              setRunning(false);
-            }
-          }}
-        >
-          <Icon name={running ? 'loader' : 'play'} />
-          {t('Run with Parameters')}
-        </button>
-      </footer>
-    </aside>
+      <S.Box border="all" radius="md" overflow="hidden">
+        <S.CodeEditor value={boundSql} language={lang} readOnly height={160} wordWrap="on" />
+      </S.Box>
+    </DrawerShell>
   );
 }
 
@@ -1009,95 +944,108 @@ export function ImportWizardDrawer({
     }
   };
 
+  const targetColOptions = [
+    { value: '', label: '(Skip column)' },
+    ...targetCols.map((tc) => ({ value: tc, label: tc })),
+  ];
+
   return (
-    <aside className="ndb-drawer ndb-drawer-wide" role="dialog" aria-label={t('Import Data')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="folder" />
-          <div>
-            <h2>{t('Import Data')}</h2>
-            <p className="ndb-drawer-subtitle ndb-mono">{`Target: ${target.table}`}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Import Data')}
+      subtitle={`Target: ${target.table}`}
+      icon="folder"
+      width={500}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <Spacer />
+          <S.Button variant="ghost" size="sm" onClick={onClose}>
+            {t('Cancel')}
+          </S.Button>
+          <S.Button
+            variant="primary"
+            size="sm"
+            disabled={busy || picking || Boolean(session.connection.readOnly) || (!parsedTable && !sqlStatements)}
+            loading={busy}
+            onClick={() => void handleExecuteImport()}
+          >
+            {busy ? 'Importing...' : `Import ${parsedTable ? `${parsedTable.rows.length} Rows` : 'SQL'}`}
+          </S.Button>
+        </S.Stack>
+      }
+    >
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={8}
+        layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'md' }}
+      >
+        <S.Text variant="mono" size="xs" tone={fileName ? 'default' : 'muted'} truncate layout={{ flex: 1 }}>
+          {fileName || 'Choose CSV, JSON, SQL, or XLSX file'}
+        </S.Text>
+        <S.Button variant="secondary" size="sm" disabled={busy || picking} onClick={() => void handlePickFile()}>
+          <Icon name="folder" size={13} />
+          Choose File...
+        </S.Button>
+      </S.Stack>
 
-      <div className="ndb-drawer-body ndb-form-body">
-        <div className="ndb-file-row">
-          <span className="ndb-mono ndb-truncate">{fileName || 'Choose CSV, JSON, SQL, or XLSX file'}</span>
-          <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={busy || picking} onClick={() => void handlePickFile()}>
-            <Icon name="folder" />
-            Choose File...
-          </button>
-        </div>
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
 
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {sqlStatements && (
-          <div className="ndb-section-box">
-            <strong>{`${sqlStatements.length} SQL statements ready to execute`}</strong>
-            <pre className="ndb-history-sql ndb-mono">{sqlStatements.slice(0, 5).join('\n')}</pre>
-          </div>
-        )}
-
-        {parsedTable && (
-          <div className="ndb-section-box">
-            <strong>{`Column Mapping (${parsedTable.rows.length} rows parsed)`}</strong>
-            <div className="ndb-mapping-list">
-              {parsedTable.columns.map((srcCol) => (
-                <div key={srcCol} className="ndb-mapping-row">
-                  <span className="ndb-mono ndb-truncate">{srcCol}</span>
-                  <span className="ndb-muted">→</span>
-                  <select
-                    className="ndb-mono"
-                    value={colMapping[srcCol] ?? ''}
-                    onChange={(e) =>
-                      setColMapping((prev) => ({
-                        ...prev,
-                        [srcCol]: e.currentTarget.value || null,
-                      }))
-                    }
-                  >
-                    <option value="">(Skip column)</option>
-                    {targetCols.map((tc) => (
-                      <option key={tc} value={tc}>{tc}</option>
-                    ))}
-                  </select>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <footer className="ndb-drawer-footer">
-        <div className="ndb-spacer" />
-        <button type="button" className="ndb-btn ndb-btn-ghost" onClick={onClose}>
-          {t('Cancel')}
-        </button>
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-primary"
-          disabled={busy || picking || Boolean(session.connection.readOnly) || (!parsedTable && !sqlStatements)}
-          onClick={() => void handleExecuteImport()}
+      {sqlStatements && (
+        <S.Stack
+          direction="col"
+          gap={8}
+          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
         >
-          <Icon name={busy ? 'loader' : 'check'} />
-          {busy ? 'Importing...' : `Import ${parsedTable ? `${parsedTable.rows.length} Rows` : 'SQL'}`}
-        </button>
-      </footer>
-    </aside>
+          <S.Text variant="h3" size="sm" weight="semibold">
+            {`${sqlStatements.length} SQL statements ready to execute`}
+          </S.Text>
+          <CodeBlock code={sqlStatements.slice(0, 5).join('\n')} maxHeight={180} />
+        </S.Stack>
+      )}
+
+      {parsedTable && (
+        <S.Stack
+          direction="col"
+          gap={8}
+          layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+        >
+          <S.Text variant="h3" size="sm" weight="semibold">
+            {`Column Mapping (${parsedTable.rows.length} rows parsed)`}
+          </S.Text>
+          <S.Stack direction="col" gap={6}>
+            {parsedTable.columns.map((srcCol) => (
+              <S.Stack key={srcCol} direction="row" align="center" gap={8}>
+                <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+                  {srcCol}
+                </S.Text>
+                <S.Text variant="caption" tone="muted" size="xs">
+                  →
+                </S.Text>
+                <S.Select
+                  size="xs"
+                  value={colMapping[srcCol] ?? ''}
+                  options={targetColOptions}
+                  onChange={(val) =>
+                    setColMapping((prev) => ({
+                      ...prev,
+                      [srcCol]: val || null,
+                    }))
+                  }
+                  layout={{ flex: 1 }}
+                />
+              </S.Stack>
+            ))}
+          </S.Stack>
+        </S.Stack>
+      )}
+    </DrawerShell>
   );
 }
 
 /* ============================================================================
- * 8. Create Table Drawer (with Default, Unique, AutoInc, Comment, FKs & CHECKs)
+ * 8. Create Table Drawer (with Default, Unique, AutoInc, Comment, FKs)
  * ============================================================================ */
 
 interface DraftFk {
@@ -1183,38 +1131,52 @@ export function CreateTableDrawer({
   };
 
   return (
-    <aside className="ndb-drawer ndb-drawer-picker" role="dialog" aria-label={t('Create Table')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="table" />
-          <div>
-            <h2>{t('Create Table')}</h2>
-            <p className="ndb-drawer-subtitle ndb-mono">{`${target.database} / ${target.schema}`}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Create Table')}
+      subtitle={`${target.database} / ${target.schema}`}
+      icon="table"
+      width={560}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <Spacer />
+          <S.Button variant="ghost" size="sm" onClick={onClose}>
+            {t('Cancel')}
+          </S.Button>
+          <S.Button
+            variant="primary"
+            size="sm"
+            disabled={busy || !previewDdl}
+            loading={busy}
+            onClick={() => void handleCreate()}
+          >
+            {t('Create Table')}
+          </S.Button>
+        </S.Stack>
+      }
+    >
+      <FormField label={t('Table Name')} required>
+        <S.Input
+          size="sm"
+          value={tableName}
+          onChange={(val) => setTableName(val)}
+        />
+      </FormField>
 
-      <div className="ndb-drawer-body ndb-form-body">
-        <label className="ndb-field">
-          <span>{t('Table Name')}</span>
-          <input
-            type="text"
-            className="ndb-mono"
-            value={tableName}
-            onChange={(e) => setTableName(e.currentTarget.value)}
-          />
-        </label>
-
-        <div className="ndb-section-box">
-          <div className="ndb-inline-row">
-            <strong>{t('Columns')}</strong>
-            <div className="ndb-spacer" />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+      {/* Columns Section */}
+      <S.Stack
+        direction="col"
+        gap={8}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+      >
+        <SectionHeader
+          title={t('Columns')}
+          count={columns.length}
+          actions={
+            <S.Button
+              variant="secondary"
+              size="xs"
               onClick={() =>
                 setColumns((prev) => [
                   ...prev,
@@ -1222,119 +1184,118 @@ export function CreateTableDrawer({
                 ])
               }
             >
-              <Icon name="plus" />
+              <Icon name="plus" size={12} />
               {t('Add Column')}
-            </button>
-          </div>
+            </S.Button>
+          }
+        />
 
-          {columns.map((col, idx) => (
-            <div key={idx} className="ndb-create-col-card">
-              <div className="ndb-create-col-row">
-                <input
-                  type="text"
-                  className="ndb-mono"
-                  placeholder="name"
-                  value={col.name}
-                  onChange={(e) =>
-                    setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, name: e.currentTarget.value } : c)))
-                  }
-                />
-                <input
-                  type="text"
-                  className="ndb-mono"
-                  placeholder="type"
-                  value={col.dataType}
-                  onChange={(e) =>
-                    setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, dataType: e.currentTarget.value } : c)))
-                  }
-                />
-                <input
-                  type="text"
-                  className="ndb-mono"
-                  placeholder={t('Default')}
-                  value={col.defaultValue ?? ''}
-                  onChange={(e) =>
-                    setColumns((prev) =>
-                      prev.map((c, i) => (i === idx ? { ...c, defaultValue: e.currentTarget.value || null } : c)),
-                    )
-                  }
-                />
-                <button
-                  type="button"
-                  className="ndb-icon-btn"
-                  aria-label="Remove column"
-                  disabled={columns.length <= 1}
-                  onClick={() => setColumns((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <Icon name="x" />
-                </button>
-              </div>
-              <div className="ndb-create-col-flags">
-                <label className="ndb-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(col.isPrimaryKey)}
-                    onChange={(e) =>
-                      setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, isPrimaryKey: e.currentTarget.checked } : c)))
-                    }
-                  />
-                  <span>PK</span>
-                </label>
-                <label className="ndb-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={col.nullable !== false}
-                    onChange={(e) =>
-                      setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, nullable: e.currentTarget.checked } : c)))
-                    }
-                  />
-                  <span>Null</span>
-                </label>
-                <label className="ndb-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(col.unique)}
-                    onChange={(e) =>
-                      setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, unique: e.currentTarget.checked } : c)))
-                    }
-                  />
-                  <span>{t('Unique')}</span>
-                </label>
-                <label className="ndb-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(col.isAutoIncrement)}
-                    disabled={!supportsAutoIncrement}
-                    onChange={(e) =>
-                      setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, isAutoIncrement: e.currentTarget.checked } : c)))
-                    }
-                  />
-                  <span>{t('Auto Inc')}</span>
-                </label>
-                <input
-                  type="text"
-                  className="ndb-input-xs ndb-flex-1"
-                  placeholder={t('Comment')}
-                  value={col.comment ?? ''}
-                  onChange={(e) =>
-                    setColumns((prev) =>
-                      prev.map((c, i) => (i === idx ? { ...c, comment: e.currentTarget.value || undefined } : c)),
-                    )
-                  }
-                />
-              </div>
-            </div>
-          ))}
-        </div>
+        {columns.map((col, idx) => (
+          <S.Stack
+            key={idx}
+            direction="col"
+            gap={6}
+            layout={{ p: 8, surface: 'card', border: 'all', radius: 'md' }}
+          >
+            <S.Stack direction="row" align="center" gap={6}>
+              <S.Input
+                size="xs"
+                placeholder="name"
+                value={col.name}
+                onChange={(val) =>
+                  setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, name: val } : c)))
+                }
+                layout={{ flex: 1.2, minWidth: 80 }}
+              />
+              <S.Input
+                size="xs"
+                placeholder="type"
+                value={col.dataType}
+                onChange={(val) =>
+                  setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, dataType: val } : c)))
+                }
+                layout={{ flex: 1.2, minWidth: 80 }}
+              />
+              <S.Input
+                size="xs"
+                placeholder={t('Default')}
+                value={col.defaultValue ?? ''}
+                onChange={(val) =>
+                  setColumns((prev) =>
+                    prev.map((c, i) => (i === idx ? { ...c, defaultValue: val || null } : c)),
+                  )
+                }
+                layout={{ flex: 1, minWidth: 70 }}
+              />
+              <S.Button
+                variant="ghost"
+                size="xs"
+                title="Remove column"
+                disabled={columns.length <= 1}
+                onClick={() => setColumns((prev) => prev.filter((_, i) => i !== idx))}
+              >
+                <Icon name="x" size={13} />
+              </S.Button>
+            </S.Stack>
+            <S.Stack direction="row" align="center" gap={10} wrap>
+              <S.Checkbox
+                checked={Boolean(col.isPrimaryKey)}
+                label="PK"
+                onChange={(checked) =>
+                  setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, isPrimaryKey: checked } : c)))
+                }
+              />
+              <S.Checkbox
+                checked={col.nullable !== false}
+                label="Null"
+                onChange={(checked) =>
+                  setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, nullable: checked } : c)))
+                }
+              />
+              <S.Checkbox
+                checked={Boolean(col.unique)}
+                label={t('Unique')}
+                onChange={(checked) =>
+                  setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, unique: checked } : c)))
+                }
+              />
+              <S.Checkbox
+                checked={Boolean(col.isAutoIncrement)}
+                disabled={!supportsAutoIncrement}
+                label={t('Auto Inc')}
+                onChange={(checked) =>
+                  setColumns((prev) => prev.map((c, i) => (i === idx ? { ...c, isAutoIncrement: checked } : c)))
+                }
+              />
+              <S.Input
+                size="xs"
+                placeholder={t('Comment')}
+                value={col.comment ?? ''}
+                onChange={(val) =>
+                  setColumns((prev) =>
+                    prev.map((c, i) => (i === idx ? { ...c, comment: val || undefined } : c)),
+                  )
+                }
+                layout={{ flex: 1, minWidth: 100 }}
+              />
+            </S.Stack>
+          </S.Stack>
+        ))}
+      </S.Stack>
 
-        {/* Foreign Keys Section */}
-        <div className="ndb-section-box">
-          <div className="ndb-inline-row">
-            <strong>{t('Foreign Keys')}</strong>
-            <div className="ndb-spacer" />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+      {/* Foreign Keys Section */}
+      <S.Stack
+        direction="col"
+        gap={8}
+        layout={{ p: 10, surface: 'subtle', border: 'all', radius: 'md' }}
+      >
+        <SectionHeader
+          title={t('Foreign Keys')}
+          count={foreignKeys.length}
+          actions={
+            <S.Button
+              variant="secondary"
+              size="xs"
               onClick={() =>
                 setForeignKeys((prev) => [
                   ...prev,
@@ -1342,83 +1303,64 @@ export function CreateTableDrawer({
                 ])
               }
             >
-              <Icon name="plus" />
+              <Icon name="plus" size={12} />
               {t('Add Foreign Key')}
-            </button>
-          </div>
-          {foreignKeys.map((fk, idx) => (
-            <div key={idx} className="ndb-create-col-row">
-              <input
-                type="text"
-                className="ndb-mono"
-                placeholder="col (e.g. user_id)"
-                value={fk.columns}
-                onChange={(e) =>
-                  setForeignKeys((prev) => prev.map((f, i) => (i === idx ? { ...f, columns: e.currentTarget.value } : f)))
-                }
-              />
-              <input
-                type="text"
-                className="ndb-mono"
-                placeholder="ref_table"
-                value={fk.referencedTable}
-                onChange={(e) =>
-                  setForeignKeys((prev) => prev.map((f, i) => (i === idx ? { ...f, referencedTable: e.currentTarget.value } : f)))
-                }
-              />
-              <input
-                type="text"
-                className="ndb-mono"
-                placeholder="ref_col"
-                value={fk.referencedColumns}
-                onChange={(e) =>
-                  setForeignKeys((prev) => prev.map((f, i) => (i === idx ? { ...f, referencedColumns: e.currentTarget.value } : f)))
-                }
-              />
-              <button
-                type="button"
-                className="ndb-icon-btn"
-                onClick={() => setForeignKeys((prev) => prev.filter((_, i) => i !== idx))}
-              >
-                <Icon name="x" />
-              </button>
-            </div>
-          ))}
-        </div>
+            </S.Button>
+          }
+        />
+        {foreignKeys.map((fk, idx) => (
+          <S.Stack key={idx} direction="row" align="center" gap={6}>
+            <S.Input
+              size="xs"
+              placeholder="col (e.g. user_id)"
+              value={fk.columns}
+              onChange={(val) =>
+                setForeignKeys((prev) => prev.map((f, i) => (i === idx ? { ...f, columns: val } : f)))
+              }
+              layout={{ flex: 1.2, minWidth: 80 }}
+            />
+            <S.Input
+              size="xs"
+              placeholder="ref_table"
+              value={fk.referencedTable}
+              onChange={(val) =>
+                setForeignKeys((prev) => prev.map((f, i) => (i === idx ? { ...f, referencedTable: val } : f)))
+              }
+              layout={{ flex: 1, minWidth: 80 }}
+            />
+            <S.Input
+              size="xs"
+              placeholder="ref_col"
+              value={fk.referencedColumns}
+              onChange={(val) =>
+                setForeignKeys((prev) => prev.map((f, i) => (i === idx ? { ...f, referencedColumns: val } : f)))
+              }
+              layout={{ flex: 0.8, minWidth: 64 }}
+            />
+            <S.Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setForeignKeys((prev) => prev.filter((_, i) => i !== idx))}
+            >
+              <Icon name="x" size={13} />
+            </S.Button>
+          </S.Stack>
+        ))}
+      </S.Stack>
 
-        <div className="ndb-create-preview">
-          <PluginCodeEditor
-            value={previewDdl}
-            language={engineToMonacoLanguage(session.connection.engine)}
-            readOnly
-            height={160}
-          />
-        </div>
+      <S.Box border="all" radius="md" overflow="hidden">
+        <S.CodeEditor
+          value={previewDdl}
+          language={engineToMonacoLanguage(session.connection.engine)}
+          readOnly
+          height={160}
+        />
+      </S.Box>
 
-        {(error || preview.error) && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error || preview.error}</span>
-          </div>
-        )}
-      </div>
-
-      <footer className="ndb-drawer-footer">
-        <div className="ndb-spacer" />
-        <button type="button" className="ndb-btn ndb-btn-ghost" onClick={onClose}>
-          {t('Cancel')}
-        </button>
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-primary"
-          disabled={busy || !previewDdl}
-          onClick={() => void handleCreate()}
-        >
-          <Icon name={busy ? 'loader' : 'check'} />
-          {t('Create Table')}
-        </button>
-      </footer>
-    </aside>
+      {(error || preview.error) && (
+        <StatusBanner tone="danger" icon="alert-circle" message={error || preview.error} />
+      )}
+    </DrawerShell>
   );
 }
 
@@ -1443,8 +1385,7 @@ export function CreateCollectionDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
     const trimmed = name.trim();
     if (!trimmed) return;
     setBusy(true);
@@ -1461,47 +1402,42 @@ export function CreateCollectionDrawer({
   };
 
   return (
-    <aside className="ndb-drawer" role="dialog" aria-label={t('Create Collection')}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <Icon name="folder" />
-          <div>
-            <h2>{t('Create Collection')}</h2>
-            <p className="ndb-drawer-subtitle ndb-mono">{database}</p>
-          </div>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
-      <form className="ndb-drawer-body ndb-form-body" onSubmit={(e) => void handleSubmit(e)}>
-        <label className="ndb-field">
-          <span>{t('Collection Name')}</span>
-          <input
-            type="text"
-            className="ndb-mono"
-            placeholder="users"
-            value={name}
-            onChange={(e) => setName(e.currentTarget.value)}
-            autoFocus
-          />
-        </label>
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <span>{error}</span>
-          </div>
-        )}
-        <div className="ndb-inline-row">
-          <div className="ndb-spacer" />
-          <button type="button" className="ndb-btn ndb-btn-ghost" onClick={onClose}>
+    <DrawerShell
+      title={t('Create Collection')}
+      subtitle={database}
+      icon="folder"
+      width={420}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          <Spacer />
+          <S.Button variant="ghost" size="sm" onClick={onClose}>
             {t('Cancel')}
-          </button>
-          <button type="submit" className="ndb-btn ndb-btn-primary" disabled={busy || !name.trim()}>
-            <Icon name={busy ? 'loader' : 'check'} />
+          </S.Button>
+          <S.Button
+            variant="primary"
+            size="sm"
+            disabled={busy || !name.trim()}
+            loading={busy}
+            onClick={() => void handleSubmit()}
+          >
             {t('Create')}
-          </button>
-        </div>
-      </form>
-    </aside>
+          </S.Button>
+        </S.Stack>
+      }
+    >
+      <FormField label={t('Collection Name')} required>
+        <S.Input
+          size="sm"
+          placeholder="users"
+          value={name}
+          onChange={(val) => setName(val)}
+          onSubmit={() => void handleSubmit()}
+        />
+      </FormField>
+
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
+    </DrawerShell>
   );
 }

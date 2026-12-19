@@ -1,11 +1,10 @@
 import { build } from 'esbuild';
-import * as csstree from 'css-tree';
 import { mkdir, cp, readFile, writeFile, rm, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 await rm('dist/package', { recursive: true, force: true });
 await mkdir('dist/package', { recursive: true });
-await build({
+const { metafile } = await build({
   entryPoints: { browser: 'src/index.tsx' },
   outdir: 'dist/package',
   entryNames: '[name]',
@@ -20,16 +19,6 @@ await build({
   legalComments: 'eof',
   plugins: [
     {
-      name: 'minify-plugin-css',
-      setup(b) {
-        b.onLoad({ filter: /\.css$/ }, async (args) => {
-          const raw = await readFile(args.path, 'utf8');
-          const minified = csstree.generate(csstree.parse(raw, { parseCustomProperty: true, positions: false }));
-          return { contents: minified, loader: 'text' };
-        });
-      },
-    },
-    {
       name: 'sqlite-browser-only',
       setup(b) {
         b.onResolve({ filter: /^node:(?:fs|crypto)$/ }, (args) =>
@@ -43,7 +32,18 @@ await build({
     },
   ],
   metafile: true,
-}).then(async ({ metafile }) => writeFile('dist/build-inputs.json', JSON.stringify(metafile, null, 2)));
+});
+
+for (const input of Object.keys(metafile.inputs)) {
+  if (/react-dom/.test(input)) {
+    throw new Error(`Forbidden react-dom input in SDK v2 bundle: ${input}`);
+  }
+  if (/\.css$/i.test(input)) {
+    throw new Error(`Forbidden CSS input in SDK v2 bundle: ${input}`);
+  }
+}
+
+await writeFile('dist/build-inputs.json', JSON.stringify(metafile, null, 2));
 
 for (const file of ['netcatty.plugin.json', 'LICENSE', 'NOTICE', 'README.md']) await cp(file, `dist/package/${file}`);
 await cp('assets', 'dist/package/assets', { recursive: true });
@@ -64,3 +64,4 @@ async function checkNoDynamicEval(dir) {
   }
 }
 await checkNoDynamicEval('dist/package');
+console.log('Built plugins/netcatty-database -> dist/package (SDK v2 semantic, zero react-dom/CSS)');

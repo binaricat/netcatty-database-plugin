@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField } from './ui/semanticKit';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
 import type {DatabaseSchemaResult} from './databaseTypes';
 import {buildSqliteExplainSource,parseSqliteExplainNodes,SqliteExplainError,type SqliteExplainDraft,type explainSqliteProjection} from './sqliteExplainPlan';
@@ -22,6 +24,101 @@ export function sqlitePlanController(database:SqlitePlanClient,handleId:string,s
 export function SqlitePlanPanel({database,handleId,schema,table,locale='en',onClose,onBusyChange}:{database:SqlitePlanClient;handleId:string;schema:DatabaseSchemaResult;table:string;locale?:string;onClose:()=>void;onBusyChange?:SchemaBusyCallback}){
  const refs=useRef(onBusyChange);refs.current=onBusyChange;const c=useMemo(()=>sqlitePlanController(database,handleId,schema,table,(busy,owner)=>refs.current?.(busy,owner)),[database,handleId,table]);useEffect(()=>()=>c.dispose(),[c]);const s=useSyncExternalStore(c.subscribe,c.getSnapshot,c.getSnapshot),f=s.form,zh=locale.toLowerCase().startsWith('zh'),tr=(en:string,cn:string)=>zh?cn:en;
  const messages:Record<string,string>={ready:tr('Estimated plan only. The generated query was not executed.','仅估计计划，未执行生成的查询。'),input:tr('Check the filter value and options.','请检查过滤值和选项。'),column:tr('Select 1–32 existing table columns.','请选择 1–32 个表中已有列。'),table:tr('Only supported ordinary tables can be planned.','仅支持普通表的计划分析。'),protection:tr('Database protection is unavailable. Check the connection.','数据库保护不可用，请检查连接。'),budget:tr('The request or plan exceeds limits.','请求或计划超出预算。'),plan:tr('The returned plan could not be validated.','返回的计划无法验证。'),engine:tr('Cannot estimate this query safely.','无法安全估计该查询。')};
- const options=c.columns.map(col=><option key={col.name} value={col.name}>{col.name}</option>);const nodes=s.result?.nodes??[];const ordered:Array<{node:Plan['nodes'][number];depth:number}>=[];const walk=(parent:number,depth:number)=>{for(const node of nodes.filter(n=>n.parent===parent)){ordered.push({node,depth});walk(node.id,depth+1);}};walk(0,0);
- return <section className="create-table" aria-label={tr('Estimated table query plan','表查询估计计划')}><header className="create-table-header"><h2>{tr('Estimated plan','估计计划')} · {table}</h2><p className="hint">{tr('Generated single-table query only, up to 100 rows. No query execution or measured timing.','仅分析生成的单表查询，最多 100 行；不执行查询，也不测量实际耗时。')}</p></header><details><summary>{tr('Projected columns','投影列')} · {f.columns.length}</summary><div style={{maxHeight:'180px',overflow:'auto'}}>{c.columns.map(col=><label key={col.name} style={{display:'flex',flexDirection:'row',gap:'8px',alignItems:'center'}}><input aria-label={tr(`Include plan column ${col.name}`,`包含计划列 ${col.name}`)} type="checkbox" style={{width:'16px',height:'16px',minHeight:'16px'}} checked={f.columns.includes(col.name)} disabled={s.busy} onChange={()=>c.edit({columns:c.columns.filter(x=>x.name===col.name?!f.columns.includes(col.name):f.columns.includes(x.name)).map(x=>x.name)})}/>{col.name}</label>)}</div></details><div className="drop-index-fields" style={{margin:'16px 0'}}><label>{tr('Filter (optional)','过滤（可选）')}<select aria-label={tr('Plan filter column','计划过滤列')} disabled={s.busy} value={f.whereColumn} onChange={e=>c.edit({whereColumn:e.currentTarget.value})}><option value="">{tr('No filter','不过滤')}</option>{options}</select></label><label>{tr('Order (optional)','排序（可选）')}<select aria-label={tr('Plan order column','计划排序列')} disabled={s.busy} value={f.orderColumn} onChange={e=>c.edit({orderColumn:e.currentTarget.value})}><option value="">{tr('No ordering','不排序')}</option>{options}</select></label></div>{f.whereColumn?<div className="drop-index-fields"><label>{tr('Operator','运算符')}<select aria-label={tr('Plan operator','计划运算符')} disabled={s.busy} value={f.operator} onChange={e=>c.edit({operator:e.currentTarget.value as Form['operator']})}>{['=','<','>','IS'].map(op=><option key={op}>{op}</option>)}</select></label><label>{tr('Value type','值类型')}<select aria-label={tr('Plan value type','计划值类型')} disabled={s.busy} value={f.valueType} onChange={e=>c.edit({valueType:e.currentTarget.value as Form['valueType']})}><option value="text">{tr('Text','文本')}</option><option value="number">{tr('Number','数字')}</option><option value="null">NULL</option></select></label>{f.valueType!=='null'?<label>{tr('Filter value','过滤值')}<input aria-label={tr('Plan filter value','计划过滤值')} value={f.value} maxLength={2048} disabled={s.busy} onChange={e=>c.edit({value:e.currentTarget.value})}/></label>:null}</div>:null}{f.orderColumn?<label>{tr('Direction','方向')}<select aria-label={tr('Plan order direction','计划排序方向')} value={f.direction} disabled={s.busy} onChange={e=>c.edit({direction:e.currentTarget.value as Form['direction']})}><option>ASC</option><option>DESC</option></select></label>:null}{s.result?<section className="create-table-review"><SqlPreview sql={s.result.sourceSql} label={tr('Generated SQL (not executed)','生成的 SQL（未执行）')}/><p>{tr('Bound parameters','绑定参数')}</p><pre style={{maxHeight:'100px',overflow:'auto',whiteSpace:'pre-wrap'}}>{chunks(JSON.stringify(s.result.parameters))}</pre><h3>{tr('Estimated plan tree','估计计划树')}</h3><div style={{maxHeight:'300px',overflow:'auto'}}>{ordered.map(({node,depth})=><div key={node.id} style={{paddingLeft:`${depth*16}px`,margin:'8px 0'}}><small>ID {node.id} · parent {node.parent}</small><pre style={{whiteSpace:'pre-wrap',margin:'4px 0'}}>{node.detail}</pre></div>)}</div><details><summary>{tr('Raw plan rows (auxiliary is not cost)','原始计划行（auxiliary 不是成本）')}</summary><pre style={{maxHeight:'200px',overflow:'auto'}}>{nodes.map(n=><React.Fragment key={n.id}>{chunks(JSON.stringify(n))}{'\n'}</React.Fragment>)}</pre></details></section>:null}<p role="status">{messages[s.notice]??''}</p><footer className="csv-import-footer"><button className="secondary toolbar-button" onClick={()=>{if(c.cancel())onClose();}}>{tr('Close','关闭')}</button><button className="toolbar-button" disabled={s.busy||!f.columns.length||f.columns.length>32} onClick={()=>void c.estimate()}>{tr('Estimate plan','估计计划')}</button></footer></section>;
+ const colOptions=c.columns.map(col=>({value:col.name,label:col.name}));
+ const nodes=s.result?.nodes??[];const ordered:Array<{node:Plan['nodes'][number];depth:number}>=[];const walk=(parent:number,depth:number)=>{for(const node of nodes.filter(n=>n.parent===parent)){ordered.push({node,depth});walk(node.id,depth+1);}};walk(0,0);
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="col" gap={2}>
+    <S.Text variant="h2" size="md" weight="semibold">{`${tr('Estimated plan','估计计划')} · ${table}`}</S.Text>
+    <S.Text variant="caption" tone="muted" size="xs">
+     {tr('Generated single-table query only, up to 100 rows. No query execution or measured timing.','仅分析生成的单表查询，最多 100 行；不执行查询，也不测量实际耗时。')}
+    </S.Text>
+   </S.Stack>
+   <S.Collapsible title={`${tr('Projected columns','投影列')} · ${f.columns.length}`}>
+    <S.ScrollArea axis="y" layout={{maxHeight:180,p:8,surface:'subtle',border:'all',radius:'md'}}>
+     <S.Stack direction="col" gap={6}>
+      {c.columns.map(col=>(
+       <S.Checkbox
+        key={col.name}
+        label={col.name}
+        checked={f.columns.includes(col.name)}
+        disabled={s.busy}
+        onChange={()=>c.edit({columns:c.columns.filter(x=>x.name===col.name?!f.columns.includes(col.name):f.columns.includes(x.name)).map(x=>x.name)})}
+       />
+      ))}
+     </S.Stack>
+    </S.ScrollArea>
+   </S.Collapsible>
+   <S.Stack direction="row" align="end" gap={8} wrap>
+    <FormField label={tr('Filter (optional)','过滤（可选）')} flex={1}>
+     <S.Select size="sm" disabled={s.busy} value={f.whereColumn} options={[{value:'',label:tr('No filter','不过滤')},...colOptions]} onChange={value=>c.edit({whereColumn:value})}/>
+    </FormField>
+    <FormField label={tr('Order (optional)','排序（可选）')} flex={1}>
+     <S.Select size="sm" disabled={s.busy} value={f.orderColumn} options={[{value:'',label:tr('No ordering','不排序')},...colOptions]} onChange={value=>c.edit({orderColumn:value})}/>
+    </FormField>
+   </S.Stack>
+   {f.whereColumn ? (
+    <S.Stack direction="row" align="end" gap={8} wrap>
+     <FormField label={tr('Operator','运算符')} width={100}>
+      <S.Select size="sm" disabled={s.busy} value={f.operator} options={(['=','<','>','IS'] as const).map(op=>({value:op,label:op}))} onChange={value=>c.edit({operator:value as Form['operator']})}/>
+     </FormField>
+     <FormField label={tr('Value type','值类型')} width={120}>
+      <S.Select size="sm" disabled={s.busy} value={f.valueType} options={[{value:'text',label:tr('Text','文本')},{value:'number',label:tr('Number','数字')},{value:'null',label:'NULL'}]} onChange={value=>c.edit({valueType:value as Form['valueType']})}/>
+     </FormField>
+     {f.valueType!=='null' ? (
+      <FormField label={tr('Filter value','过滤值')} flex={1}>
+       <S.Input size="sm" value={f.value} disabled={s.busy} onChange={value=>c.edit({value:value.slice(0,2048)})}/>
+      </FormField>
+     ) : null}
+    </S.Stack>
+   ) : null}
+   {f.orderColumn ? (
+    <FormField label={tr('Direction','方向')} width={140}>
+     <S.Select size="sm" value={f.direction} disabled={s.busy} options={[{value:'ASC',label:'ASC'},{value:'DESC',label:'DESC'}]} onChange={value=>c.edit({direction:value as Form['direction']})}/>
+    </FormField>
+   ) : null}
+   {s.result ? (
+    <S.Card padding={10}>
+     <S.Stack direction="col" gap={8}>
+      <SqlPreview sql={s.result.sourceSql} label={tr('Generated SQL (not executed)','生成的 SQL（未执行）')}/>
+      <S.Stack direction="col" gap={4}>
+       <S.Text variant="caption" tone="muted" size="xs" weight="medium">{tr('Bound parameters','绑定参数')}</S.Text>
+       <S.ScrollArea axis="both" layout={{maxHeight:100,p:8,surface:'subtle',border:'all',radius:'md'}}>
+        <S.Text variant="mono" size="xs" selectable>{chunks(JSON.stringify(s.result.parameters))}</S.Text>
+       </S.ScrollArea>
+      </S.Stack>
+      <S.Text variant="h3" size="sm" weight="semibold">{tr('Estimated plan tree','估计计划树')}</S.Text>
+      <S.ScrollArea axis="y" layout={{maxHeight:300}}>
+       <S.Stack direction="col" gap={6}>
+        {ordered.map(({node,depth})=>(
+         <S.Stack key={node.id} direction="col" gap={2} layout={{pl:depth*16}}>
+          <S.Text variant="caption" tone="muted" size="xs">{`ID ${node.id} · parent ${node.parent}`}</S.Text>
+          <S.Box surface="subtle" border="all" radius="sm" layout={{p:6}}>
+           <S.Text variant="mono" size="xs" selectable>{node.detail}</S.Text>
+          </S.Box>
+         </S.Stack>
+        ))}
+       </S.Stack>
+      </S.ScrollArea>
+      <S.Collapsible title={tr('Raw plan rows (auxiliary is not cost)','原始计划行（auxiliary 不是成本）')}>
+       <S.ScrollArea axis="both" layout={{maxHeight:200,p:8,surface:'subtle',border:'all',radius:'md'}}>
+        <S.Text variant="mono" size="xs" selectable>
+         {nodes.map(n=><React.Fragment key={n.id}>{chunks(JSON.stringify(n))}{'\n'}</React.Fragment>)}
+        </S.Text>
+       </S.ScrollArea>
+      </S.Collapsible>
+     </S.Stack>
+    </S.Card>
+   ) : null}
+   {messages[s.notice] ? <S.Text variant="caption" tone="muted" size="xs">{messages[s.notice]}</S.Text> : null}
+   <S.Stack direction="row" align="center" justify="end" gap={6}>
+    <S.Button variant="secondary" size="xs" onClick={()=>{if(c.cancel())onClose();}}>
+     {tr('Close','关闭')}
+    </S.Button>
+    <S.Button variant="primary" size="xs" disabled={s.busy||!f.columns.length||f.columns.length>32} onClick={()=>void c.estimate()}>
+     {tr('Estimate plan','估计计划')}
+    </S.Button>
+   </S.Stack>
+  </S.Stack>
+ );
 }

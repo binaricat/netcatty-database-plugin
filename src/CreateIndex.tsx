@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, Spacer } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import {serialPreview} from './schemaPreviewQueue';
 import {SqlPreview} from './SqlPreview';
@@ -44,22 +46,87 @@ export function CreateIndex({context,handleId,schema,onCreated,onClose,onBusyCha
  const locale=context.environment?.locale??'en',tr=createIndexTranslator(locale),locked=state.busy==='apply'||state.created;
  const tables=initialSchema.tables.filter(table=>table.kind==='table'&&table.columns.length>0&&!/^sqlite_/i.test(table.name));
  const columns=tables.find(table=>table.name===state.draft.table)?.columns??[];
- return <section className="create-table create-index" aria-label={tr('Create SQLite index')}>
-  <header className="results-heading create-table-header"><div className="create-table-intro"><h2>{tr('Create index')}</h2><p className="hint">{tr('Disposable SQLite only. Select existing columns, review the exact SQL, then confirm once.')}</p></div><button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancelReview())onClose();}}>{tr(state.created?'Close':'Cancel')}</button></header>
-  {!tables.length?<p className="hint">{tr('No eligible tables. Create a regular table first.')}</p>:<div className="create-index-definition">
-   <label className="create-table-name">{tr('Index name')}<input aria-label={tr('New index name')} maxLength={128} disabled={locked} value={state.draft.name} onChange={event=>controller.setName(event.currentTarget.value)}/></label>
-   <label className="create-index-table">{tr('Table')}<select aria-label={tr('Index table')} disabled={locked} value={state.draft.table} onChange={event=>controller.setTable(event.currentTarget.value)}>{tables.map(table=><option key={table.name} value={table.name}>{table.name}</option>)}</select></label>
-   <label className="create-table-constraint"><input type="checkbox" aria-label={tr('Unique index')} disabled={locked} checked={state.draft.unique} onChange={event=>controller.setUnique(event.currentTarget.checked)}/>{tr('Unique index')}</label>
-  </div>}
-  <div className="results-heading create-table-columns-heading"><strong>{tr('Columns · {count} / 32',{count:state.draft.columns.length})}</strong><button className="secondary toolbar-button" disabled={locked||state.draft.columns.length>=Math.min(32,columns.length)} onClick={()=>controller.addColumn()}>{tr('Add column')}</button></div>
-  <div className="create-table-columns">{state.draft.columns.map((column,index)=><div className="create-table-column create-index-column" key={index}>
-   <label className="create-table-column-name">{tr('Column')}<select aria-label={tr('Index column {index}',{index:index+1})} disabled={locked} value={column.name} onChange={event=>controller.setColumn(index,{name:event.currentTarget.value})}>{columns.map(option=><option key={option.name} value={option.name} disabled={state.draft.columns.some((selected,i)=>i!==index&&selected.name===option.name)}>{option.name}</option>)}</select></label>
-   <label className="create-table-column-type">{tr('Order')}<select aria-label={tr('Index column {index} order',{index:index+1})} disabled={locked} value={column.direction} onChange={event=>controller.setColumn(index,{direction:event.currentTarget.value as 'ASC'|'DESC'})}><option value="ASC">{tr('Ascending (ASC)')}</option><option value="DESC">{tr('Descending (DESC)')}</option></select></label>
-   <button className="secondary toolbar-button create-table-remove" aria-label={tr('Remove column {index}',{index:index+1})} disabled={locked||state.draft.columns.length<=1} onClick={()=>controller.removeColumn(index)}>{tr('Remove')}</button>
-  </div>)}</div>
-  <p className="hint create-table-constraints-note">{tr('Column order is significant. UNIQUE rejects duplicate values. No expressions, WHERE clauses, DROP or ALTER are executed here.')}</p>
-  <div className="results-heading create-table-actions"><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.draft.columns.length} onClick={()=>void controller.preview()}>{tr(state.busy==='preview'?'Preparing preview…':'Preview CREATE INDEX')}</button><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>{tr('Confirm create index')}</button></div>
-  <section className="create-table-review" aria-label={tr('CREATE INDEX review')}><strong>{tr('SQL preview')}</strong><p className="hint">{state.review?tr('Schema revision {revision}. Any form edit invalidates this preview.',{revision:state.review.schemaRevision}):tr('Preview does not create an index. Confirmation requires a current preview.')}</p><SqlPreview label={tr('Reviewed CREATE INDEX SQL')} sql={state.review?.sql??''}/></section>
-  <p className="create-table-status" role="status">{translateCreateIndexNotice(locale,state.notice)}</p>
- </section>;
+ const noticeText=translateCreateIndexNotice(locale,state.notice);
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="row" align="start" gap={8}>
+    <S.Stack direction="col" gap={2} layout={{flex:1,minWidth:0}}>
+     <S.Text variant="h2" size="md" weight="semibold">{tr('Create index')}</S.Text>
+     <S.Text variant="caption" tone="muted" size="xs">{tr('Disposable SQLite only. Select existing columns, review the exact SQL, then confirm once.')}</S.Text>
+    </S.Stack>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancelReview())onClose();}}>
+     {tr(state.created?'Close':'Cancel')}
+    </S.Button>
+   </S.Stack>
+   {!tables.length ? (
+    <S.Text variant="caption" tone="muted" size="sm">{tr('No eligible tables. Create a regular table first.')}</S.Text>
+   ) : (
+    <S.Stack direction="row" align="end" gap={8} wrap>
+     <FormField label={tr('Index name')} flex={1}>
+      <S.Input size="sm" disabled={locked} value={state.draft.name} onChange={value=>controller.setName(value)}/>
+     </FormField>
+     <FormField label={tr('Table')} flex={1}>
+      <S.Select size="sm" disabled={locked} value={state.draft.table} options={tables.map(table=>({value:table.name,label:table.name}))} onChange={value=>controller.setTable(value)}/>
+     </FormField>
+     <S.Checkbox label={tr('Unique index')} disabled={locked} checked={state.draft.unique} onChange={checked=>controller.setUnique(checked)}/>
+    </S.Stack>
+   )}
+   <S.Stack direction="row" align="center" gap={8}>
+    <S.Text variant="body" size="sm" weight="semibold">{tr('Columns · {count} / 32',{count:state.draft.columns.length})}</S.Text>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={locked||state.draft.columns.length>=Math.min(32,columns.length)} onClick={()=>controller.addColumn()}>
+     {tr('Add column')}
+    </S.Button>
+   </S.Stack>
+   <S.Stack direction="col" gap={6}>
+    {state.draft.columns.map((column,index)=>(
+     <S.Stack key={index} direction="row" align="end" gap={8} wrap>
+      <FormField label={tr('Column')} flex={1}>
+       <S.Select
+        size="sm"
+        disabled={locked}
+        value={column.name}
+        options={columns.map(option=>({value:option.name,label:option.name,disabled:state.draft.columns.some((selected,i)=>i!==index&&selected.name===option.name)}))}
+        onChange={value=>controller.setColumn(index,{name:value})}
+       />
+      </FormField>
+      <FormField label={tr('Order')} width={160}>
+       <S.Select
+        size="sm"
+        disabled={locked}
+        value={column.direction}
+        options={[{value:'ASC',label:tr('Ascending (ASC)')},{value:'DESC',label:tr('Descending (DESC)')}]}
+        onChange={value=>controller.setColumn(index,{direction:value as 'ASC'|'DESC'})}
+       />
+      </FormField>
+      <S.Button variant="secondary" size="xs" disabled={locked||state.draft.columns.length<=1} onClick={()=>controller.removeColumn(index)}>
+       {tr('Remove')}
+      </S.Button>
+     </S.Stack>
+    ))}
+   </S.Stack>
+   <S.Text variant="caption" tone="muted" size="xs">
+    {tr('Column order is significant. UNIQUE rejects duplicate values. No expressions, WHERE clauses, DROP or ALTER are executed here.')}
+   </S.Text>
+   <S.Stack direction="row" align="center" gap={6}>
+    <S.Button variant="secondary" size="xs" disabled={locked||state.busy!=='idle'||!state.draft.columns.length} onClick={()=>void controller.preview()}>
+     {tr(state.busy==='preview'?'Preparing preview…':'Preview CREATE INDEX')}
+    </S.Button>
+    <S.Button variant="primary" size="xs" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>
+     {tr('Confirm create index')}
+    </S.Button>
+   </S.Stack>
+   <S.Card padding={10}>
+    <S.Stack direction="col" gap={6}>
+     <S.Text variant="body" size="sm" weight="semibold">{tr('SQL preview')}</S.Text>
+     <S.Text variant="caption" tone="muted" size="xs">
+      {state.review?tr('Schema revision {revision}. Any form edit invalidates this preview.',{revision:state.review.schemaRevision}):tr('Preview does not create an index. Confirmation requires a current preview.')}
+     </S.Text>
+     <SqlPreview label={tr('Reviewed CREATE INDEX SQL')} sql={state.review?.sql??''}/>
+    </S.Stack>
+   </S.Card>
+   {noticeText ? <S.Text variant="caption" tone="muted" size="xs">{noticeText}</S.Text> : null}
+  </S.Stack>
+ );
 }

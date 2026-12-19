@@ -3,37 +3,49 @@
  * Drivers adapt protocol-specific results into GraphCanvasInputNode and
  * GraphCanvasInputEdge; this view has no engine-specific query protocol.
  *
- * Uses standard HTML primitives (`div`, `span`, `button`), policy-compliant
- * inline styles (`transform`, `width`, `height`), and `--plugin-*` / host CSS
- * tokens. Implements pinned node pointer-dragging with elastic neighbor follow,
- * post-release settle damping, live edge endpoint tracking, background panning,
- * wheel zoom, and keyboard accessibility.
+ * Built exclusively on `@netcatty/plugin-sdk/semantic` primitives:
+ * - Interactive `S.ErCanvas` mode mapping graph nodes/edges with deterministic
+ *   `graphCanvasModel` layout coordinates, click selection, double-click neighbor
+ *   expansion, pan/zoom/drag, and SVG export.
+ * - Inspector Cards mode displaying filterable interactive `S.Card` node tiles
+ *   and a structured relationships list.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type {
+  PluginErColumn,
+  PluginErRelation,
+  PluginErTable,
+} from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { GraphCanvasInputEdge, GraphCanvasInputNode } from '../graphCanvasModel';
+import { Icon } from '../../Icon';
+import type {
+  GraphCanvasInputEdge,
+  GraphCanvasInputNode,
+  GraphCanvasNode,
+  GraphCanvasState,
+  GraphPoint,
+} from '../graphCanvasModel';
 import {
   GRAPH_DEFAULT_BOUNDS,
-  beginCanvasPan,
-  beginNodeDrag,
-  computeEdgeGeometries,
   createGraphCanvasState,
-  endNodeDrag,
   fitGraphToViewport,
   hasGraphPosition,
-  isGraphSimulationActive,
-  moveCanvasPan,
-  moveNodeDrag,
-  nudgeNode,
   relayoutGraphCanvas,
+  safeGraphText,
   selectNode,
-  stepGraphSimulation,
   syncGraphCanvasResult,
   zoomAt,
-  type GraphCanvasState,
-  type GraphPoint,
-  type GraphVelocity,
 } from '../graphCanvasModel';
+import {
+  EmptyBox,
+  SectionHeader,
+  Spacer,
+  StatusBanner,
+  StatusDot,
+  Toolbar,
+  type SemanticTone,
+} from '../semanticKit';
 
 export interface GraphResultCanvasProps {
   nodes: readonly GraphCanvasInputNode[];
@@ -43,17 +55,66 @@ export interface GraphResultCanvasProps {
   onSelectNode?: (nodeId: string | null) => void;
   onExpandNode?: (node: GraphCanvasInputNode) => void;
   onNodePositionChange?: (nodeId: string, position: GraphPoint) => void;
+  onExportSvg?: (svg: string) => void;
 }
 
-const IDENTITY_T = (key: string): string => key;
-const MAX_SIM_FRAME_STEP_MS = 32;
-const REMOTE_GRAPH_STEP_MS = 16;
-const FLICK_HISTORY_MS = 100;
+type CanvasViewMode = 'canvas' | 'cards';
 
-type PointerSample = { x: number; y: number; time: number; id: number };
+const IDENTITY_T = (key: string): string => key;
+
+const TONE_PALETTE: ReadonlyArray<SemanticTone> = [
+  'primary',
+  'success',
+  'warning',
+  'danger',
+  'muted',
+  'default',
+];
+
+const DOT_TONE_PALETTE: ReadonlyArray<'primary' | 'success' | 'warning' | 'danger' | 'muted'> = [
+  'primary',
+  'success',
+  'warning',
+  'danger',
+  'muted',
+  'primary',
+];
+
+const CANVAS_SCALE_X = 2.2;
+const CANVAS_SCALE_Y = 1.8;
+const MAX_CARD_PROPS = 6;
 
 function createKnownPositionRecord(): Record<string, GraphPoint> {
   return Object.create(null) as Record<string, GraphPoint>;
+}
+
+function toneForIndex(toneIndex: number): SemanticTone {
+  return TONE_PALETTE[Math.abs(toneIndex) % TONE_PALETTE.length] ?? 'primary';
+}
+
+function dotToneForIndex(toneIndex: number): 'primary' | 'success' | 'warning' | 'danger' | 'muted' {
+  return DOT_TONE_PALETTE[Math.abs(toneIndex) % DOT_TONE_PALETTE.length] ?? 'primary';
+}
+
+function formatPropValue(value: unknown, maxLen = 28): string {
+  const text = safeGraphText(value);
+  if (!text) return 'null';
+  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+}
+
+function buildErTableDescriptor(item: GraphCanvasNode): {
+  schema: string;
+  name: string;
+  key: string;
+} {
+  const labels = item.node.labels && item.node.labels.length > 0 ? item.node.labels : [item.primaryLabel];
+  const schema = `:${labels.join(':')}`;
+  const rawName = item.displayLabel === `#${item.id}` ? `#${item.id}` : `${item.displayLabel} (#${item.id})`;
+  return {
+    schema,
+    name: rawName,
+    key: `${schema}.${rawName}`,
+  };
 }
 
 export function GraphResultCanvas({
@@ -64,20 +125,18 @@ export function GraphResultCanvas({
   onSelectNode,
   onExpandNode,
   onNodePositionChange,
+  onExportSvg,
 }: GraphResultCanvasProps) {
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const knownPositionsRef = useRef<Record<string, GraphPoint>>(createKnownPositionRecord());
-  const lastDragMovedRef = useRef(false);
-  const lastSimStepTimeRef = useRef<number | null>(null);
-  const pendingPointerRef = useRef<PointerSample | null>(null);
-  const pointerHistoryRef = useRef<PointerSample[]>([]);
-  const frameIdRef = useRef<number | null>(null);
-  const positionChangeRef = useRef(onNodePositionChange);
-  positionChangeRef.current = onNodePositionChange;
-  const initialFitDoneRef = useRef(false);
   const prevNodeIdsRef = useRef<Set<string>>(new Set(nodes.map((n) => n.id)));
   const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
   selectedNodeIdRef.current = selectedNodeId;
+  const positionChangeRef = useRef(onNodePositionChange);
+  positionChangeRef.current = onNodePositionChange;
+
+  const [viewMode, setViewMode] = useState<CanvasViewMode>('canvas');
+  const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  const [canvasResetVersion, setCanvasResetVersion] = useState(0);
 
   const persistKnownPositions = useCallback((positions: Record<string, GraphPoint>) => {
     knownPositionsRef.current = Object.assign(
@@ -111,33 +170,6 @@ export function GraphResultCanvas({
     [],
   );
 
-  const measureStage = useCallback(() => {
-    const el = stageRef.current;
-    if (!el) return null;
-    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      // In host-drawn Remote DOM, the plugin stylesheet lives in the host shadow root
-      // rather than the isolated plugin window, so unstyled layout boxes (position: static)
-      // must not overwrite GRAPH_DEFAULT_BOUNDS.
-      if (window.getComputedStyle(el).position === 'static') {
-        return null;
-      }
-    }
-    const rect = el.getBoundingClientRect();
-    if (rect.width > 80 && rect.height > 80) {
-      return { width: rect.width, height: rect.height, left: rect.left, top: rect.top };
-    }
-    return null;
-  }, []);
-
-  // Center and fit graph once actual stage dimensions are available in browser DOM
-  useEffect(() => {
-    if (initialFitDoneRef.current) return;
-    const measured = measureStage();
-    if (!measured) return;
-    initialFitDoneRef.current = true;
-    commitState((prev) => fitGraphToViewport(prev, measured.width, measured.height, 68));
-  }, [measureStage, commitState]);
-
   // Sync external node/relationship updates while preserving coordinates of still-present IDs
   useEffect(() => {
     const incomingIds = new Set(nodes.map((n) => n.id));
@@ -151,28 +183,24 @@ export function GraphResultCanvas({
     prevNodeIdsRef.current = incomingIds;
 
     commitState((prev) => {
-      const measured = measureStage();
-      const bounds = measured ? { width: measured.width, height: measured.height } : prev.bounds;
-
       if (!hasOverlap && nodes.length > 0) {
         const fresh = createGraphCanvasState(nodes, relationships, {
-          bounds,
+          bounds: prev.bounds,
           selectedNodeId: selectedNodeIdRef.current,
           seed: prev.layoutSeed,
         });
         persistKnownPositions(fresh.positions);
-        lastSimStepTimeRef.current = null;
-        return measured ? fitGraphToViewport(fresh, measured.width, measured.height, 68) : fresh;
+        return fitGraphToViewport(fresh, prev.bounds.width, prev.bounds.height, 68);
       }
 
       const synced = syncGraphCanvasResult(prev, nodes, relationships, {
-        bounds,
+        bounds: prev.bounds,
         preservedPositions: knownPositionsRef.current,
       });
       persistKnownPositions(synced.positions);
       return synced;
     });
-  }, [nodes, relationships, measureStage, persistKnownPositions, commitState]);
+  }, [nodes, relationships, persistKnownPositions, commitState]);
 
   // Keep local selection synced when parent updates selectedNodeId
   useEffect(() => {
@@ -182,484 +210,449 @@ export function GraphResultCanvas({
     });
   }, [selectedNodeId, commitState]);
 
-  // Native non-passive wheel listener for smooth zoom at cursor without scrolling page
+  // Clear label filter if the filtered label no longer exists in current nodes
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const measured = measureStage();
-      const zoomFactor = Math.min(1.25, Math.max(0.8, Math.exp(-event.deltaY * 0.0016)));
+    if (!labelFilter) return;
+    if (!state.nodes.some((n) => n.primaryLabel === labelFilter)) {
+      setLabelFilter(null);
+    }
+  }, [labelFilter, state.nodes]);
+
+  const handleSelectNode = useCallback(
+    (nodeId: string | null) => {
+      commitState((prev) => selectNode(prev, nodeId));
+      onSelectNode?.(nodeId);
+    },
+    [commitState, onSelectNode],
+  );
+
+  const handleZoomStep = useCallback(
+    (factor: number) => {
       commitState((prev) => {
-        let anchorX = prev.bounds.width / 2;
-        let anchorY = prev.bounds.height / 2;
-        if (measured) {
-          const localX = event.clientX - measured.left;
-          const localY = event.clientY - measured.top;
-          if (localX >= 0 && localX <= measured.width && localY >= 0 && localY <= measured.height) {
-            anchorX = localX;
-            anchorY = localY;
-          }
-        }
-        return zoomAt(prev, prev.viewport.zoom * zoomFactor, anchorX, anchorY);
+        const anchorX = prev.bounds.width / 2;
+        const anchorY = prev.bounds.height / 2;
+        return zoomAt(prev, prev.viewport.zoom * factor, anchorX, anchorY);
       });
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-    };
-  }, [measureStage, commitState]);
-
-  // The host forwards high-rate pointer events into the sandbox. Take only the
-  // latest position for each frame, then publish exactly one Remote DOM update
-  // for the node, its neighbors and edges. Pointerup is flushed separately.
-  // Use an on-demand timer because the isolated, host-drawn plugin window is
-  // never shown and its requestAnimationFrame can be suspended by Chromium.
-  const requestGraphFrame = useCallback(function schedule() {
-    if (frameIdRef.current !== null) return;
-    frameIdRef.current = window.setTimeout(() => {
-      const now = performance.now();
-      frameIdRef.current = null;
-      const pending = pendingPointerRef.current;
-      pendingPointerRef.current = null;
-      const before = stateRef.current;
-      const elapsed = lastSimStepTimeRef.current === null
-        ? 16
-        : Math.min(MAX_SIM_FRAME_STEP_MS, Math.max(0, now - lastSimStepTimeRef.current));
-      const next = commitState((current) => {
-        let moved = current;
-        const drag = current.drag;
-        if (pending && drag?.pointerId === pending.id) {
-          moved = drag.kind === 'node'
-            ? moveNodeDrag(current, pending.x, pending.y)
-            : moveCanvasPan(current, pending.x, pending.y);
-          if (moved.drag?.moved) lastDragMovedRef.current = true;
-        }
-        return isGraphSimulationActive(moved) ? stepGraphSimulation(moved, elapsed) : moved;
-      });
-      if (next.positions !== before.positions) {
-        const id = next.drag?.nodeId ?? next.selectedNodeId;
-        if (id && next.positions[id] !== before.positions[id]) {
-          const pos = next.positions[id];
-          const old = before.positions[id];
-          if (pos && (pos.x !== old?.x || pos.y !== old?.y)) positionChangeRef.current?.(id, pos);
-        }
-      }
-      if (isGraphSimulationActive(next) || pendingPointerRef.current) {
-        lastSimStepTimeRef.current = now;
-        schedule();
-      } else {
-        lastSimStepTimeRef.current = null;
-        if (next.positions !== before.positions || isGraphSimulationActive(before)) {
-          persistKnownPositions(next.positions);
-        }
-      }
-    }, REMOTE_GRAPH_STEP_MS);
-  }, [commitState, persistKnownPositions]);
-
-  const applyPointerMove = useCallback(
-    (clientX: number, clientY: number, pointerId: number) => {
-      const drag = stateRef.current.drag;
-      if (!drag || drag.pointerId !== pointerId || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
-      const last = pendingPointerRef.current ?? { x: drag.lastScreenX, y: drag.lastScreenY };
-      if (last.x === clientX && last.y === clientY) return;
-      const sample = { x: clientX, y: clientY, time: performance.now(), id: pointerId };
-      pendingPointerRef.current = sample;
-      if (drag.kind === 'node') {
-        const history = pointerHistoryRef.current;
-        while (history.length && sample.time - history[0].time > FLICK_HISTORY_MS) history.shift();
-        history.push(sample);
-      }
-      requestGraphFrame();
     },
-    [requestGraphFrame],
+    [commitState],
   );
 
-  const applyPointerEnd = useCallback(
-    (pointerId: number, clientX?: number, clientY?: number, cancelled = false) => {
-      const current = stateRef.current;
-      const drag = current.drag;
-      if (!drag || drag.pointerId !== pointerId) return;
+  const handleFitView = useCallback(() => {
+    commitState((prev) => fitGraphToViewport(prev, prev.bounds.width, prev.bounds.height, 68));
+    setCanvasResetVersion((v) => v + 1);
+  }, [commitState]);
 
-      if (!cancelled && clientX !== undefined && clientY !== undefined) {
-        applyPointerMove(clientX, clientY, pointerId);
-      }
-      const pending = pendingPointerRef.current;
-      pendingPointerRef.current = null;
-      const history = pointerHistoryRef.current;
-      pointerHistoryRef.current = [];
-      let velocity: GraphVelocity | undefined;
-      const first = history[0];
-      const last = history[history.length - 1];
-      const span = first && last ? last.time - first.time : 0;
-      if (!cancelled && span >= 12 && last && performance.now() - last.time < 65) {
-        const worldPerSec = 1000 / (span * current.viewport.zoom);
-        velocity = { vx: (last.x - first.x) * worldPerSec, vy: (last.y - first.y) * worldPerSec };
-      }
-      let ended = current;
-      if (!cancelled && pending?.id === pointerId) {
-        ended = drag.kind === 'node'
-          ? moveNodeDrag(current, pending.x, pending.y)
-          : moveCanvasPan(current, pending.x, pending.y);
-      }
-      if (ended.drag?.moved || cancelled) lastDragMovedRef.current = true;
-      const clickedBackground = !cancelled && drag.kind === 'pan' && !ended.drag?.moved;
-      commitState(() => {
-        const next = endNodeDrag(ended, velocity);
-        return clickedBackground ? selectNode(next, null) : next;
-      });
-      persistKnownPositions(ended.positions);
-      if (drag.nodeId && ended.positions[drag.nodeId] && ended.positions[drag.nodeId] !== current.positions[drag.nodeId]) {
-        positionChangeRef.current?.(drag.nodeId, ended.positions[drag.nodeId]);
-      }
-      if (clickedBackground) onSelectNode?.(null);
-      if (isGraphSimulationActive(stateRef.current)) requestGraphFrame();
-    },
-    [applyPointerMove, onSelectNode, commitState, persistKnownPositions, requestGraphFrame],
-  );
-
-  // Real browser fallback for pointer capture, while Remote DOM uses the
-  // forwarded stage or button events. Suppress duplicate coordinates.
-  const isDragging = state.drag !== null;
-  useEffect(() => {
-    if (!isDragging) return;
-    const move = (e: PointerEvent) => applyPointerMove(e.clientX, e.clientY, e.pointerId);
-    const up = (e: PointerEvent) => applyPointerEnd(e.pointerId, e.clientX, e.clientY);
-    const cancel = (e: PointerEvent) => applyPointerEnd(e.pointerId, undefined, undefined, true);
-    const blur = () => {
-      const drag = stateRef.current.drag;
-      if (drag) applyPointerEnd(drag.pointerId, undefined, undefined, true);
-    };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', cancel);
-    window.addEventListener('blur', blur);
-    return () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-      window.removeEventListener('blur', blur);
-    };
-  }, [isDragging, applyPointerMove, applyPointerEnd]);
-
-  useEffect(() => () => {
-    if (frameIdRef.current !== null) window.clearTimeout(frameIdRef.current);
-    frameIdRef.current = null;
-    pendingPointerRef.current = null;
-    pointerHistoryRef.current = [];
-  }, []);
-
-  const handleStagePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || stateRef.current.drag) return;
-    lastDragMovedRef.current = false;
-    pendingPointerRef.current = null;
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Synthetic or unsupported pointer capture environments fall back to window/stage handlers
-    }
-    commitState((prev) => beginCanvasPan(prev, event.clientX, event.clientY, event.pointerId));
-  };
-
-  const handleNodePointerDown = (
-    event: React.PointerEvent<HTMLButtonElement>,
-    nodeId: string,
-  ) => {
-    if (event.button !== 0 || stateRef.current.drag) return;
-    event.stopPropagation();
-    lastDragMovedRef.current = false;
-    pendingPointerRef.current = null;
-    lastSimStepTimeRef.current = null;
-    pointerHistoryRef.current = [{
-      x: event.clientX, y: event.clientY, time: performance.now(), id: event.pointerId,
-    }];
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Synthetic or unsupported pointer capture environments fall back to window/stage handlers
-    }
-    commitState((prev) => beginNodeDrag(prev, nodeId, event.clientX, event.clientY, event.pointerId));
-  };
-
-  const handleNodeClick = (event: React.MouseEvent<HTMLButtonElement>, nodeId: string) => {
-    event.stopPropagation();
-    // A drag should not open the inspector or resize the stage under the pointer.
-    if (lastDragMovedRef.current) return;
-    commitState((prev) => selectNode(prev, nodeId));
-    onSelectNode?.(nodeId);
-  };
-
-  const handleNodeDoubleClick = (
-    event: React.MouseEvent<HTMLButtonElement>,
-    node: GraphCanvasInputNode,
-  ) => {
-    event.stopPropagation();
-    if (lastDragMovedRef.current) return;
-    onExpandNode?.(node);
-  };
-
-  const handleNodeKeyDown = (
-    event: React.KeyboardEvent<HTMLButtonElement>,
-    node: GraphCanvasInputNode,
-  ) => {
-    const step = event.shiftKey ? 60 : 24;
-    let dx = 0;
-    let dy = 0;
-    if (event.key === 'ArrowLeft') dx = -step;
-    else if (event.key === 'ArrowRight') dx = step;
-    else if (event.key === 'ArrowUp') dy = -step;
-    else if (event.key === 'ArrowDown') dy = step;
-    else if (event.key === 'Enter' && event.shiftKey) {
-      event.preventDefault();
-      onExpandNode?.(node);
-      return;
-    } else {
-      return;
-    }
-
-    event.preventDefault();
-    const next = commitState((prev) => nudgeNode(prev, node.id, dx, dy));
-    persistKnownPositions(next.positions);
-    if (hasGraphPosition(next.positions, node.id)) {
-      onNodePositionChange?.(node.id, next.positions[node.id]);
-    }
-    onSelectNode?.(node.id);
-  };
-
-  const handleZoomStep = (factor: number) => {
-    const measured = measureStage();
-    commitState((prev) => {
-      const anchorX = measured ? measured.width / 2 : prev.bounds.width / 2;
-      const anchorY = measured ? measured.height / 2 : prev.bounds.height / 2;
-      return zoomAt(prev, prev.viewport.zoom * factor, anchorX, anchorY);
-    });
-  };
-
-  const handleFitView = () => {
-    const measured = measureStage();
-    commitState((prev) => {
-      const width = measured ? measured.width : prev.bounds.width;
-      const height = measured ? measured.height : prev.bounds.height;
-      return fitGraphToViewport(prev, width, height, 68);
-    });
-  };
-
-  const handleRelayout = () => {
-    const measured = measureStage();
-    lastSimStepTimeRef.current = null;
+  const handleRelayout = useCallback(() => {
     const fitted = commitState((prev) => {
-      const width = measured ? measured.width : prev.bounds.width;
-      const height = measured ? measured.height : prev.bounds.height;
       const laidOut = relayoutGraphCanvas(prev, {
-        bounds: { width, height },
+        bounds: prev.bounds,
         seed: prev.layoutSeed + 1,
       });
-      return fitGraphToViewport(laidOut, width, height, 68);
+      return fitGraphToViewport(laidOut, prev.bounds.width, prev.bounds.height, 68);
     });
     persistKnownPositions(fitted.positions);
-  };
-
-  const { edges, positions } = state;
-  const edgeGeometries = useMemo(() => computeEdgeGeometries({ edges, positions }), [edges, positions]);
-
-  const distinctLabels = useMemo(() => {
-    const seen = new Map<string, number>();
-    for (const node of state.nodes) {
-      if (!seen.has(node.primaryLabel)) {
-        seen.set(node.primaryLabel, node.toneIndex);
+    for (const node of fitted.nodes) {
+      if (hasGraphPosition(fitted.positions, node.id)) {
+        positionChangeRef.current?.(node.id, fitted.positions[node.id]);
       }
     }
-    return Array.from(seen.entries()).slice(0, 6);
+    setCanvasResetVersion((v) => v + 1);
+  }, [commitState, persistKnownPositions]);
+
+  const distinctLabels = useMemo(() => {
+    const counts = new Map<string, { toneIndex: number; count: number }>();
+    for (const node of state.nodes) {
+      const existing = counts.get(node.primaryLabel);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(node.primaryLabel, { toneIndex: node.toneIndex, count: 1 });
+      }
+    }
+    return Array.from(counts.entries()).slice(0, 6);
   }, [state.nodes]);
 
-  const activeNodeId = state.drag?.kind === 'node' ? state.drag.nodeId ?? null : state.selectedNodeId;
+  const visibleNodes = useMemo(() => {
+    if (!labelFilter) return state.nodes;
+    return state.nodes.filter((item) => item.primaryLabel === labelFilter);
+  }, [state.nodes, labelFilter]);
+
+  const visibleNodeIdSet = useMemo(
+    () => new Set(visibleNodes.map((item) => item.id)),
+    [visibleNodes],
+  );
+
+  const visibleEdges = useMemo(
+    () =>
+      state.edges.filter(
+        (edge) => visibleNodeIdSet.has(edge.sourceId) && visibleNodeIdSet.has(edge.targetId),
+      ),
+    [state.edges, visibleNodeIdSet],
+  );
+
+  const nodeById = useMemo(() => {
+    const map = new Map<string, GraphCanvasNode>();
+    for (const item of state.nodes) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [state.nodes]);
+
+  const edgeCountByNodeId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const edge of visibleEdges) {
+      counts.set(edge.sourceId, (counts.get(edge.sourceId) ?? 0) + 1);
+      if (edge.targetId !== edge.sourceId) {
+        counts.set(edge.targetId, (counts.get(edge.targetId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [visibleEdges]);
+
+  const { erTables, erRelations, erLookup } = useMemo(() => {
+    const tables: PluginErTable[] = [];
+    const lookup = new Map<string, GraphCanvasNode>();
+    const tableKeyByNodeId = new Map<string, string>();
+    const zoomScale = state.viewport.zoom || 1;
+
+    for (const item of visibleNodes) {
+      const desc = buildErTableDescriptor(item);
+      tableKeyByNodeId.set(item.id, desc.key);
+      lookup.set(desc.key, item);
+      lookup.set(desc.name, item);
+
+      const props = item.node.properties ?? {};
+      const entries = Object.entries(props);
+      const cols: PluginErColumn[] = [
+        {
+          name: 'id',
+          type: `#${item.id}`,
+          isPk: true,
+        },
+      ];
+      for (const [k, v] of entries.slice(0, MAX_CARD_PROPS)) {
+        cols.push({
+          name: k,
+          type: formatPropValue(v, 22),
+        });
+      }
+      if (entries.length > MAX_CARD_PROPS) {
+        cols.push({
+          name: `+${entries.length - MAX_CARD_PROPS} more`,
+          type: 'props',
+          nullable: true,
+        });
+      }
+
+      tables.push({
+        name: desc.name,
+        schema: desc.schema,
+        columns: cols,
+        x: Math.round(item.x * CANVAS_SCALE_X * zoomScale),
+        y: Math.round(item.y * CANVAS_SCALE_Y * zoomScale),
+      });
+    }
+
+    const relations: PluginErRelation[] = [];
+    for (const edge of visibleEdges) {
+      const fromKey = tableKeyByNodeId.get(edge.sourceId);
+      const toKey = tableKeyByNodeId.get(edge.targetId);
+      if (!fromKey || !toKey) continue;
+      relations.push({
+        fromTable: fromKey,
+        fromColumn: 'id',
+        toTable: toKey,
+        toColumn: 'id',
+        name: edge.type ? `:${edge.type}` : 'REL',
+      });
+    }
+
+    return { erTables: tables, erRelations: relations, erLookup: lookup };
+  }, [visibleNodes, visibleEdges, state.viewport.zoom]);
+
+  const resolveErNode = useCallback(
+    (detail: { table: string; schema?: string }): GraphCanvasNode | undefined => {
+      const fullKey = detail.schema ? `${detail.schema}.${detail.table}` : detail.table;
+      return erLookup.get(fullKey) ?? erLookup.get(detail.table);
+    },
+    [erLookup],
+  );
+
+  const edgeTableRows = useMemo(() => {
+    return visibleEdges.map((edge) => {
+      const src = nodeById.get(edge.sourceId);
+      const dst = nodeById.get(edge.targetId);
+      const propEntries = Object.entries(edge.relationship.properties ?? {});
+      const propsPreview =
+        propEntries.length === 0
+          ? '—'
+          : propEntries
+              .slice(0, 4)
+              .map(([k, v]) => `${k}: ${formatPropValue(v, 20)}`)
+              .join(', ');
+      return {
+        source: src ? `${src.displayLabel} (#${src.id})` : `#${edge.sourceId}`,
+        type: edge.type ? `:${edge.type}` : 'REL',
+        target: dst ? `${dst.displayLabel} (#${dst.id})` : `#${edge.targetId}`,
+        props: propsPreview,
+      };
+    });
+  }, [visibleEdges, nodeById]);
+
   const zoomPercent = Math.round(state.viewport.zoom * 100);
-  const stageClass = [
-    'ndb-graph-canvas-stage',
-    state.drag?.kind === 'pan' ? 'is-panning' : '',
-    state.drag?.kind === 'node' ? 'is-dragging-node' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const canvasKey = `${state.layoutSeed}-${canvasResetVersion}-${labelFilter ?? 'all'}`;
 
   return (
-    <div
-      ref={stageRef}
-      className={stageClass}
-      role="application"
-      aria-label={t('Graph result canvas')}
-      onPointerDown={handleStagePointerDown}
-      onPointerMove={(e) => applyPointerMove(e.clientX, e.clientY, e.pointerId)}
-      onPointerUp={(e) => applyPointerEnd(e.pointerId, e.clientX, e.clientY)}
-      onPointerCancel={(e) => applyPointerEnd(e.pointerId, undefined, undefined, true)}
+    <S.Stack
+      direction="col"
+      layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}
     >
-      {state.truncation && (
-        <div className="ndb-graph-truncation ndb-muted" role="status">
-          {t('Showing {shown} of {total} nodes', {
-            shown: state.nodes.length,
-            total: state.truncation.nodeTotal,
-          })}
-        </div>
-      )}
-      <div
-        className="ndb-graph-world"
-        style={{
-          transform: `translate(${state.viewport.x}px, ${state.viewport.y}px) scale(${state.viewport.zoom})`,
-        }}
-      >
-        <div className="ndb-graph-edges-layer" aria-hidden="true">
-          {edgeGeometries.map((edge) => {
-            const isHighlighted =
-              activeNodeId !== null &&
-              (edge.sourceId === activeNodeId || edge.targetId === activeNodeId);
+      <Toolbar px={10} py={5} gap={6}>
+        <S.Tabs
+          variant="pill"
+          value={viewMode}
+          items={[
+            { id: 'canvas', label: t('Canvas'), badge: visibleNodes.length },
+            { id: 'cards', label: t('Cards'), badge: visibleEdges.length },
+          ]}
+          onChange={(id) => setViewMode(id as CanvasViewMode)}
+        />
 
-            if (edge.isSelfLoop) {
-              const loopSize = 36 + edge.loopOffset;
+        {distinctLabels.length > 0 && (
+          <S.Stack direction="row" align="center" gap={4} wrap>
+            {distinctLabels.map(([label, meta]) => {
+              const isActive = labelFilter === label;
               return (
-                <React.Fragment key={edge.id}>
-                  <div
-                    className={`ndb-graph-edge-loop${isHighlighted ? ' is-highlighted' : ''}`}
-                    style={{
-                      width: `${loopSize}px`,
-                      height: `${loopSize}px`,
-                      transform: `translate(${edge.startX}px, ${edge.startY}px) translate(-22%, -78%)`,
-                    }}
-                  />
-                  {isHighlighted && (
-                    <span
-                      className="ndb-graph-edge-label ndb-mono is-highlighted"
-                      style={{
-                        transform: `translate(${edge.midX}px, ${edge.midY}px) translate(-50%, -50%)`,
-                      }}
-                    >
-                      {edge.type}
-                    </span>
-                  )}
-                </React.Fragment>
-              );
-            }
-
-            if (edge.length <= 0) return null;
-
-            return (
-              <React.Fragment key={edge.id}>
-                <div
-                  className={`ndb-graph-edge-line${isHighlighted ? ' is-highlighted' : ''}`}
-                  style={{
-                    width: `${edge.length}px`,
-                    transform: `translate(${edge.startX}px, ${edge.startY}px) rotate(${edge.angleDeg}deg)`,
-                  }}
+                <S.Button
+                  key={label}
+                  variant={isActive ? 'secondary' : 'ghost'}
+                  size="xs"
+                  active={isActive}
+                  title={isActive ? t('Clear label filter') : `${t('Filter')} :${label}`}
+                  onClick={() => setLabelFilter((prev) => (prev === label ? null : label))}
                 >
-                  <span className="ndb-graph-edge-arrow" />
-                </div>
-                {isHighlighted && edge.showLabel && (
-                  <span
-                    className={`ndb-graph-edge-label ndb-mono${isHighlighted ? ' is-highlighted' : ''}`}
-                    style={{
-                      transform: `translate(${edge.midX}px, ${edge.midY}px) translate(-50%, -50%) rotate(${edge.labelAngleDeg}deg)`,
-                    }}
-                  >
-                    {edge.type}
-                  </span>
-                )}
-              </React.Fragment>
-            );
-          })}
-        </div>
+                  <S.Stack direction="row" align="center" gap={4}>
+                    <StatusDot tone={dotToneForIndex(meta.toneIndex)} size={6} />
+                    <S.Text variant="mono" size="xs">
+                      {`:${label} (${meta.count})`}
+                    </S.Text>
+                  </S.Stack>
+                </S.Button>
+              );
+            })}
+          </S.Stack>
+        )}
 
-        <div className="ndb-graph-nodes-layer">
-          {state.nodes.map((item) => {
-            const isSelected = state.selectedNodeId === item.id;
-            const isBeingDragged =
-              state.drag?.kind === 'node' && state.drag.nodeId === item.id;
-            const nodeClass = [
-              'ndb-graph-node',
-              `ndb-graph-node-tone-${item.toneIndex}`,
-              isSelected ? 'is-selected' : '',
-              isBeingDragged ? 'is-dragging' : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
+        <Spacer />
 
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={nodeClass}
-                aria-label={item.accessibleName}
-                aria-pressed={isSelected}
-                title={item.accessibleName}
-                style={{
-                  transform: `translate(${item.x}px, ${item.y}px) translate(-50%, -50%)`,
-                }}
-                onPointerDown={(e) => handleNodePointerDown(e, item.id)}
-                onClick={(e) => handleNodeClick(e, item.id)}
-                onDoubleClick={(e) => handleNodeDoubleClick(e, item.node)}
-                onKeyDown={(e) => handleNodeKeyDown(e, item.node)}
-              >
-                <span className="ndb-graph-node-title">{item.displayLabel}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        <S.Stack direction="row" align="center" gap={4} layout={{ flexShrink: 0 }}>
+          {state.selectedNodeId && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              title={t('Clear selection')}
+              onClick={() => handleSelectNode(null)}
+            >
+              {t('Clear')}
+            </S.Button>
+          )}
+          <S.Button
+            variant="outline"
+            size="xs"
+            title={t('Zoom out')}
+            onClick={() => handleZoomStep(1 / 1.2)}
+          >
+            {'−'}
+          </S.Button>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {`${zoomPercent}%`}
+          </S.Text>
+          <S.Button
+            variant="outline"
+            size="xs"
+            title={t('Zoom in')}
+            onClick={() => handleZoomStep(1.2)}
+          >
+            {'+'}
+          </S.Button>
+          <S.Button
+            variant="outline"
+            size="xs"
+            title={t('Fit graph')}
+            onClick={handleFitView}
+          >
+            {t('Fit')}
+          </S.Button>
+          <S.Button
+            variant="secondary"
+            size="xs"
+            title={t('Reset layout')}
+            onClick={handleRelayout}
+          >
+            <Icon name="refresh" size={12} />
+            {t('Layout')}
+          </S.Button>
+        </S.Stack>
+      </Toolbar>
 
-      {distinctLabels.length > 0 && (
-        <div
-          className="ndb-graph-legend"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {distinctLabels.map(([label, tone]) => (
-            <span key={label} className="ndb-graph-legend-item ndb-mono">
-              <span className={`ndb-graph-legend-dot ndb-graph-node-tone-${tone}`} />
-              <span>{`:${label}`}</span>
-            </span>
-          ))}
-        </div>
+      {state.truncation && (
+        <S.Box layout={{ px: 10, pt: 6, flexShrink: 0 }}>
+          <StatusBanner
+            tone="warning"
+            icon="alert-circle"
+            message={t('Showing {shown} of {total} nodes', {
+              shown: state.nodes.length,
+              total: state.truncation.nodeTotal,
+            })}
+          />
+        </S.Box>
       )}
 
-      <div
-        className="ndb-graph-controls"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          className="ndb-graph-ctrl-btn ndb-mono"
-          aria-label={t('Zoom out')}
-          title={t('Zoom out')}
-          onClick={() => handleZoomStep(1 / 1.2)}
-        >
-          {'−'}
-        </button>
-        <span className="ndb-graph-zoom-readout ndb-mono">{`${zoomPercent}%`}</span>
-        <button
-          type="button"
-          className="ndb-graph-ctrl-btn ndb-mono"
-          aria-label={t('Zoom in')}
-          title={t('Zoom in')}
-          onClick={() => handleZoomStep(1.2)}
-        >
-          {'+'}
-        </button>
-        <button
-          type="button"
-          className="ndb-graph-ctrl-btn"
-          aria-label={t('Fit graph')}
-          title={t('Fit graph')}
-          onClick={handleFitView}
-        >
-          {t('Fit')}
-        </button>
-        <button
-          type="button"
-          className="ndb-graph-ctrl-btn"
-          aria-label={t('Reset layout')}
-          title={t('Reset layout')}
-          onClick={handleRelayout}
-        >
-          {t('Layout')}
-        </button>
-      </div>
-    </div>
+      {visibleNodes.length === 0 ? (
+        <EmptyBox
+          icon="database"
+          title={t('No graph nodes to display')}
+          description={
+            labelFilter
+              ? t('No nodes match the selected label filter.')
+              : t('Run a query returning nodes and relationships to explore the graph.')
+          }
+          actionLabel={labelFilter ? t('Show all labels') : undefined}
+          onAction={labelFilter ? () => setLabelFilter(null) : undefined}
+        />
+      ) : viewMode === 'canvas' ? (
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <S.ErCanvas
+            key={canvasKey}
+            tables={erTables}
+            relations={erRelations}
+            layout={{ flex: 1, minHeight: 300 }}
+            onTableClick={(detail) => {
+              const hit = resolveErNode(detail);
+              if (hit) handleSelectNode(hit.id);
+            }}
+            onTableDoubleClick={(detail) => {
+              const hit = resolveErNode(detail);
+              if (hit) onExpandNode?.(hit.node);
+            }}
+            onExportSvg={onExportSvg ? ({ svg }) => onExportSvg(svg) : undefined}
+          />
+        </S.Stack>
+      ) : (
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
+            <SectionHeader
+              title={t('Nodes')}
+              count={visibleNodes.length}
+              subtitle={
+                labelFilter ? `${t('Filtered by')} :${labelFilter}` : undefined
+              }
+            />
+
+            <S.Grid columns={3} gap={8}>
+              {visibleNodes.map((item) => {
+                const isSelected = state.selectedNodeId === item.id;
+                const propEntries = Object.entries(item.node.properties ?? {});
+                const relDegree = edgeCountByNodeId.get(item.id) ?? 0;
+                const nodeTone = toneForIndex(item.toneIndex);
+
+                return (
+                  <S.Card
+                    key={item.id}
+                    padding={10}
+                    interactive
+                    selected={isSelected}
+                    tone={isSelected ? 'primary' : 'default'}
+                    onClick={() => handleSelectNode(item.id)}
+                  >
+                    <S.Stack direction="col" gap={6}>
+                      <S.Stack direction="row" align="center" gap={6}>
+                        <StatusDot tone={dotToneForIndex(item.toneIndex)} size={7} />
+                        <S.Badge tone={nodeTone} variant="soft" size="xs">
+                          {`:${item.primaryLabel}`}
+                        </S.Badge>
+                        <S.Text variant="mono" size="xs" tone="muted" truncate>
+                          {`#${item.id}`}
+                        </S.Text>
+                        <Spacer />
+                        {onExpandNode && (
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            title={t('Expand Neighbors')}
+                            onClick={() => onExpandNode(item.node)}
+                          >
+                            <Icon name="plus" size={12} />
+                            {t('Expand')}
+                          </S.Button>
+                        )}
+                      </S.Stack>
+
+                      <S.Text variant="body" size="sm" weight="semibold" truncate>
+                        {item.displayLabel}
+                      </S.Text>
+
+                      {propEntries.length > 0 ? (
+                        <S.Stack direction="col" gap={2}>
+                          {propEntries.slice(0, 4).map(([k, v]) => (
+                            <S.Stack key={k} direction="row" align="center" gap={6}>
+                              <S.Text variant="mono" size="xs" tone="muted">
+                                {`${k}:`}
+                              </S.Text>
+                              <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+                                {formatPropValue(v, 32)}
+                              </S.Text>
+                            </S.Stack>
+                          ))}
+                          {propEntries.length > 4 && (
+                            <S.Text variant="caption" size="xs" tone="muted">
+                              {`+${propEntries.length - 4} more properties`}
+                            </S.Text>
+                          )}
+                        </S.Stack>
+                      ) : (
+                        <S.Text variant="caption" size="xs" tone="muted">
+                          {t('No properties')}
+                        </S.Text>
+                      )}
+
+                      <S.Stack direction="row" align="center" gap={6}>
+                        <S.Badge tone="muted" variant="outline" size="xs">
+                          {`${relDegree} edges`}
+                        </S.Badge>
+                        {item.node.labels && item.node.labels.length > 1 && (
+                          <S.Text variant="mono" size="xs" tone="muted" truncate>
+                            {item.node.labels.slice(1).map((l) => `:${l}`).join(' ')}
+                          </S.Text>
+                        )}
+                      </S.Stack>
+                    </S.Stack>
+                  </S.Card>
+                );
+              })}
+            </S.Grid>
+
+            {edgeTableRows.length > 0 && (
+              <S.Stack direction="col" gap={6}>
+                <SectionHeader title={t('Relationships')} count={edgeTableRows.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'source', label: t('Source') },
+                      { key: 'type', label: t('Type') },
+                      { key: 'target', label: t('Target') },
+                      { key: 'props', label: t('Properties') },
+                    ]}
+                    rows={edgeTableRows}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
+      )}
+    </S.Stack>
   );
 }

@@ -1,13 +1,12 @@
 /**
- * Host-rendered `bi-chart` widget bridge + compact BI chart configuration bar.
+ * Host-rendered `S.BiChart` widget bridge + compact BI chart configuration bar.
  * Shared by `BiAnalyticsTab` and `SqlQueryTab` (both lazy-loaded chunks).
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginBiChartProps } from '@netcatty/plugin-sdk/semantic';
+import type { LayoutProps } from '@netcatty/plugin-contract';
 import React from 'react';
-import {
-  PluginBiChart,
-  type PluginBiChartProps,
-} from '@netcatty/plugin-sdk/host-react';
 import type { ColumnMeta } from '../../drivers/types';
 import {
   BI_AGGREGATIONS,
@@ -21,11 +20,14 @@ import {
   type BiTopN,
 } from '../../bi/types';
 
-export type BiChartViewProps = PluginBiChartProps;
+export type BiChartViewProps = Omit<PluginBiChartProps, 'className' | 'style'> & {
+  layout?: LayoutProps;
+  height?: number;
+};
 
-/** Renders the official host-owned `PluginBiChart` (`bi-chart`) widget from `@netcatty/plugin-sdk/host-react`. */
+/** Renders the official host-owned `S.BiChart` (`bi-chart`) widget from `@netcatty/plugin-sdk/semantic`. */
 export function BiChartView(props: BiChartViewProps) {
-  return <PluginBiChart {...props} />;
+  return <S.BiChart {...props} />;
 }
 
 const CHART_TYPE_LABELS: Record<BiChartType, string> = {
@@ -49,6 +51,25 @@ export interface BiChartControlsBarProps {
   onChange: (patch: Partial<BiChartConfig>) => void;
 }
 
+function ControlField({
+  label,
+  width,
+  children,
+}: {
+  label: string;
+  width?: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <S.Stack direction="row" align="center" gap={5} layout={width ? { width } : undefined}>
+      <S.Text variant="caption" tone="muted" size="xs" weight="medium">
+        {label}
+      </S.Text>
+      {children}
+    </S.Stack>
+  );
+}
+
 export function BiChartControlsBar({
   config,
   columns,
@@ -59,45 +80,40 @@ export function BiChartControlsBar({
   const primaryY = config.yFields[0] ?? '';
   const secondaryY = config.yFields[1] ?? '';
 
+  const columnOptions = columns.map((c) => ({ value: c.name, label: c.name }));
+
   return (
-    <div className={`ndb-bi-controls ${compact ? 'is-compact' : ''}`}>
-      <label className="ndb-bi-ctrl">
-        <span>{t('Chart')}</span>
-        <select
-          aria-label={t('Chart Type')}
+    <S.Stack
+      direction="row"
+      align="center"
+      gap={compact ? 6 : 10}
+      wrap
+      layout={{ flexShrink: 0 }}
+    >
+      <ControlField label={t('Chart')}>
+        <S.Select
+          size="xs"
           value={config.type}
-          onChange={(e) => onChange({ type: e.currentTarget.value as BiChartType })}
-        >
-          {BI_CHART_TYPES.map((ct) => (
-            <option key={ct} value={ct}>
-              {t(CHART_TYPE_LABELS[ct])}
-            </option>
-          ))}
-        </select>
-      </label>
+          options={BI_CHART_TYPES.map((ct) => ({ value: ct, label: t(CHART_TYPE_LABELS[ct]) }))}
+          onChange={(val) => onChange({ type: val as BiChartType })}
+        />
+      </ControlField>
 
-      <label className="ndb-bi-ctrl">
-        <span>{t('X / Dim')}</span>
-        <select
-          aria-label={t('X Dimension')}
+      <ControlField label={t('X / Dim')}>
+        <S.Select
+          size="xs"
           value={config.xField}
-          onChange={(e) => onChange({ xField: e.currentTarget.value })}
-        >
-          {columns.map((c) => (
-            <option key={c.name} value={c.name}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </label>
+          options={columnOptions}
+          onChange={(val) => onChange({ xField: val })}
+        />
+      </ControlField>
 
-      <label className="ndb-bi-ctrl">
-        <span>{t('Y / Metric')}</span>
-        <select
-          aria-label={t('Y Metric')}
+      <ControlField label={t('Y / Metric')}>
+        <S.Select
+          size="xs"
           value={primaryY}
-          onChange={(e) => {
-            const val = e.currentTarget.value;
+          options={[{ value: '', label: t('(Row Count)') }, ...columnOptions]}
+          onChange={(val) => {
             if (!val) {
               onChange({ yFields: [], aggregation: 'count' });
             } else {
@@ -105,123 +121,91 @@ export function BiChartControlsBar({
               onChange({ yFields: [val, ...rest] });
             }
           }}
-        >
-          <option value="">{t('(Row Count)')}</option>
-          {columns.map((c) => (
-            <option key={c.name} value={c.name}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+      </ControlField>
 
       {config.type === 'combo' && columns.length >= 2 && (
-        <label className="ndb-bi-ctrl">
-          <span>{t('Y2')}</span>
-          <select
-            aria-label={t('Secondary Metric')}
+        <ControlField label={t('Y2')}>
+          <S.Select
+            size="xs"
             value={secondaryY}
-            onChange={(e) => {
-              const val = e.currentTarget.value;
+            options={[
+              { value: '', label: t('None') },
+              ...columns.filter((c) => c.name !== primaryY).map((c) => ({ value: c.name, label: c.name })),
+            ]}
+            onChange={(val) => {
               const base = primaryY ? [primaryY] : [];
               onChange({ yFields: val ? [...base, val] : base });
             }}
-          >
-            <option value="">{t('None')}</option>
-            {columns
-              .filter((c) => c.name !== primaryY)
-              .map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-          </select>
-        </label>
+          />
+        </ControlField>
       )}
 
       {config.type === 'stacked-bar' && columns.length >= 2 && (
-        <label className="ndb-bi-ctrl">
-          <span>{t('Group')}</span>
-          <select
-            aria-label={t('Group By')}
+        <ControlField label={t('Group')}>
+          <S.Select
+            size="xs"
             value={config.groupByField ?? ''}
-            onChange={(e) => onChange({ groupByField: e.currentTarget.value || undefined })}
-          >
-            <option value="">{t('None')}</option>
-            {columns
-              .filter((c) => c.name !== config.xField)
-              .map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-          </select>
-        </label>
+            options={[
+              { value: '', label: t('None') },
+              ...columns.filter((c) => c.name !== config.xField).map((c) => ({ value: c.name, label: c.name })),
+            ]}
+            onChange={(val) => onChange({ groupByField: val || undefined })}
+          />
+        </ControlField>
       )}
 
       {config.type !== 'scatter' && (
-        <label className="ndb-bi-ctrl">
-          <span>{t('Agg')}</span>
-          <select
-            aria-label={t('Aggregation')}
+        <ControlField label={t('Agg')}>
+          <S.Select
+            size="xs"
             value={config.aggregation}
-            onChange={(e) => onChange({ aggregation: e.currentTarget.value as BiAggregation })}
-          >
-            {BI_AGGREGATIONS.map((agg) => (
-              <option key={agg} value={agg}>
-                {agg.toUpperCase()}
-              </option>
-            ))}
-          </select>
-        </label>
+            options={BI_AGGREGATIONS.map((agg) => ({ value: agg, label: agg.toUpperCase() }))}
+            onChange={(val) => onChange({ aggregation: val as BiAggregation })}
+          />
+        </ControlField>
       )}
 
       {!compact && config.type !== 'scatter' && (
         <>
-          <label className="ndb-bi-ctrl">
-            <span>{t('Sort')}</span>
-            <select
-              aria-label={t('Sort Order')}
+          <ControlField label={t('Sort')}>
+            <S.Select
+              size="xs"
               value={config.sort}
-              onChange={(e) => onChange({ sort: e.currentTarget.value as BiSortOrder })}
-            >
-              <option value="value-desc">{t('Value ↓')}</option>
-              <option value="value-asc">{t('Value ↑')}</option>
-              <option value="label-asc">{t('Label A-Z')}</option>
-              <option value="none">{t('Original')}</option>
-            </select>
-          </label>
+              options={[
+                { value: 'value-desc', label: t('Value ↓') },
+                { value: 'value-asc', label: t('Value ↑') },
+                { value: 'label-asc', label: t('Label A-Z') },
+                { value: 'none', label: t('Original') },
+              ]}
+              onChange={(val) => onChange({ sort: val as BiSortOrder })}
+            />
+          </ControlField>
 
-          <label className="ndb-bi-ctrl">
-            <span>{t('Top')}</span>
-            <select
-              aria-label={t('Top N')}
+          <ControlField label={t('Top')}>
+            <S.Select
+              size="xs"
               value={String(config.topN)}
-              onChange={(e) => onChange({ topN: Number(e.currentTarget.value) as BiTopN })}
-            >
-              <option value="10">10</option>
-              <option value="20">20</option>
-              <option value="50">50</option>
-              <option value="0">{t('All')}</option>
-            </select>
-          </label>
+              options={[
+                { value: '10', label: '10' },
+                { value: '20', label: '20' },
+                { value: '50', label: '50' },
+                { value: '0', label: t('All') },
+              ]}
+              onChange={(val) => onChange({ topN: Number(val) as BiTopN })}
+            />
+          </ControlField>
 
-          <label className="ndb-bi-ctrl">
-            <span>{t('Format')}</span>
-            <select
-              aria-label={t('Value Format')}
+          <ControlField label={t('Format')}>
+            <S.Select
+              size="xs"
               value={config.valueFormat}
-              onChange={(e) => onChange({ valueFormat: e.currentTarget.value as BiChartValueFormat })}
-            >
-              {BI_VALUE_FORMATS.map((fmt) => (
-                <option key={fmt} value={fmt}>
-                  {fmt}
-                </option>
-              ))}
-            </select>
-          </label>
+              options={BI_VALUE_FORMATS.map((fmt) => ({ value: fmt, label: fmt }))}
+              onChange={(val) => onChange({ valueFormat: val as BiChartValueFormat })}
+            />
+          </ControlField>
         </>
       )}
-    </div>
+    </S.Stack>
   );
 }

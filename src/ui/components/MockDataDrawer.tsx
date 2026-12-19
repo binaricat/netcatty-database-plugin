@@ -1,8 +1,9 @@
 /**
  * Mock / Test Data Generator Right Drawer.
- * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+ * Lazy-loaded via React.lazy. Pure Semantic v2 UI.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Icon } from '../../Icon';
 import type { RelationalDriver, TableStructure } from '../../drivers/types';
@@ -19,6 +20,7 @@ import {
   isRelationalDriver,
   schemaCacheKey,
 } from '../sessionManager';
+import { DrawerShell, FormField, SectionHeader, Spacer, StatusBanner } from '../semanticKit';
 import type { ActiveSession } from '../types';
 
 export interface MockDataDrawerProps {
@@ -163,268 +165,262 @@ export function MockDataDrawer({
     }
   };
 
+  const tableOptions = useMemo(
+    () => tables.map((tb) => ({ value: tb, label: tb })),
+    [tables],
+  );
+
+  const presetOptions = useMemo(
+    () => MOCK_PRESET_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label })),
+    [],
+  );
+
+  const previewColumns = useMemo(
+    () => previewData.columns.map((c, idx) => ({ key: `c_${idx}`, label: c })),
+    [previewData.columns],
+  );
+
+  const previewRows = useMemo(
+    () =>
+      previewData.rows.map((row) =>
+        Object.fromEntries(row.map((cell, cIdx) => [`c_${cIdx}`, cell === null ? 'NULL' : String(cell)])),
+      ),
+    [previewData.rows],
+  );
+
   return (
-    <aside className="ndb-drawer ndb-drawer-picker" style={{ width: 560 }}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <h2>{t('Mock Data Generator')}</h2>
-          <span className="ndb-drawer-subtitle ndb-mono">{`${session.connection.name} · ${db}`}</span>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
-
-      <div className="ndb-drawer-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {/* Target Table & Count Controls */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px 90px 80px', gap: 8, alignItems: 'end' }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span className="ndb-field-label">{t('Table')}</span>
-            <select
-              className="ndb-select-sm ndb-mono"
-              value={selectedTable}
-              onChange={(e) => setSelectedTable(e.currentTarget.value)}
+    <DrawerShell
+      title={t('Mock Data Generator')}
+      subtitle={`${session.connection.name} · ${db}`}
+      icon="sparkles"
+      width={560}
+      onClose={onClose}
+      closeLabel={t('Close')}
+      footer={
+        <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+          {onOpenSqlInQuery && (
+            <S.Button
+              variant="secondary"
+              size="sm"
+              disabled={!selectedTable || previewData.columns.length === 0}
+              onClick={handleOpenSql}
             >
-              {tables.map((tb) => (
-                <option key={tb} value={tb}>{tb}</option>
-              ))}
-            </select>
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span className="ndb-field-label">{t('Rows')}</span>
-            <input
-              type="number"
-              min={1}
-              max={10000}
-              className="ndb-input-sm ndb-mono"
-              value={rowCount}
-              onChange={(e) => setRowCount(Math.max(1, Math.min(10000, Number(e.currentTarget.value) || 1)))}
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span className="ndb-field-label">{t('Batch')}</span>
-            <input
-              type="number"
-              min={1}
-              max={500}
-              className="ndb-input-sm ndb-mono"
-              value={batchSize}
-              onChange={(e) => setBatchSize(Math.max(1, Math.min(500, Number(e.currentTarget.value) || 100)))}
-            />
-          </label>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-            title={t('Re-roll preview seed')}
-            onClick={() => setSeed((s) => (s + 7919) % 100000)}
+              <Icon name="file-code" size={13} />
+              {t('Open INSERT SQL')}
+            </S.Button>
+          )}
+          <Spacer />
+          <S.Button
+            variant="primary"
+            size="sm"
+            disabled={executing || readOnly || !selectedTable || previewData.columns.length === 0}
+            loading={executing}
+            onClick={() => void handleExecute()}
           >
-            <Icon name="refresh" />
-            {t('Roll')}
-          </button>
-        </div>
-
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Per-Column Rules */}
-        {loading ? (
-          <div className="ndb-muted">{t('Loading table columns...')}</div>
-        ) : (
-          structure && (
-            <div className="ndb-section-box" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div className="ndb-inline-row">
-                <strong style={{ fontSize: 12 }}>{t('Column Rules')}</strong>
-                <div className="ndb-spacer" />
-                <span className="ndb-muted ndb-mono" style={{ fontSize: 11 }}>{`${rules.length} cols`}</span>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
-                {rules.map((rule) => (
-                  <div
-                    key={rule.columnName}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '125px 150px 1fr 56px',
-                      gap: 6,
-                      alignItems: 'center',
-                      padding: '4px 0',
-                      borderBottom: '1px solid var(--plugin-hairline)',
-                    }}
-                  >
-                    <div className="ndb-truncate" title={`${rule.columnName} (${rule.dataType})`}>
-                      <div className="ndb-mono ndb-truncate" style={{ fontSize: 12, fontWeight: 500 }}>{rule.columnName}</div>
-                      <div className="ndb-muted ndb-mono ndb-truncate" style={{ fontSize: 10 }}>{rule.dataType}</div>
-                    </div>
-
-                    <select
-                      className="ndb-select-sm"
-                      value={rule.preset}
-                      onChange={(e) => updateRule(rule.columnName, { preset: e.currentTarget.value as MockPresetId })}
-                    >
-                      {MOCK_PRESET_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>{opt.label}</option>
-                      ))}
-                    </select>
-
-                    {/* Preset-specific compact parameter */}
-                    <div>
-                      {(rule.preset === 'int' || rule.preset === 'float') && (
-                        <div className="ndb-inline-row" style={{ gap: 4 }}>
-                          <input
-                            type="number"
-                            className="ndb-input-sm ndb-mono"
-                            style={{ width: 64 }}
-                            value={rule.min ?? 0}
-                            onChange={(e) => updateRule(rule.columnName, { min: Number(e.currentTarget.value) })}
-                            placeholder="min"
-                          />
-                          <span className="ndb-muted">..</span>
-                          <input
-                            type="number"
-                            className="ndb-input-sm ndb-mono"
-                            style={{ width: 64 }}
-                            value={rule.max ?? 1000}
-                            onChange={(e) => updateRule(rule.columnName, { max: Number(e.currentTarget.value) })}
-                            placeholder="max"
-                          />
-                        </div>
-                      )}
-                      {rule.preset === 'enum' && (
-                        <input
-                          type="text"
-                          className="ndb-input-sm ndb-mono"
-                          style={{ width: '100%' }}
-                          value={rule.enumValues ?? ''}
-                          onChange={(e) => updateRule(rule.columnName, { enumValues: e.currentTarget.value })}
-                          placeholder="a:50,b:30,c:20"
-                        />
-                      )}
-                      {rule.preset === 'regex' && (
-                        <input
-                          type="text"
-                          className="ndb-input-sm ndb-mono"
-                          style={{ width: '100%' }}
-                          value={rule.pattern ?? '[A-Z]{2}-[0-9]{4}'}
-                          onChange={(e) => updateRule(rule.columnName, { pattern: e.currentTarget.value })}
-                          placeholder="[A-Z]{2}-[0-9]{4}"
-                        />
-                      )}
-                      {rule.preset === 'constant' && (
-                        <input
-                          type="text"
-                          className="ndb-input-sm ndb-mono"
-                          style={{ width: '100%' }}
-                          value={rule.constantValue ?? ''}
-                          onChange={(e) => updateRule(rule.columnName, { constantValue: e.currentTarget.value })}
-                          placeholder="Constant..."
-                        />
-                      )}
-                      {rule.preset === 'sequence' && (
-                        <div className="ndb-inline-row" style={{ gap: 4 }}>
-                          <input
-                            type="number"
-                            className="ndb-input-sm ndb-mono"
-                            style={{ width: 64 }}
-                            value={rule.seqStart ?? 1}
-                            onChange={(e) => updateRule(rule.columnName, { seqStart: Number(e.currentTarget.value) })}
-                            title="Start"
-                          />
-                          <span className="ndb-muted">+</span>
-                          <input
-                            type="number"
-                            className="ndb-input-sm ndb-mono"
-                            style={{ width: 52 }}
-                            value={rule.seqStep ?? 1}
-                            onChange={(e) => updateRule(rule.columnName, { seqStep: Number(e.currentTarget.value) })}
-                            title="Step"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      className="ndb-input-sm ndb-mono"
-                      title={t('NULL %')}
-                      disabled={rule.preset === 'skip'}
-                      value={rule.nullPercent ?? 0}
-                      onChange={(e) =>
-                        updateRule(rule.columnName, {
-                          nullPercent: Math.max(0, Math.min(100, Number(e.currentTarget.value) || 0)),
-                        })
-                      }
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )
-        )}
-
-        {/* Live Sample Preview */}
-        {previewData.columns.length > 0 && (
-          <div className="ndb-section-box" style={{ padding: 10 }}>
-            <div className="ndb-inline-row" style={{ marginBottom: 6 }}>
-              <strong style={{ fontSize: 12 }}>{t('Live Preview')}</strong>
-              <div className="ndb-spacer" />
-              <span className="ndb-muted ndb-mono" style={{ fontSize: 11 }}>{`Showing ${previewData.rows.length} of ${rowCount}`}</span>
-            </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    {previewData.columns.map((c) => (
-                      <th key={c} className="ndb-mono">{c}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {previewData.rows.map((row, rIdx) => (
-                    <tr key={rIdx}>
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="ndb-mono" style={{ whiteSpace: 'nowrap', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {cell === null ? <span className="ndb-muted">NULL</span> : String(cell)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <footer className="ndb-drawer-footer">
-        {onOpenSqlInQuery && (
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-            disabled={!selectedTable || previewData.columns.length === 0}
-            onClick={handleOpenSql}
-          >
-            <Icon name="file-code" />
-            {t('Open INSERT SQL')}
-          </button>
-        )}
-        <div className="ndb-spacer" />
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-primary ndb-btn-sm"
-          disabled={executing || readOnly || !selectedTable || previewData.columns.length === 0}
-          onClick={() => void handleExecute()}
+            {`▶ ${t('Insert')} ${rowCount} ${t('Rows')}`}
+          </S.Button>
+        </S.Stack>
+      }
+    >
+      {/* Target Table & Count Controls */}
+      <S.Stack direction="row" align="end" gap={8}>
+        <FormField label={t('Table')} flex={1}>
+          <S.Select
+            size="sm"
+            value={selectedTable}
+            options={tableOptions}
+            onChange={setSelectedTable}
+          />
+        </FormField>
+        <FormField label={t('Rows')} width={88}>
+          <S.Input
+            type="number"
+            size="sm"
+            value={String(rowCount)}
+            onChange={(val) => setRowCount(Math.max(1, Math.min(10000, Number(val) || 1)))}
+          />
+        </FormField>
+        <FormField label={t('Batch')} width={84}>
+          <S.Input
+            type="number"
+            size="sm"
+            value={String(batchSize)}
+            onChange={(val) => setBatchSize(Math.max(1, Math.min(500, Number(val) || 100)))}
+          />
+        </FormField>
+        <S.Button
+          variant="secondary"
+          size="sm"
+          title={t('Re-roll preview seed')}
+          onClick={() => setSeed((s) => (s + 7919) % 100000)}
         >
-          <Icon name={executing ? 'loader' : 'play'} />
-          {`${t('Insert')} ${rowCount} ${t('Rows')}`}
-        </button>
-      </footer>
-    </aside>
+          <Icon name="refresh" size={13} />
+          {t('Roll')}
+        </S.Button>
+      </S.Stack>
+
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
+
+      {/* Per-Column Rules */}
+      {loading ? (
+        <S.Text variant="caption" tone="muted" size="sm">
+          {t('Loading table columns...')}
+        </S.Text>
+      ) : (
+        structure && (
+          <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Stack direction="col" gap={8}>
+              <SectionHeader title={t('Column Rules')} count={`${rules.length} cols`} />
+
+              <S.ScrollArea axis="y" layout={{ maxHeight: 250 }}>
+                <S.Stack direction="col" gap={4}>
+                  {rules.map((rule) => (
+                    <S.Stack
+                      key={rule.columnName}
+                      direction="row"
+                      align="center"
+                      gap={6}
+                      layout={{ py: 5, border: 'bottom' }}
+                    >
+                      <S.Stack direction="col" gap={1} layout={{ width: 120, flexShrink: 0, minWidth: 0 }}>
+                        <S.Text variant="mono" size="xs" weight="medium" truncate>
+                          {rule.columnName}
+                        </S.Text>
+                        <S.Text variant="mono" size="xs" tone="muted" truncate>
+                          {rule.dataType}
+                        </S.Text>
+                      </S.Stack>
+
+                      <S.Select
+                        size="xs"
+                        value={rule.preset}
+                        options={presetOptions}
+                        onChange={(val) => updateRule(rule.columnName, { preset: val as MockPresetId })}
+                        layout={{ width: 142, flexShrink: 0 }}
+                      />
+
+                      {/* Preset-specific compact parameter */}
+                      <S.Box layout={{ flex: 1, minWidth: 0 }}>
+                        {(rule.preset === 'int' || rule.preset === 'float') && (
+                          <S.Stack direction="row" align="center" gap={4}>
+                            <S.Input
+                              type="number"
+                              size="xs"
+                              value={String(rule.min ?? 0)}
+                              onChange={(val) => updateRule(rule.columnName, { min: Number(val) })}
+                              placeholder="min"
+                              layout={{ flex: 1, minWidth: 0 }}
+                            />
+                            <S.Text variant="caption" tone="muted" size="xs">
+                              ..
+                            </S.Text>
+                            <S.Input
+                              type="number"
+                              size="xs"
+                              value={String(rule.max ?? 1000)}
+                              onChange={(val) => updateRule(rule.columnName, { max: Number(val) })}
+                              placeholder="max"
+                              layout={{ flex: 1, minWidth: 0 }}
+                            />
+                          </S.Stack>
+                        )}
+                        {rule.preset === 'enum' && (
+                          <S.Input
+                            type="text"
+                            size="xs"
+                            value={rule.enumValues ?? ''}
+                            onChange={(val) => updateRule(rule.columnName, { enumValues: val })}
+                            placeholder="a:50,b:30,c:20"
+                            layout={{ width: '100%' }}
+                          />
+                        )}
+                        {rule.preset === 'regex' && (
+                          <S.Input
+                            type="text"
+                            size="xs"
+                            value={rule.pattern ?? '[A-Z]{2}-[0-9]{4}'}
+                            onChange={(val) => updateRule(rule.columnName, { pattern: val })}
+                            placeholder="[A-Z]{2}-[0-9]{4}"
+                            layout={{ width: '100%' }}
+                          />
+                        )}
+                        {rule.preset === 'constant' && (
+                          <S.Input
+                            type="text"
+                            size="xs"
+                            value={rule.constantValue ?? ''}
+                            onChange={(val) => updateRule(rule.columnName, { constantValue: val })}
+                            placeholder="Constant..."
+                            layout={{ width: '100%' }}
+                          />
+                        )}
+                        {rule.preset === 'sequence' && (
+                          <S.Stack direction="row" align="center" gap={4}>
+                            <S.Input
+                              type="number"
+                              size="xs"
+                              value={String(rule.seqStart ?? 1)}
+                              onChange={(val) => updateRule(rule.columnName, { seqStart: Number(val) })}
+                              placeholder="Start"
+                              layout={{ flex: 1, minWidth: 0 }}
+                            />
+                            <S.Text variant="caption" tone="muted" size="xs">
+                              +
+                            </S.Text>
+                            <S.Input
+                              type="number"
+                              size="xs"
+                              value={String(rule.seqStep ?? 1)}
+                              onChange={(val) => updateRule(rule.columnName, { seqStep: Number(val) })}
+                              placeholder="Step"
+                              layout={{ width: 50, flexShrink: 0 }}
+                            />
+                          </S.Stack>
+                        )}
+                      </S.Box>
+
+                      <S.Input
+                        type="number"
+                        size="xs"
+                        disabled={rule.preset === 'skip'}
+                        value={String(rule.nullPercent ?? 0)}
+                        placeholder={t('NULL %')}
+                        onChange={(val) =>
+                          updateRule(rule.columnName, {
+                            nullPercent: Math.max(0, Math.min(100, Number(val) || 0)),
+                          })
+                        }
+                        layout={{ width: 56, flexShrink: 0 }}
+                      />
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.ScrollArea>
+            </S.Stack>
+          </S.Box>
+        )
+      )}
+
+      {/* Live Sample Preview */}
+      {previewData.columns.length > 0 && (
+        <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+          <S.Stack direction="col" gap={8}>
+            <SectionHeader
+              title={t('Live Preview')}
+              subtitle={`Showing ${previewData.rows.length} of ${rowCount}`}
+            />
+            <S.ScrollArea axis="x" layout={{ border: 'all', radius: 'sm' }}>
+              <S.Table
+                compact
+                striped
+                columns={previewColumns}
+                rows={previewRows}
+              />
+            </S.ScrollArea>
+          </S.Stack>
+        </S.Box>
+      )}
+    </DrawerShell>
   );
 }
 

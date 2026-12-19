@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, Spacer } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import {SqlPreview} from './SqlPreview';
 import {createTableTranslator,translateCreateTableNotice} from './createTableI18n';
@@ -41,20 +43,68 @@ export function CreateTable({context,handleId,onCreated,onClose,onBusyChange}:{c
  const locked=state.busy==='apply'||state.created;
  const locale=context.environment?.locale??'en';
  const tr=createTableTranslator(locale);
- return <section className="create-table" aria-label={tr('Create SQLite table')}>
-  <header className="results-heading create-table-header"><div className="create-table-intro"><h2>{tr('Create table')}</h2><p className="hint">{tr('Disposable SQLite only. Define columns, preview the exact SQL, then confirm once.')}</p></div><button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancelReview())onClose();}}>{tr(state.created?'Close':'Cancel')}</button></header>
-  <label className="create-table-name">{tr('Table name')}<input aria-label={tr('New table name')} maxLength={128} value={state.draft.name} disabled={locked} onChange={event=>controller.setName(event.currentTarget.value)}/></label>
-  <div className="results-heading create-table-columns-heading"><strong>{tr('Columns · {count} / 32',{count:state.draft.columns.length})}</strong><button className="secondary toolbar-button" disabled={locked||state.draft.columns.length>=32} onClick={()=>controller.addColumn()}>{tr('Add column')}</button></div>
-  <div className="create-table-columns">{state.draft.columns.map((column,index)=><div className="create-table-column" key={index}>
-   <label className="create-table-column-name">{tr('Name')}<input aria-label={tr('Column {index} name',{index:index+1})} maxLength={128} value={column.name} disabled={locked} onChange={event=>controller.setColumn(index,{name:event.currentTarget.value})}/></label>
-   <label className="create-table-column-type">{tr('Type')}<select aria-label={tr('Column {index} type',{index:index+1})} value={column.type} disabled={locked} onChange={event=>controller.setColumn(index,{type:event.currentTarget.value as typeof column.type})}>{SQLITE_TABLE_TYPES.map(type=><option key={type} value={type}>{type}</option>)}</select></label>
-   <label className="create-table-constraint create-table-primary-key"><input aria-label={tr('Column {index} primary key',{index:index+1})} type="checkbox" checked={column.primaryKey} disabled={locked} onChange={event=>controller.setColumn(index,{primaryKey:event.currentTarget.checked})}/>{tr('Primary key')}</label>
-   <label className="create-table-constraint create-table-nullable"><input aria-label={tr('Column {index} nullable',{index:index+1})} type="checkbox" checked={column.nullable} disabled={locked||column.primaryKey} onChange={event=>controller.setColumn(index,{nullable:event.currentTarget.checked})}/>{tr('Nullable')}</label>
-   <button className="secondary toolbar-button create-table-remove" aria-label={tr('Remove column {index}',{index:index+1})} disabled={locked||state.draft.columns.length<=1} onClick={()=>controller.removeColumn(index)}>{tr('Remove')}</button>
-  </div>)}</div>
-  <p className="hint create-table-constraints-note">{tr('At most one primary key. Selecting it clears the previous primary key and forces NOT NULL. No defaults, expressions, foreign keys, DROP or ALTER are executed here.')}</p>
-  <div className="results-heading create-table-actions"><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'} onClick={()=>void controller.preview()}>{tr(state.busy==='preview'?'Preparing preview…':'Preview CREATE TABLE')}</button><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>{tr('Confirm create table')}</button></div>
-  <section className="create-table-review" aria-label={tr('CREATE TABLE review')}><strong>{tr('SQL preview')}</strong><p className="hint">{state.review?tr('Schema revision {revision}. Any form edit invalidates this preview.',{revision:state.review.schemaRevision}):tr('Preview does not create a table. Confirmation is unavailable until a current preview exists.')}</p><SqlPreview label={tr('Reviewed CREATE TABLE SQL')} sql={state.review?.sql??''}/></section>
-  <p className="create-table-status" role="status">{translateCreateTableNotice(locale,state.notice)}</p>
- </section>;
+ const typeOptions=SQLITE_TABLE_TYPES.map(type=>({value:type,label:type}));
+ const noticeText=translateCreateTableNotice(locale,state.notice);
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="row" align="start" gap={8}>
+    <S.Stack direction="col" gap={2} layout={{flex:1,minWidth:0}}>
+     <S.Text variant="h2" size="md" weight="semibold">{tr('Create table')}</S.Text>
+     <S.Text variant="caption" tone="muted" size="xs">{tr('Disposable SQLite only. Define columns, preview the exact SQL, then confirm once.')}</S.Text>
+    </S.Stack>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancelReview())onClose();}}>
+     {tr(state.created?'Close':'Cancel')}
+    </S.Button>
+   </S.Stack>
+   <FormField label={tr('Table name')}>
+    <S.Input size="sm" value={state.draft.name} disabled={locked} onChange={value=>controller.setName(value)}/>
+   </FormField>
+   <S.Stack direction="row" align="center" gap={8}>
+    <S.Text variant="body" size="sm" weight="semibold">{tr('Columns · {count} / 32',{count:state.draft.columns.length})}</S.Text>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={locked||state.draft.columns.length>=32} onClick={()=>controller.addColumn()}>
+     {tr('Add column')}
+    </S.Button>
+   </S.Stack>
+   <S.Stack direction="col" gap={6}>
+    {state.draft.columns.map((column,index)=>(
+     <S.Stack key={index} direction="row" align="end" gap={8} wrap>
+      <FormField label={tr('Name')} flex={1}>
+       <S.Input size="sm" value={column.name} disabled={locked} onChange={value=>controller.setColumn(index,{name:value.slice(0,128)})}/>
+      </FormField>
+      <FormField label={tr('Type')} width={130}>
+       <S.Select size="sm" value={column.type} disabled={locked} options={typeOptions} onChange={value=>controller.setColumn(index,{type:value as typeof column.type})}/>
+      </FormField>
+      <S.Checkbox label={tr('Primary key')} checked={column.primaryKey} disabled={locked} onChange={checked=>controller.setColumn(index,{primaryKey:checked})}/>
+      <S.Checkbox label={tr('Nullable')} checked={column.nullable} disabled={locked||column.primaryKey} onChange={checked=>controller.setColumn(index,{nullable:checked})}/>
+      <S.Button variant="secondary" size="xs" disabled={locked||state.draft.columns.length<=1} onClick={()=>controller.removeColumn(index)}>
+       {tr('Remove')}
+      </S.Button>
+     </S.Stack>
+    ))}
+   </S.Stack>
+   <S.Text variant="caption" tone="muted" size="xs">
+    {tr('At most one primary key. Selecting it clears the previous primary key and forces NOT NULL. No defaults, expressions, foreign keys, DROP or ALTER are executed here.')}
+   </S.Text>
+   <S.Stack direction="row" align="center" gap={6}>
+    <S.Button variant="secondary" size="xs" disabled={locked||state.busy!=='idle'} onClick={()=>void controller.preview()}>
+     {tr(state.busy==='preview'?'Preparing preview…':'Preview CREATE TABLE')}
+    </S.Button>
+    <S.Button variant="primary" size="xs" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>
+     {tr('Confirm create table')}
+    </S.Button>
+   </S.Stack>
+   <S.Card padding={10}>
+    <S.Stack direction="col" gap={6}>
+     <S.Text variant="body" size="sm" weight="semibold">{tr('SQL preview')}</S.Text>
+     <S.Text variant="caption" tone="muted" size="xs">
+      {state.review?tr('Schema revision {revision}. Any form edit invalidates this preview.',{revision:state.review.schemaRevision}):tr('Preview does not create a table. Confirmation is unavailable until a current preview exists.')}
+     </S.Text>
+     <SqlPreview label={tr('Reviewed CREATE TABLE SQL')} sql={state.review?.sql??''}/>
+    </S.Stack>
+   </S.Card>
+   {noticeText ? <S.Text variant="caption" tone="muted" size="xs">{noticeText}</S.Text> : null}
+  </S.Stack>
+ );
 }

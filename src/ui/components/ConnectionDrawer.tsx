@@ -1,7 +1,7 @@
 /**
- * Sleek Database Connection Drawer (`AsidePanel` style, 420px wide) AND standalone modal support.
+ * Sleek Database Connection Drawer (`AsidePanel` style, 440px wide) AND standalone modal support.
  * Features:
- * - Visual 22-Engine Picker Grid with category tabs + instant search + crisp DB brand icons
+ * - Visual 76-Engine Picker Grid with category tabs + instant search + crisp DB brand icons
  * - URI / DSN Quick Import bar
  * - Full connection config + encrypted password (`context.secrets`)
  * - TLS / STARTTLS selector + Allow Self-Signed toggle
@@ -10,11 +10,13 @@
  * - Live Test Connection (version + latency ms) + Save + Save & Connect
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { PluginContext } from '@netcatty/plugin-sdk';
 import { Icon } from '../../Icon';
 import { driverById, drivers, type DriverId } from '../../driverRegistry';
 import type { TestConnectionResult, TlsMode } from '../../drivers/types';
+import { DrawerShell, FormField, Spacer, StatusBanner } from '../semanticKit';
 import { makeDefaultConnection, testSavedConnection } from '../sessionManager';
 import { SQLITE_FILE_FILTERS, deriveSqliteConnectionName, tryBindSqliteFileHandle } from '../sqliteFileStore';
 import {
@@ -23,7 +25,7 @@ import {
   type SavedConnection,
 } from '../types';
 import { parseConnectionUri } from '../uriParser';
-import { EngineIcon } from './EngineBadge';
+import { EngineIcon, EnvColorDot } from './EngineBadge';
 
 type PickerCategory =
   | 'all'
@@ -84,7 +86,9 @@ export function ConnectionDrawer({
   const [pickerPage, setPickerPage] = useState(0);
 
   const [draft, setDraft] = useState<SavedConnection>(() =>
-    editingConnection ? { ...editingConnection, sshTunnel: { ...editingConnection.sshTunnel } } : makeDefaultConnection(initialEngine ?? 'postgres'),
+    editingConnection
+      ? { ...editingConnection, sshTunnel: { ...editingConnection.sshTunnel } }
+      : makeDefaultConnection(initialEngine ?? 'postgres'),
   );
   const [password, setPassword] = useState<string>(initialPassword ?? '');
   const [passwordTouched, setPasswordTouched] = useState(false);
@@ -234,7 +238,10 @@ export function ConnectionDrawer({
         sqliteFileHandleId: res.handleId,
         sqliteFileBindingToken: bindingToken ?? prev.sqliteFileBindingToken,
         database: res.name,
-        name: prev.name === 'Sample SQLite' || !prev.name ? deriveSqliteConnectionName(res.name) : prev.name,
+        name:
+          prev.name === 'Sample SQLite' || !prev.name
+            ? deriveSqliteConnectionName(res.name)
+            : prev.name,
       }));
       setTestResult(null);
     } catch (err) {
@@ -247,7 +254,7 @@ export function ConnectionDrawer({
     setTestResult(null);
     setFormError(null);
     try {
-      const effectivePw = passwordTouched ? password : (password || undefined);
+      const effectivePw = passwordTouched ? password : password || undefined;
       const res = await testSavedConnection(context, draft, effectivePw, sqliteBytes, (token) => {
         setDraft((prev) => ({
           ...prev,
@@ -312,164 +319,199 @@ export function ConnectionDrawer({
     { id: 'local', label: t('Local / Edge') },
   ];
 
+  const headerTitle =
+    step === 'picker'
+      ? t('Select Database Engine')
+      : editingConnection
+        ? t('Edit Connection')
+        : t('New Connection');
+
+  const headerSubtitle =
+    step === 'picker'
+      ? `${drivers.length} engines · Pure-TS wire protocols + Netcatty TLS & Vault SSH`
+      : `${profile?.label ?? String(draft.engine)}${liveSupported ? '' : ' · Unsupported'}`;
+
   return (
-    <aside
-      className={
-        standalone
-          ? 'ndb-drawer ndb-drawer-standalone'
-          : step === 'picker'
-            ? 'ndb-drawer ndb-drawer-picker'
-            : 'ndb-drawer ndb-drawer-connection'
+    <DrawerShell
+      title={headerTitle}
+      subtitle={headerSubtitle}
+      icon="database"
+      width={step === 'picker' ? 540 : 440}
+      standalone={standalone}
+      onClose={standalone ? undefined : onClose}
+      closeLabel={t('Close')}
+      headerActions={
+        step === 'form' && !editingConnection ? (
+          <S.Button variant="ghost" size="xs" onClick={() => setStep('picker')}>
+            {t('Back')}
+          </S.Button>
+        ) : undefined
       }
-      role="dialog"
-      aria-label={editingConnection ? t('Edit Connection') : t('New Connection')}
-    >
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          {step === 'form' && !editingConnection && (
-            <button
-              type="button"
-              className="ndb-icon-btn ndb-icon-flip"
-              title={t('Back')}
-              aria-label={t('Back')}
-              onClick={() => setStep('picker')}
+      footer={
+        step === 'form' ? (
+          <S.Stack direction="row" align="center" gap={8} layout={{ width: '100%' }}>
+            <S.Button
+              variant="secondary"
+              size="sm"
+              disabled={!variantLiveSupported || testing || saving}
+              loading={testing}
+              onClick={() => void handleTest()}
             >
-              <Icon name="chevron-right" />
-            </button>
-          )}
-          <div>
-            <h2>{step === 'picker' ? t('Select Database Engine') : (editingConnection ? t('Edit Connection') : t('New Connection'))}</h2>
-            <p className="ndb-drawer-subtitle">
-              {step === 'picker'
-                ? `${drivers.length} engines · Pure-TS wire protocols + Netcatty TLS & Vault SSH`
-                : `${profile?.label ?? String(draft.engine)}${liveSupported ? '' : ' · Unsupported'}`}
-            </p>
-          </div>
-        </div>
-        {!standalone && (
-          <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-            <Icon name="x" />
-          </button>
-        )}
-      </header>
-
+              <Icon name={testing ? 'loader' : 'play'} size={13} />
+              {testing ? t('Testing...') : t('Test Connection')}
+            </S.Button>
+            <Spacer />
+            <S.Button
+              variant="secondary"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleSubmit(false)}
+            >
+              {t('Save')}
+            </S.Button>
+            <S.Button
+              variant="primary"
+              size="sm"
+              disabled={!canConnect || !variantLiveSupported || saving}
+              title={
+                !canConnect
+                  ? t('Open the Database workbench to connect. Saving is available here.')
+                  : undefined
+              }
+              onClick={() => void handleSubmit(true)}
+            >
+              {t('Save & Connect')}
+            </S.Button>
+          </S.Stack>
+        ) : undefined
+      }
+    >
       {step === 'picker' ? (
-        <div key="picker" className="ndb-drawer-body">
-          <div className="ndb-picker-search">
-            <Icon name="search" />
-            <input
-              type="text"
-              placeholder={t('Search engines...')}
-              value={search}
-              onChange={(e) => {
-                setSearch(e.currentTarget.value);
-                setPickerPage(0);
-              }}
-            />
-          </div>
+        <S.Stack key="picker" direction="col" gap={12}>
+          <S.Input
+            type="search"
+            size="sm"
+            placeholder={t('Search engines...')}
+            value={search}
+            layout={{ width: '100%' }}
+            onChange={(val) => {
+              setSearch(val);
+              setPickerPage(0);
+            }}
+          />
 
-          <div className="ndb-pill-tabs" role="tablist">
+          <S.Stack direction="row" align="center" gap={4} wrap>
             {categories.map((cat) => (
-              <button
+              <S.Button
                 key={cat.id}
-                type="button"
-                role="tab"
-                aria-selected={category === cat.id}
-                className={`ndb-pill-tab ${category === cat.id ? 'is-active' : ''}`}
+                variant="ghost"
+                size="xs"
+                active={category === cat.id}
                 onClick={() => {
                   setCategory(cat.id);
                   setPickerPage(0);
                 }}
               >
                 {cat.label}
-              </button>
+              </S.Button>
             ))}
-          </div>
+          </S.Stack>
 
-          <div className="ndb-engine-picker-grid">
+          <S.Grid columns={3} gap={8}>
             {visibleEngines.map((eng) => {
               const supported = isLiveSupportedEngine(eng.id);
               const selected = draft.engine === eng.id;
               return (
-                <button
+                <S.Card
                   key={eng.id}
-                  type="button"
-                  className={`ndb-engine-tile ${selected ? 'is-selected' : ''} ${supported ? '' : 'is-catalog'}`}
+                  padding={10}
+                  interactive
+                  selected={selected}
+                  tone={supported ? 'default' : 'muted'}
                   onClick={() => selectEngine(eng.id)}
                 >
-                  <span className="engine-mark ndb-engine-tile-mark">
+                  <S.Stack direction="col" align="center" gap={6}>
                     <EngineIcon engine={eng.id} theme={theme} size={26} />
-                  </span>
-                  <strong className="ndb-engine-tile-name">{eng.label}</strong>
-                  {!supported && (
-                    <span className="ndb-engine-tile-badge">
-                      {t('Catalog')}
-                    </span>
-                  )}
-                </button>
+                    <S.Text variant="body" size="xs" weight="medium" truncate>
+                      {eng.label}
+                    </S.Text>
+                    {!supported && (
+                      <S.Badge tone="muted" variant="outline" size="xs">
+                        {t('Catalog')}
+                      </S.Badge>
+                    )}
+                  </S.Stack>
+                </S.Card>
               );
             })}
-          </div>
+          </S.Grid>
 
           {totalPickerPages > 1 && (
-            <div className="ndb-picker-pager">
-              <span className="ndb-muted ndb-mono">
+            <S.Stack direction="row" align="center" gap={8} layout={{ pt: 4 }}>
+              <S.Text variant="mono" tone="muted" size="xs">
                 {`${pageStart + 1}–${Math.min(pageStart + visibleEngines.length, filteredEngines.length)} / ${filteredEngines.length}`}
-              </span>
-              <div className="ndb-inline-row">
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                  disabled={safePickerPage === 0}
-                  onClick={() => setPickerPage((p) => Math.max(0, p - 1))}
-                >
-                  {t('Previous')}
-                </button>
-                <span className="ndb-muted ndb-mono">{`${safePickerPage + 1} / ${totalPickerPages}`}</span>
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                  disabled={safePickerPage >= totalPickerPages - 1}
-                  onClick={() => setPickerPage((p) => Math.min(totalPickerPages - 1, p + 1))}
-                >
-                  {t('Next')}
-                </button>
-              </div>
-            </div>
+              </S.Text>
+              <Spacer />
+              <S.Button
+                variant="ghost"
+                size="xs"
+                disabled={safePickerPage === 0}
+                onClick={() => setPickerPage((p) => Math.max(0, p - 1))}
+              >
+                {t('Previous')}
+              </S.Button>
+              <S.Text variant="mono" tone="muted" size="xs">
+                {`${safePickerPage + 1} / ${totalPickerPages}`}
+              </S.Text>
+              <S.Button
+                variant="ghost"
+                size="xs"
+                disabled={safePickerPage >= totalPickerPages - 1}
+                onClick={() => setPickerPage((p) => Math.min(totalPickerPages - 1, p + 1))}
+              >
+                {t('Next')}
+              </S.Button>
+            </S.Stack>
           )}
-        </div>
+        </S.Stack>
       ) : (
-        <div key="form" className="ndb-drawer-body ndb-form-body">
+        <S.Stack key="form" direction="col" gap={12}>
           {/* Selected Engine Banner */}
-          <div className="ndb-selected-engine-bar">
-            <EngineIcon engine={draft.engine} theme={theme} size={26} />
-            <div className="ndb-selected-engine-info">
-              <strong>{profile?.label ?? String(draft.engine)}</strong>
-              <small>
-                {variantLiveSupported && profile
-                  ? isSqlite
-                    ? 'Local SQLite 3 (sql.js)'
-                    : `${(selectedVariant?.wireFamily ?? profile.wireFamily).toUpperCase()} wire protocol`
-                  : 'Unsupported engine — no bundled wire driver'}
-              </small>
-            </div>
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={() => setStep('picker')}>
-              {t('Edit')}
-            </button>
-          </div>
+          <S.Box surface="subtle" border="all" radius="md" layout={{ px: 10, py: 8 }}>
+            <S.Stack direction="row" align="center" gap={10}>
+              <EngineIcon engine={draft.engine} theme={theme} size={26} />
+              <S.Stack direction="col" gap={1} layout={{ flex: 1, minWidth: 0 }}>
+                <S.Text variant="body" size="sm" weight="semibold" truncate>
+                  {profile?.label ?? String(draft.engine)}
+                </S.Text>
+                <S.Text variant="caption" tone="muted" size="xs" truncate>
+                  {variantLiveSupported && profile
+                    ? isSqlite
+                      ? 'Local SQLite 3 (sql.js)'
+                      : `${(selectedVariant?.wireFamily ?? profile.wireFamily).toUpperCase()} wire protocol`
+                    : 'Unsupported engine — no bundled wire driver'}
+                </S.Text>
+              </S.Stack>
+              <S.Button variant="ghost" size="xs" onClick={() => setStep('picker')}>
+                {t('Edit')}
+              </S.Button>
+            </S.Stack>
+          </S.Box>
 
           {profile?.qualification === 'alias' && (
-            <p className="ndb-muted">{t('Vendor compatibility is unverified. Test this product variant before use.')}</p>
+            <StatusBanner
+              tone="warning"
+              message={t('Vendor compatibility is unverified. Test this product variant before use.')}
+            />
           )}
 
           {profile?.variants && profile.variants.length > 1 && (
-            <label className="ndb-field">
-              <span>{t('Protocol Variant')}</span>
-              <select
-                className="ndb-mono"
+            <FormField label={t('Protocol Variant')}>
+              <S.Select
+                size="sm"
                 value={selectedVariant?.id ?? ''}
-                onChange={(e) => {
-                  const nextId = e.currentTarget.value;
+                options={profile.variants.map((v) => ({ value: v.id, label: v.label }))}
+                onChange={(nextId) => {
                   const nextVar = profile.variants?.find((v) => v.id === nextId);
                   setDraft({
                     ...draft,
@@ -478,476 +520,443 @@ export function ConnectionDrawer({
                   });
                   setTestResult(null);
                 }}
-              >
-                {profile.variants.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+              />
+            </FormField>
           )}
 
           {/* URI / DSN Quick Import */}
           {isNetworkEngine && (
-            <div className="ndb-uri-box">
-              <label className="ndb-field-label">{t('Import from URI / DSN')}</label>
-              <div className="ndb-inline-row">
-                <input
-                  type="text"
-                  className="ndb-mono"
-                  placeholder="postgres://user:pass@127.0.0.1:5432/mydb"
-                  value={uriInput}
-                  onChange={(e) => setUriInput(e.currentTarget.value)}
-                />
-                <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={handleParseUri}>
-                  {t('Parse')}
-                </button>
-              </div>
-              {uriError && <p className="ndb-field-error">{uriError}</p>}
-            </div>
+            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <FormField label={t('Import from URI / DSN')} error={uriError ?? undefined}>
+                <S.Stack direction="row" align="center" gap={6}>
+                  <S.Input
+                    type="text"
+                    size="sm"
+                    placeholder="postgres://user:pass@127.0.0.1:5432/mydb"
+                    value={uriInput}
+                    layout={{ flex: 1 }}
+                    onChange={(val) => setUriInput(val)}
+                    onSubmit={handleParseUri}
+                  />
+                  <S.Button variant="secondary" size="sm" onClick={handleParseUri}>
+                    {t('Parse')}
+                  </S.Button>
+                </S.Stack>
+              </FormField>
+            </S.Box>
           )}
 
           {/* Basic Metadata */}
-          <div className="ndb-form-grid">
-            <label className="ndb-field">
-              <span>{t('Name')}</span>
-              <input
+          <S.Grid columns={2} gap={8}>
+            <FormField label={t('Name')} required>
+              <S.Input
                 type="text"
+                size="sm"
                 value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })}
+                onChange={(val) => setDraft({ ...draft, name: val })}
               />
-            </label>
-            <label className="ndb-field">
-              <span>{t('Folder / Group')}</span>
-              <input
+            </FormField>
+            <FormField label={t('Folder / Group')}>
+              <S.Input
                 type="text"
+                size="sm"
                 placeholder="Production / Local"
                 value={draft.group}
-                onChange={(e) => setDraft({ ...draft, group: e.currentTarget.value })}
+                onChange={(val) => setDraft({ ...draft, group: val })}
               />
-            </label>
-          </div>
+            </FormField>
+          </S.Grid>
 
-          <div className="ndb-field">
-            <span>{t('Color Tag')}</span>
-            <div className="ndb-color-swatches">
+          <FormField label={t('Color Tag')}>
+            <S.Stack direction="row" align="center" gap={6} wrap>
               {ENV_COLORS.map((c) => (
-                <button
+                <S.Button
                   key={c}
-                  type="button"
-                  aria-label={c}
-                  aria-pressed={draft.color === c}
-                  className={`ndb-color-swatch ndb-swatch-${c} ${draft.color === c ? 'is-chosen' : ''}`}
+                  variant="outline"
+                  size="xs"
+                  active={draft.color === c}
                   onClick={() => setDraft({ ...draft, color: c })}
-                />
+                >
+                  {c !== 'none' && <EnvColorDot color={c} size={8} />}
+                  {c}
+                </S.Button>
               ))}
-            </div>
-          </div>
+            </S.Stack>
+          </FormField>
 
           {/* Read-Only / Safe Mode (P0-2) */}
-          <div className="ndb-section-box">
-            <label className="ndb-checkbox-row ndb-section-toggle">
-              <input
-                type="checkbox"
-                checked={Boolean(draft.readOnly)}
-                onChange={(e) => setDraft({ ...draft, readOnly: e.currentTarget.checked })}
-              />
-              <Icon name="shield" />
-              <strong>{t('Read-Only Mode')}</strong>
-            </label>
-            <p className="ndb-hint-line">{t('Block all INSERT, UPDATE, DELETE, DDL, and NoSQL write operations')}</p>
-          </div>
+          <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Stack direction="col" gap={4}>
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Checkbox
+                  checked={Boolean(draft.readOnly)}
+                  label={t('Read-Only Mode')}
+                  onChange={(checked) => setDraft({ ...draft, readOnly: checked })}
+                />
+                <Icon name="shield" size={13} />
+              </S.Stack>
+              <S.Text variant="caption" tone="muted" size="xs">
+                {t('Block all INSERT, UPDATE, DELETE, DDL, and NoSQL write operations')}
+              </S.Text>
+            </S.Stack>
+          </S.Box>
 
           {/* SQLite Source Picker */}
           {isSqlite && (
-            <div className="ndb-section-box">
-              <label className="ndb-field">
-                <span>{t('SQLite Source')}</span>
-                <select
-                  value={draft.sqliteMode}
-                  onChange={(e) => {
-                    const nextMode = e.currentTarget.value as SavedConnection['sqliteMode'];
-                    if (nextMode !== 'file' && draft.sqliteFileBindingToken) {
-                      void context.ui.revokeFileBinding?.(draft.sqliteFileBindingToken).catch(() => {});
-                    }
-                    setDraft({
-                      ...draft,
-                      sqliteMode: nextMode,
-                      ...(nextMode !== 'file'
-                        ? { sqliteFileName: undefined, sqliteFileHandleId: undefined, sqliteFileBindingToken: undefined }
-                        : {}),
-                    });
-                  }}
-                >
-                  <option value="demo">{t('Sample Shop Database (In-Memory)')}</option>
-                  <option value="memory">{t('Empty In-Memory Database')}</option>
-                  <option value="file">{t('Local .db / .sqlite File')}</option>
-                </select>
-              </label>
-              {draft.sqliteMode === 'file' && (
-                <div className="ndb-file-row">
-                  <span className="ndb-mono ndb-truncate">
-                    {draft.sqliteFileName || t('No file chosen')}
-                  </span>
-                  <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={() => void handlePickSqliteFile()}>
-                    <Icon name="folder" />
-                    {t('Choose SQLite File...')}
-                  </button>
-                </div>
-              )}
-            </div>
+            <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Stack direction="col" gap={8}>
+                <FormField label={t('SQLite Source')}>
+                  <S.Select
+                    size="sm"
+                    value={draft.sqliteMode}
+                    options={[
+                      { value: 'demo', label: t('Sample Shop Database (In-Memory)') },
+                      { value: 'memory', label: t('Empty In-Memory Database') },
+                      { value: 'file', label: t('Local .db / .sqlite File') },
+                    ]}
+                    onChange={(val) => {
+                      const nextMode = val as SavedConnection['sqliteMode'];
+                      if (nextMode !== 'file' && draft.sqliteFileBindingToken) {
+                        void context.ui.revokeFileBinding?.(draft.sqliteFileBindingToken).catch(() => {});
+                      }
+                      setDraft({
+                        ...draft,
+                        sqliteMode: nextMode,
+                        ...(nextMode !== 'file'
+                          ? {
+                              sqliteFileName: undefined,
+                              sqliteFileHandleId: undefined,
+                              sqliteFileBindingToken: undefined,
+                            }
+                          : {}),
+                      });
+                    }}
+                  />
+                </FormField>
+                {draft.sqliteMode === 'file' && (
+                  <S.Stack direction="row" align="center" gap={8}>
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+                      {draft.sqliteFileName || t('No file chosen')}
+                    </S.Text>
+                    <S.Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handlePickSqliteFile()}
+                    >
+                      <Icon name="folder" size={13} />
+                      {t('Choose SQLite File...')}
+                    </S.Button>
+                  </S.Stack>
+                )}
+              </S.Stack>
+            </S.Box>
           )}
 
           {/* Network Endpoint Fields */}
           {isNetworkEngine && (
             <>
-              <div className="ndb-form-grid ndb-grid-host-port">
-                <label className="ndb-field">
-                  <span>{t('Host')}</span>
-                  <input
+              <S.Stack direction="row" align="start" gap={8}>
+                <FormField label={t('Host')} flex={3}>
+                  <S.Input
                     type="text"
-                    className="ndb-mono"
+                    size="sm"
                     placeholder="127.0.0.1"
                     value={draft.host}
-                    onChange={(e) => setDraft({ ...draft, host: e.currentTarget.value })}
+                    onChange={(val) => setDraft({ ...draft, host: val })}
                   />
-                </label>
-                <label className="ndb-field">
-                  <span>{t('Port')}</span>
-                  <input
+                </FormField>
+                <FormField label={t('Port')} width={110}>
+                  <S.Input
                     type="number"
-                    className="ndb-mono"
-                    min={1}
-                    max={65535}
-                    value={draft.port}
-                    onChange={(e) => setDraft({ ...draft, port: Number(e.currentTarget.value) || profile?.defaultPort || 0 })}
+                    size="sm"
+                    value={String(draft.port)}
+                    onChange={(val) =>
+                      setDraft({ ...draft, port: Number(val) || profile?.defaultPort || 0 })
+                    }
                   />
-                </label>
-              </div>
+                </FormField>
+              </S.Stack>
 
               {!isRedis && (
-                <div className="ndb-form-grid">
-                  <label className="ndb-field">
-                    <span>{t('Database / Schema')}</span>
-                    <input
+                <S.Grid columns={2} gap={8}>
+                  <FormField label={t('Database / Schema')}>
+                    <S.Input
                       type="text"
-                      className="ndb-mono"
+                      size="sm"
                       placeholder={isMongo ? 'shop_demo' : 'postgres'}
                       value={draft.database}
-                      onChange={(e) => setDraft({ ...draft, database: e.currentTarget.value })}
+                      onChange={(val) => setDraft({ ...draft, database: val })}
                     />
-                  </label>
+                  </FormField>
                   {isMongo && (
-                    <label className="ndb-field">
-                      <span>{t('Auth Source')}</span>
-                      <input
+                    <FormField label={t('Auth Source')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="admin"
                         value={draft.authSource}
-                        onChange={(e) => setDraft({ ...draft, authSource: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, authSource: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {isClickhouse && (
-                    <label className="ndb-field">
-                      <span>HTTP Path</span>
-                      <input
+                    <FormField label="HTTP Path">
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="/"
                         value={draft.httpPath}
-                        onChange={(e) => setDraft({ ...draft, httpPath: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, httpPath: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {isNeo4j && (
-                    <label className="ndb-field">
-                      <span>{t('Protocol')}</span>
-                      <select
-                        className="ndb-mono"
+                    <FormField label={t('Protocol')}>
+                      <S.Select
+                        size="sm"
                         value={draft.protocol ?? 'bolt'}
-                        onChange={(e) => {
-                          const proto = e.currentTarget.value as 'bolt' | 'http';
+                        options={[
+                          { value: 'bolt', label: 'Bolt Binary (7687)' },
+                          { value: 'http', label: 'HTTP Cypher API (7474)' },
+                        ]}
+                        onChange={(val) => {
+                          const proto = val as 'bolt' | 'http';
                           setDraft({
                             ...draft,
                             protocol: proto,
-                            port: proto === 'http' && draft.port === 7687 ? 7474 : proto === 'bolt' && draft.port === 7474 ? 7687 : draft.port,
+                            port:
+                              proto === 'http' && draft.port === 7687
+                                ? 7474
+                                : proto === 'bolt' && draft.port === 7474
+                                  ? 7687
+                                  : draft.port,
                           });
                         }}
-                      >
-                        <option value="bolt">Bolt Binary (7687)</option>
-                        <option value="http">HTTP Cypher API (7474)</option>
-                      </select>
-                    </label>
+                      />
+                    </FormField>
                   )}
                   {hasOrgField && (
-                    <label className="ndb-field">
-                      <span>{t('Organization')}</span>
-                      <input
+                    <FormField label={t('Organization')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="my-org"
                         value={draft.org ?? ''}
-                        onChange={(e) => setDraft({ ...draft, org: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, org: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {hasNamespaceField && (
-                    <label className="ndb-field">
-                      <span>{t('Namespace')}</span>
-                      <input
+                    <FormField label={t('Namespace')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="public"
                         value={draft.namespace ?? ''}
-                        onChange={(e) => setDraft({ ...draft, namespace: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, namespace: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {hasAccountIdField && (
-                    <label className="ndb-field">
-                      <span>{t('Account / Project ID')}</span>
-                      <input
+                    <FormField label={t('Account / Project ID')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="account-or-project-id"
                         value={draft.accountId ?? ''}
-                        onChange={(e) => setDraft({ ...draft, accountId: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, accountId: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {hasWarehouseIdField && (
-                    <label className="ndb-field">
-                      <span>{t('Warehouse ID')}</span>
-                      <input
+                    <FormField label={t('Warehouse ID')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="warehouse-id"
                         value={draft.warehouseId ?? ''}
-                        onChange={(e) => setDraft({ ...draft, warehouseId: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, warehouseId: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {hasRegionField && (
-                    <label className="ndb-field">
-                      <span>{t('Region')}</span>
-                      <input
+                    <FormField label={t('Region')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="us-east-1"
                         value={draft.region ?? ''}
-                        onChange={(e) => setDraft({ ...draft, region: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, region: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
                   {hasVhostField && (
-                    <label className="ndb-field">
-                      <span>{t('Virtual Host')}</span>
-                      <input
+                    <FormField label={t('Virtual Host')}>
+                      <S.Input
                         type="text"
-                        className="ndb-mono"
+                        size="sm"
                         placeholder="/"
                         value={draft.vhost ?? '/'}
-                        onChange={(e) => setDraft({ ...draft, vhost: e.currentTarget.value })}
+                        onChange={(val) => setDraft({ ...draft, vhost: val })}
                       />
-                    </label>
+                    </FormField>
                   )}
-                </div>
+                </S.Grid>
               )}
 
               {hasApiKeyField && (
-                <label className="ndb-field">
-                  <span>{t('API Key / Token')}</span>
-                  <input
+                <FormField label={t('API Key / Token')}>
+                  <S.Input
                     type="password"
-                    className="ndb-mono"
+                    size="sm"
                     placeholder="Optional bearer token or API key"
                     value={draft.apiKey ?? ''}
-                    onChange={(e) => setDraft({ ...draft, apiKey: e.currentTarget.value })}
+                    onChange={(val) => setDraft({ ...draft, apiKey: val })}
                   />
-                </label>
+                </FormField>
               )}
 
               {isRedis && (
-                <label className="ndb-field">
-                  <span>{t('Redis DB Index')}</span>
-                  <select
-                    className="ndb-mono"
-                    value={draft.redisDb}
-                    onChange={(e) => setDraft({ ...draft, redisDb: Number(e.currentTarget.value) })}
-                  >
-                    {Array.from({ length: 16 }, (_, i) => (
-                      <option key={i} value={i}>{`DB ${i}`}</option>
-                    ))}
-                  </select>
-                </label>
+                <FormField label={t('Redis DB Index')}>
+                  <S.Select
+                    size="sm"
+                    value={String(draft.redisDb)}
+                    options={Array.from({ length: 16 }, (_, i) => ({
+                      value: String(i),
+                      label: `DB ${i}`,
+                    }))}
+                    onChange={(val) => setDraft({ ...draft, redisDb: Number(val) })}
+                  />
+                </FormField>
               )}
 
-              <div className="ndb-form-grid">
-                <label className="ndb-field">
-                  <span>{t('Username')}</span>
-                  <input
+              <S.Grid columns={2} gap={8}>
+                <FormField label={t('Username')}>
+                  <S.Input
                     type="text"
-                    className="ndb-mono"
+                    size="sm"
                     placeholder={isRedis ? '(optional ACL user)' : 'netcatty'}
                     value={draft.username}
-                    onChange={(e) => setDraft({ ...draft, username: e.currentTarget.value })}
+                    onChange={(val) => setDraft({ ...draft, username: val })}
                   />
-                </label>
-                <label className="ndb-field">
-                  <span>{t('Password')}</span>
-                  <input
+                </FormField>
+                <FormField label={t('Password')}>
+                  <S.Input
                     type="password"
-                    className="ndb-mono"
+                    size="sm"
                     placeholder={draft.hasPassword && !passwordTouched ? '•••••••• (saved)' : ''}
                     value={password}
-                    onChange={(e) => {
-                      setPassword(e.currentTarget.value);
+                    onChange={(val) => {
+                      setPassword(val);
                       setPasswordTouched(true);
                     }}
                   />
-                </label>
-              </div>
-              <p className="ndb-hint-line">
-                <Icon name="shield" />
-                {t('Stored encrypted in Netcatty Secrets')}
-              </p>
+                </FormField>
+              </S.Grid>
+              <S.Stack direction="row" align="center" gap={6}>
+                <Icon name="shield" size={12} />
+                <S.Text variant="caption" tone="muted" size="xs">
+                  {t('Stored encrypted in Netcatty Secrets')}
+                </S.Text>
+              </S.Stack>
 
               {/* TLS / STARTTLS Section */}
-              <div className="ndb-section-box">
-                <label className="ndb-field">
-                  <span>{t('TLS / Encryption')}</span>
-                  <select
-                    value={draft.tlsMode}
-                    onChange={(e) => setDraft({ ...draft, tlsMode: e.currentTarget.value as TlsMode })}
-                  >
-                    <option value="disable">{t('Off')}</option>
-                    <option value="prefer">{t('Prefer STARTTLS')}</option>
-                    <option value="require">{t('Require STARTTLS')}</option>
-                    <option value="verify-full">{t('Direct TLS')}</option>
-                  </select>
-                </label>
-                {draft.tlsMode !== 'disable' && (
-                  <label className="ndb-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={draft.allowSelfSigned}
-                      onChange={(e) => setDraft({ ...draft, allowSelfSigned: e.currentTarget.checked })}
+              <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                <S.Stack direction="col" gap={8}>
+                  <FormField label={t('TLS / Encryption')}>
+                    <S.Select
+                      size="sm"
+                      value={draft.tlsMode}
+                      options={[
+                        { value: 'disable', label: t('Off') },
+                        { value: 'prefer', label: t('Prefer STARTTLS') },
+                        { value: 'require', label: t('Require STARTTLS') },
+                        { value: 'verify-full', label: t('Direct TLS') },
+                      ]}
+                      onChange={(val) => setDraft({ ...draft, tlsMode: val as TlsMode })}
                     />
-                    <span>{t('Allow self-signed certificate (prompts for fingerprint approval)')}</span>
-                  </label>
-                )}
-              </div>
+                  </FormField>
+                  {draft.tlsMode !== 'disable' && (
+                    <S.Checkbox
+                      checked={draft.allowSelfSigned}
+                      label={t('Allow self-signed certificate (prompts for fingerprint approval)')}
+                      onChange={(checked) => setDraft({ ...draft, allowSelfSigned: checked })}
+                    />
+                  )}
+                </S.Stack>
+              </S.Box>
 
               {/* Netcatty Vault SSH Tunnel Section */}
-              <div className="ndb-section-box">
-                <label className="ndb-checkbox-row ndb-section-toggle">
-                  <input
-                    type="checkbox"
+              <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                <S.Stack direction="col" gap={8}>
+                  <S.Checkbox
                     checked={draft.sshTunnel.enabled}
-                    onChange={(e) =>
+                    label={t('Netcatty Vault SSH Tunnel')}
+                    onChange={(checked) =>
                       setDraft({
                         ...draft,
-                        sshTunnel: { ...draft.sshTunnel, enabled: e.currentTarget.checked },
+                        sshTunnel: { ...draft.sshTunnel, enabled: checked },
                       })
                     }
                   />
-                  <strong>{t('Netcatty Vault SSH Tunnel')}</strong>
-                </label>
-                {draft.sshTunnel.enabled && (
-                  <div className="ndb-ssh-panel">
-                    {draft.sshTunnel.hostLabel ? (
-                      <div className="ndb-ssh-bound-row">
-                        <span className="ndb-tag ndb-tag-ssh">
-                          <Icon name="server" />
-                          {draft.sshTunnel.hostLabel}
-                        </span>
-                        {draft.sshTunnel.hostBindingToken && (
-                          <span className="ndb-tag ndb-tag-ok">{t('Durable tunnel bound')}</span>
-                        )}
-                      </div>
-                    ) : null}
-                    <div className="ndb-inline-row">
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                        onClick={() => void handlePickVaultHost()}
-                      >
-                        <Icon name="server" />
-                        {draft.sshTunnel.hostLabel ? t('Change Host') : t('Pick Vault SSH Host')}
-                      </button>
-                      {draft.sshTunnel.hostBindingToken && (
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                          onClick={() => void handleRevokeBinding()}
-                        >
-                          {t('Revoke Binding')}
-                        </button>
+                  {draft.sshTunnel.enabled && (
+                    <S.Stack direction="col" gap={8}>
+                      {draft.sshTunnel.hostLabel && (
+                        <S.Stack direction="row" align="center" gap={6} wrap>
+                          <S.Badge tone="primary" variant="soft" size="sm">
+                            {draft.sshTunnel.hostLabel}
+                          </S.Badge>
+                          {draft.sshTunnel.hostBindingToken && (
+                            <S.Badge tone="success" variant="soft" size="xs">
+                              {t('Durable tunnel bound')}
+                            </S.Badge>
+                          )}
+                        </S.Stack>
                       )}
-                    </div>
-                  </div>
-                )}
-              </div>
+                      <S.Stack direction="row" align="center" gap={6}>
+                        <S.Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void handlePickVaultHost()}
+                        >
+                          <Icon name="server" size={13} />
+                          {draft.sshTunnel.hostLabel ? t('Change Host') : t('Pick Vault SSH Host')}
+                        </S.Button>
+                        {draft.sshTunnel.hostBindingToken && (
+                          <S.Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void handleRevokeBinding()}
+                          >
+                            {t('Revoke Binding')}
+                          </S.Button>
+                        )}
+                      </S.Stack>
+                    </S.Stack>
+                  )}
+                </S.Stack>
+              </S.Box>
             </>
           )}
 
           {/* Test Result & Errors */}
           {testResult && (
-            <div className={`ndb-banner ${testResult.ok ? 'ndb-banner-success' : 'ndb-banner-error'}`} role="status">
-              <Icon name={testResult.ok ? 'check' : 'alert-circle'} />
-              <div>
-                <strong>
-                  {testResult.ok
-                    ? `${testResult.serverVersion || profile?.label || String(draft.engine)} · ${testResult.latencyMs} ms${testResult.tlsActive ? ' · TLS' : ''}`
-                    : t('Connection failed')}
-                </strong>
-                {!testResult.ok && testResult.error && <p>{testResult.error}</p>}
-              </div>
-            </div>
+            <StatusBanner
+              tone={testResult.ok ? 'success' : 'danger'}
+              icon={testResult.ok ? 'check' : 'alert-circle'}
+              title={
+                testResult.ok
+                  ? `${testResult.serverVersion || profile?.label || String(draft.engine)} · ${testResult.latencyMs} ms${testResult.tlsActive ? ' · TLS' : ''}`
+                  : t('Connection failed')
+              }
+              message={!testResult.ok ? testResult.error : undefined}
+            />
           )}
           {formError && (
-            <div className="ndb-banner ndb-banner-error" role="alert">
-              <Icon name="alert-circle" />
-              <span>{formError}</span>
-            </div>
+            <StatusBanner tone="danger" icon="alert-circle" message={formError} />
           )}
-        </div>
+        </S.Stack>
       )}
-
-      {step === 'form' && (
-        <footer className="ndb-drawer-footer">
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary"
-            disabled={!variantLiveSupported || testing || saving}
-            onClick={() => void handleTest()}
-          >
-            <Icon name={testing ? 'loader' : 'play'} />
-            {testing ? t('Testing...') : t('Test Connection')}
-          </button>
-          <div className="ndb-spacer" />
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary"
-            disabled={saving}
-            onClick={() => void handleSubmit(false)}
-          >
-            {t('Save')}
-          </button>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary"
-            disabled={!canConnect || !variantLiveSupported || saving}
-            title={!canConnect ? t('Open the Database workbench to connect. Saving is available here.') : undefined}
-            onClick={() => void handleSubmit(true)}
-          >
-            {t('Save & Connect')}
-          </button>
-        </footer>
-      )}
-    </aside>
+    </DrawerShell>
   );
 }

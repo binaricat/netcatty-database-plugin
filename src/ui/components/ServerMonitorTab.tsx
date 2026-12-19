@@ -1,14 +1,11 @@
 /**
  * Live Server Status Monitor, Auto-Refreshing Processlist & Variables Inspector Tab.
- * Lazy-loaded via React.lazy. Uses host PluginMetricChart & PluginBiChart (no inline SVG/Canvas).
+ * Lazy-loaded via React.lazy. Uses host S.MetricChart & S.BiChart (no inline SVG/Canvas).
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginMetricChartSeries } from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  PluginBiChart,
-  PluginMetricChart,
-  type PluginMetricChartSeries,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type {
   ProcessEntry,
@@ -37,6 +34,7 @@ import {
   type ServerDeltaMetrics,
   type StatusSample,
 } from '../../sql/serverMonitor';
+import { EmptyBox, KpiTile, SectionHeader, Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import { isRelationalDriver } from '../sessionManager';
 import type { ActiveSession } from '../types';
 
@@ -396,455 +394,523 @@ export function ServerMonitorTab({
     return null;
   }, [profile, rawStatus, t]);
 
+  const refreshOptions = useMemo(
+    () => [
+      { value: '0', label: t('Manual') },
+      { value: '2', label: '2s' },
+      { value: '5', label: '5s' },
+      { value: '10', label: '10s' },
+      { value: '30', label: '30s' },
+    ],
+    [t],
+  );
+
   if (!profile) {
     return (
-      <div className="ndb-tab-pane" style={{ padding: 24 }}>
-        <div className="ndb-section-box" style={{ maxWidth: 540 }}>
-          <div className="ndb-inline-row" style={{ gap: 8, marginBottom: 8 }}>
-            <Icon name="server" />
-            <strong>{t('Server Monitor')}</strong>
-          </div>
-          <p className="ndb-muted">
-            {t('Server status monitoring is supported for MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, openGauss, Kingbase, SQL Server, and ClickHouse connections.')}
-          </p>
-        </div>
-      </div>
+      <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background', p: 24 }}>
+        <S.Card padding={16} layout={{ maxWidth: 540 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={8}>
+              <Icon name="server" size={16} />
+              <S.Text variant="h3" size="md" weight="semibold">
+                {t('Server Monitor')}
+              </S.Text>
+            </S.Stack>
+            <S.Text variant="body" tone="muted" size="sm">
+              {t('Server status monitoring is supported for MySQL, MariaDB, TiDB, OceanBase, PostgreSQL, openGauss, Kingbase, SQL Server, and ClickHouse connections.')}
+            </S.Text>
+          </S.Stack>
+        </S.Card>
+      </S.Stack>
     );
   }
 
   return (
-    <div className="ndb-tab-pane">
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
       {/* Top Toolbar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-segmented">
-          {(
-            [
-              ['overview', t('Overview')],
-              ['processes', `${t('Processlist')} (${processes.length})`],
-              ['variables', `${t('Variables')}${variables.length ? ` (${variables.length})` : ''}`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={subTab === id ? 'is-active' : ''}
-              onClick={() => setSubTab(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      <Toolbar>
+        <S.Tabs
+          variant="pill"
+          value={subTab}
+          items={[
+            { id: 'overview', label: t('Overview') },
+            { id: 'processes', label: t('Processlist'), badge: processes.length },
+            { id: 'variables', label: t('Variables'), badge: variables.length || undefined },
+          ]}
+          onChange={(id) => setSubTab(id as 'overview' | 'processes' | 'variables')}
+        />
 
-        <span className="ndb-tag ndb-mono">{session.connection.engine}</span>
+        <S.Badge tone="muted" variant="soft" size="xs">
+          {session.connection.engine}
+        </S.Badge>
         {snapshot && (
-          <span className="ndb-muted ndb-mono" style={{ fontSize: 12 }}>
+          <S.Text variant="mono" tone="muted" size="xs">
             {`${t('Uptime')}: ${formatUptime(snapshot.uptimeSeconds)}`}
-          </span>
+          </S.Text>
         )}
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
-        <div className="ndb-toolbar-group" style={{ gap: 6 }}>
-          <select
-            className="ndb-select-sm"
-            aria-label={t('Refresh interval')}
-            value={refreshSec}
-            onChange={(e) => setRefreshSec(Number(e.currentTarget.value))}
-          >
-            <option value={0}>{t('Manual')}</option>
-            <option value={2}>2s</option>
-            <option value={5}>5s</option>
-            <option value={10}>10s</option>
-            <option value={30}>30s</option>
-          </select>
-          <button
-            type="button"
-            className={`ndb-btn ndb-btn-xs ${paused ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
+        <S.Stack direction="row" align="center" gap={6}>
+          <S.Select
+            size="xs"
+            value={String(refreshSec)}
+            options={refreshOptions}
+            onChange={(val) => setRefreshSec(Number(val))}
+          />
+          <S.Button
+            variant={paused ? 'secondary' : 'ghost'}
+            size="xs"
             onClick={() => setPaused((p) => !p)}
           >
-            <Icon name={paused ? 'play' : 'square'} />
+            <Icon name={paused ? 'play' : 'square'} size={12} />
             {paused ? t('Resume') : t('Pause')}
-          </button>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+          </S.Button>
+          <S.Button
+            variant="secondary"
+            size="xs"
             disabled={loading}
             onClick={() => {
               void pollOnce();
               if (subTab === 'variables') void fetchVariables();
             }}
           >
-            <Icon name={loading ? 'loader' : 'refresh'} />
+            <Icon name={loading ? 'loader' : 'refresh'} size={12} />
             {t('Refresh')}
-          </button>
-        </div>
-      </div>
+          </S.Button>
+        </S.Stack>
+      </Toolbar>
 
       {error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{error}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={error} />
+        </S.Box>
       )}
 
       {/* SUB-TAB 1: OVERVIEW */}
       {subTab === 'overview' && (
-        <div className="ndb-structure-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Borderless KPI Strip */}
-          <div className="ndb-bi-kpi-strip" style={{ borderRadius: 'var(--plugin-radius)', background: 'var(--plugin-surface-subtle)', border: '1px solid var(--plugin-hairline)' }}>
-            <div className="ndb-bi-kpi-card">
-              <span className="ndb-bi-kpi-label">{profile.qpsLabel}</span>
-              <span className="ndb-bi-kpi-value ndb-mono">{delta ? formatRate(delta.qpsOrTps) : '--'}</span>
-              <span className="ndb-bi-kpi-sub">{t('per second')}</span>
-            </div>
-            <div className="ndb-bi-kpi-card">
-              <span className="ndb-bi-kpi-label">{t('Active / Total Conn')}</span>
-              <span className="ndb-bi-kpi-value ndb-mono">
-                {snapshot ? `${snapshot.activeConnections} / ${snapshot.totalConnections ?? snapshot.activeConnections}` : '--'}
-              </span>
-              <span className="ndb-bi-kpi-sub">
-                {snapshot?.idleConnections !== undefined ? `${snapshot.idleConnections} ${t('idle')}` : t('sessions')}
-              </span>
-            </div>
-            <div className="ndb-bi-kpi-card">
-              <span className="ndb-bi-kpi-label">{profile.cacheLabel}</span>
-              <span className="ndb-bi-kpi-value ndb-mono">
-                {snapshot?.cacheHitRatio !== undefined ? `${snapshot.cacheHitRatio.toFixed(2)}%` : '--'}
-              </span>
-              <span className="ndb-bi-kpi-sub">{t('buffer ratio')}</span>
-            </div>
-            <div className="ndb-bi-kpi-card">
-              <span className="ndb-bi-kpi-label">{profile.dialect === 'postgres' ? 'WAL Rate' : t('Traffic In / Out')}</span>
-              <span className="ndb-bi-kpi-value ndb-mono" style={{ fontSize: 15 }}>
-                {delta
-                  ? profile.dialect === 'postgres'
-                    ? formatBytesPerSec(delta.walBytesPerSec ?? 0)
-                    : `${formatBytesPerSec(delta.bytesInPerSec)} / ${formatBytesPerSec(delta.bytesOutPerSec)}`
-                  : '--'}
-              </span>
-              <span className="ndb-bi-kpi-sub">
-                {snapshot?.slowQueries !== undefined
-                  ? `${t('Slow Queries')}: ${formatNumber(snapshot.slowQueries)}`
-                  : snapshot?.deadlocks !== undefined
-                    ? `${t('Deadlocks')}: ${formatNumber(snapshot.deadlocks)}`
-                    : t('throughput')}
-              </span>
-            </div>
-          </div>
-
-          {/* Live Metric Charts Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 12 }}>
-            <section className="ndb-section-box" style={{ padding: 12 }}>
-              <div className="ndb-inline-row" style={{ marginBottom: 8 }}>
-                <strong style={{ fontSize: 12 }}>{`${profile.qpsLabel} (${t('Live')})`}</strong>
-                <div className="ndb-spacer" />
-                <span className="ndb-mono ndb-muted" style={{ fontSize: 11 }}>
-                  {delta ? `${formatRate(delta.qpsOrTps)} /s` : ''}
-                </span>
-              </div>
-              <PluginMetricChart
-                variant="area"
-                series={qpsSeries}
-                height={170}
-                showGrid
-                showAxes
-                interactive
-                emptyText={t('Collecting samples...')}
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={14} layout={{ p: 14 }}>
+            {/* Borderless KPI Strip */}
+            <S.Stack direction="row" gap={10} wrap>
+              <KpiTile
+                label={profile.qpsLabel}
+                value={delta ? formatRate(delta.qpsOrTps) : '--'}
+                sub={t('per second')}
+                tone="primary"
               />
-            </section>
-
-            <section className="ndb-section-box" style={{ padding: 12 }}>
-              <div className="ndb-inline-row" style={{ marginBottom: 8 }}>
-                <strong style={{ fontSize: 12 }}>{t('Connections')}</strong>
-                <div className="ndb-spacer" />
-                <span className="ndb-mono ndb-muted" style={{ fontSize: 11 }}>
-                  {snapshot ? `${snapshot.activeConnections} active` : ''}
-                </span>
-              </div>
-              <PluginMetricChart
-                variant="line"
-                series={connSeries}
-                height={170}
-                showGrid
-                showAxes
-                showLegend
-                interactive
-                emptyText={t('Collecting samples...')}
+              <KpiTile
+                label={t('Active / Total Conn')}
+                value={
+                  snapshot
+                    ? `${snapshot.activeConnections} / ${snapshot.totalConnections ?? snapshot.activeConnections}`
+                    : '--'
+                }
+                sub={
+                  snapshot?.idleConnections !== undefined
+                    ? `${snapshot.idleConnections} ${t('idle')}`
+                    : t('sessions')
+                }
               />
-            </section>
+              <KpiTile
+                label={profile.cacheLabel}
+                value={snapshot?.cacheHitRatio !== undefined ? `${snapshot.cacheHitRatio.toFixed(2)}%` : '--'}
+                sub={t('buffer ratio')}
+                tone={
+                  snapshot?.cacheHitRatio !== undefined && snapshot.cacheHitRatio >= 95
+                    ? 'success'
+                    : 'default'
+                }
+              />
+              <KpiTile
+                label={profile.dialect === 'postgres' ? 'WAL Rate' : t('Traffic In / Out')}
+                value={
+                  delta
+                    ? profile.dialect === 'postgres'
+                      ? formatBytesPerSec(delta.walBytesPerSec ?? 0)
+                      : `${formatBytesPerSec(delta.bytesInPerSec)} / ${formatBytesPerSec(delta.bytesOutPerSec)}`
+                    : '--'
+                }
+                sub={
+                  snapshot?.slowQueries !== undefined
+                    ? `${t('Slow Queries')}: ${formatNumber(snapshot.slowQueries)}`
+                    : snapshot?.deadlocks !== undefined
+                      ? `${t('Deadlocks')}: ${formatNumber(snapshot.deadlocks)}`
+                      : t('throughput')
+                }
+              />
+            </S.Stack>
 
-            {(profile.dialect === 'mysql' || profile.dialect === 'postgres' || profile.dialect === 'clickhouse') && (
-              <section className="ndb-section-box" style={{ padding: 12 }}>
-                <div className="ndb-inline-row" style={{ marginBottom: 8 }}>
-                  <strong style={{ fontSize: 12 }}>
-                    {profile.dialect === 'postgres' ? t('WAL Throughput') : t('Network Traffic')}
-                  </strong>
-                </div>
-                <PluginMetricChart
-                  variant="line"
-                  series={trafficSeries}
-                  height={170}
-                  showGrid
-                  showAxes
-                  showLegend
-                  interactive
-                  emptyText={t('Collecting samples...')}
-                />
-              </section>
+            {/* Live Metric Charts Grid */}
+            <S.Grid columns={2} gap={12}>
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <SectionHeader
+                    title={`${profile.qpsLabel} (${t('Live')})`}
+                    subtitle={delta ? `${formatRate(delta.qpsOrTps)} /s` : undefined}
+                  />
+                  <S.MetricChart
+                    variant="area"
+                    series={qpsSeries}
+                    height={170}
+                    showGrid
+                    showAxes
+                    interactive
+                    emptyText={t('Collecting samples...')}
+                  />
+                </S.Stack>
+              </S.Card>
+
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <SectionHeader
+                    title={t('Connections')}
+                    subtitle={snapshot ? `${snapshot.activeConnections} active` : undefined}
+                  />
+                  <S.MetricChart
+                    variant="line"
+                    series={connSeries}
+                    height={170}
+                    showGrid
+                    showAxes
+                    showLegend
+                    interactive
+                    emptyText={t('Collecting samples...')}
+                  />
+                </S.Stack>
+              </S.Card>
+
+              {(profile.dialect === 'mysql' || profile.dialect === 'postgres' || profile.dialect === 'clickhouse') && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={8}>
+                    <SectionHeader
+                      title={profile.dialect === 'postgres' ? t('WAL Throughput') : t('Network Traffic')}
+                    />
+                    <S.MetricChart
+                      variant="line"
+                      series={trafficSeries}
+                      height={170}
+                      showGrid
+                      showAxes
+                      showLegend
+                      interactive
+                      emptyText={t('Collecting samples...')}
+                    />
+                  </S.Stack>
+                </S.Card>
+              )}
+
+              {commandBreakdown && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={8}>
+                    <SectionHeader title={commandBreakdown.title} />
+                    <S.BiChart
+                      type="bar"
+                      categories={commandBreakdown.categories}
+                      series={[{ id: 'ops', name: t('Count'), data: commandBreakdown.values, color: 'primary' }]}
+                      valueFormat="compact"
+                      height={170}
+                      showGrid
+                    />
+                  </S.Stack>
+                </S.Card>
+              )}
+            </S.Grid>
+
+            {/* Detailed Key-Value Metrics Table */}
+            {snapshot && snapshot.metrics.length > 0 && (
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <SectionHeader
+                    title={t('Server Counters')}
+                    count={`${snapshot.metrics.length} metrics`}
+                  />
+                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                    <S.Table
+                      compact
+                      striped
+                      columns={[
+                        { key: 'group', label: t('Group') },
+                        { key: 'label', label: t('Metric') },
+                        { key: 'key', label: t('Key') },
+                        { key: 'value', label: t('Value') },
+                      ]}
+                      rows={snapshot.metrics.map((m) => ({
+                        group: m.group || 'General',
+                        label: m.label,
+                        key: m.key,
+                        value: m.value,
+                      }))}
+                    />
+                  </S.Box>
+                </S.Stack>
+              </S.Card>
             )}
-
-            {commandBreakdown && (
-              <section className="ndb-section-box" style={{ padding: 12 }}>
-                <div className="ndb-inline-row" style={{ marginBottom: 8 }}>
-                  <strong style={{ fontSize: 12 }}>{commandBreakdown.title}</strong>
-                </div>
-                <PluginBiChart
-                  type="bar"
-                  categories={commandBreakdown.categories}
-                  series={[{ id: 'ops', name: t('Count'), data: commandBreakdown.values, color: 'primary' }]}
-                  valueFormat="compact"
-                  height={170}
-                  showGrid
-                />
-              </section>
-            )}
-          </div>
-
-          {/* Detailed Key-Value Metrics Table */}
-          {snapshot && snapshot.metrics.length > 0 && (
-            <section className="ndb-section-box" style={{ padding: 12 }}>
-              <div className="ndb-inline-row" style={{ marginBottom: 8 }}>
-                <strong style={{ fontSize: 12 }}>{t('Server Counters')}</strong>
-                <div className="ndb-spacer" />
-                <span className="ndb-muted ndb-mono" style={{ fontSize: 11 }}>
-                  {`${snapshot.metrics.length} metrics`}
-                </span>
-              </div>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Group')}</th>
-                    <th>{t('Metric')}</th>
-                    <th>{t('Key')}</th>
-                    <th>{t('Value')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {snapshot.metrics.map((m) => (
-                    <tr key={m.key}>
-                      <td><span className="ndb-tag">{m.group || 'General'}</span></td>
-                      <td>{m.label}</td>
-                      <td className="ndb-mono ndb-muted">{m.key}</td>
-                      <td className="ndb-mono"><strong>{m.value}</strong></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          )}
-        </div>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {/* SUB-TAB 2: PROCESSLIST */}
       {subTab === 'processes' && (
-        <div className="ndb-structure-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 8 }}>
-            <input
-              type="text"
-              className="ndb-input-sm"
-              style={{ minWidth: 220 }}
-              placeholder={t('Filter by user, db, state, or SQL...')}
-              value={processFilter}
-              onChange={(e) => setProcessFilter(e.currentTarget.value)}
-            />
-            <label className="ndb-checkbox-row">
-              <input
-                type="checkbox"
-                checked={hideIdle}
-                onChange={(e) => setHideIdle(e.currentTarget.checked)}
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+            <S.Stack direction="row" align="center" gap={8} wrap>
+              <S.Input
+                type="search"
+                size="xs"
+                placeholder={t('Filter by user, db, state, or SQL...')}
+                value={processFilter}
+                onChange={setProcessFilter}
+                layout={{ width: 260 }}
               />
-              <span>{t('Hide idle / sleep')}</span>
-            </label>
-            <div className="ndb-spacer" />
-            {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-            <span className="ndb-muted ndb-mono" style={{ fontSize: 12 }}>
-              {`${filteredProcesses.length} / ${processes.length}`}
-            </span>
-          </div>
+              <S.Checkbox
+                checked={hideIdle}
+                label={t('Hide idle / sleep')}
+                onChange={setHideIdle}
+              />
+              <Spacer />
+              {readOnly && (
+                <S.Badge tone="warning" variant="soft" size="xs">
+                  {t('Read-Only')}
+                </S.Badge>
+              )}
+              <S.Text variant="mono" tone="muted" size="xs">
+                {`${filteredProcesses.length} / ${processes.length}`}
+              </S.Text>
+            </S.Stack>
 
-          {confirmKill && (
-            <div className="ndb-section-box" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: 10 }}>
-              <span className="ndb-tag ndb-tag-danger">
-                {confirmKill.mode === 'cancel' ? t('Cancel Query') : t('Terminate Session')}
-              </span>
-              <code className="ndb-mono" style={{ fontSize: 12 }}>{confirmKill.sql}</code>
-              <div className="ndb-spacer" />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                onClick={() => setConfirmKill(null)}
-              >
-                {t('Cancel')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-danger ndb-btn-xs"
-                disabled={readOnly || killingId === confirmKill.id}
-                onClick={() => void handleExecuteKill()}
-              >
-                <Icon name={killingId === confirmKill.id ? 'loader' : 'check'} />
-                {t('Confirm')}
-              </button>
-            </div>
-          )}
-
-          <div style={{ overflowX: 'auto' }}>
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>{t('User')}</th>
-                  <th>{t('Host')}</th>
-                  <th>{t('Database')}</th>
-                  <th>{t('State')}</th>
-                  <th>{t('Time')}</th>
-                  <th>SQL</th>
-                  <th>{t('Actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredProcesses.map((proc) => (
-                  <tr key={proc.id} style={proc.isCurrentSession ? { opacity: 0.7 } : undefined}>
-                    <td className="ndb-mono">
-                      {proc.id}
-                      {proc.isCurrentSession && (
-                        <span className="ndb-tag" style={{ marginLeft: 4 }}>self</span>
-                      )}
-                    </td>
-                    <td className="ndb-mono">{proc.user}</td>
-                    <td className="ndb-mono ndb-muted">{proc.host || '-'}</td>
-                    <td className="ndb-mono">{proc.database || '-'}</td>
-                    <td>
-                      <span
-                        className={`ndb-tag ${
-                          (proc.state || '').toLowerCase().includes('active') ||
-                          (proc.command || '').toLowerCase() === 'query'
-                            ? 'ndb-tag-ok'
-                            : ''
-                        }`}
-                      >
-                        {proc.state || proc.command || '-'}
-                      </span>
-                      {proc.waitEvent && (
-                        <span className="ndb-muted ndb-mono" style={{ marginLeft: 4, fontSize: 11 }}>
-                          {proc.waitEvent}
-                        </span>
-                      )}
-                    </td>
-                    <td className="ndb-mono">{`${proc.durationSec ?? 0}s`}</td>
-                    <td
-                      className="ndb-mono"
-                      style={{ maxWidth: 340, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                      title={proc.sql || ''}
+            {confirmKill && (
+              <StatusBanner
+                tone="danger"
+                icon="alert-circle"
+                title={confirmKill.mode === 'cancel' ? t('Cancel Query') : t('Terminate Session')}
+                message={
+                  <S.Text variant="mono" size="xs" tone="danger" selectable>
+                    {confirmKill.sql}
+                  </S.Text>
+                }
+                actions={
+                  <>
+                    <S.Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setConfirmKill(null)}
                     >
-                      {proc.sql || <span className="ndb-muted">-</span>}
-                    </td>
-                    <td>
-                      <div className="ndb-inline-row" style={{ gap: 4 }}>
-                        {proc.sql && onOpenSqlInQuery && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                            title={t('Open in Query')}
-                            onClick={() => onOpenSqlInQuery(proc.sql!, `Process ${proc.id}`)}
-                          >
-                            SQL
-                          </button>
-                        )}
-                        {profile.supportsCancelQuery && !proc.isCurrentSession && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                            disabled={readOnly}
-                            onClick={() => handleRequestKill(proc, 'cancel')}
-                          >
-                            {t('Cancel')}
-                          </button>
-                        )}
-                        {profile.supportsTerminateSession && !proc.isCurrentSession && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-danger ndb-btn-xs"
-                            disabled={readOnly}
-                            onClick={() => handleRequestKill(proc, 'terminate')}
-                          >
-                            {t('Kill')}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {filteredProcesses.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="ndb-muted" style={{ textAlign: 'center', padding: 18 }}>
-                      {t('No matching server sessions.')}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                      {t('Cancel')}
+                    </S.Button>
+                    <S.Button
+                      variant="destructive"
+                      size="xs"
+                      disabled={readOnly || killingId === confirmKill.id}
+                      onClick={() => void handleExecuteKill()}
+                    >
+                      <Icon name={killingId === confirmKill.id ? 'loader' : 'check'} size={12} />
+                      {t('Confirm')}
+                    </S.Button>
+                  </>
+                }
+              />
+            )}
+
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.ScrollArea axis="x">
+                <S.Stack direction="col" layout={{ minWidth: 880 }}>
+                  {/* Column Header */}
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                  >
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 90, flexShrink: 0 }}>
+                      ID
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 100, flexShrink: 0 }}>
+                      {t('User')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 130, flexShrink: 0 }}>
+                      {t('Host')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 100, flexShrink: 0 }}>
+                      {t('Database')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 130, flexShrink: 0 }}>
+                      {t('State')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 58, flexShrink: 0 }}>
+                      {t('Time')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 160 }}>
+                      SQL
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 150, flexShrink: 0 }}>
+                      {t('Actions')}
+                    </S.Text>
+                  </S.Stack>
+
+                  {/* Process Rows */}
+                  {filteredProcesses.map((proc) => {
+                    const isActive =
+                      (proc.state || '').toLowerCase().includes('active') ||
+                      (proc.command || '').toLowerCase() === 'query';
+                    return (
+                      <S.Stack
+                        key={proc.id}
+                        direction="row"
+                        align="center"
+                        gap={8}
+                        layout={{
+                          px: 10,
+                          py: 6,
+                          border: 'bottom',
+                          opacity: proc.isCurrentSession ? 0.7 : 1,
+                        }}
+                      >
+                        <S.Stack direction="row" align="center" gap={4} layout={{ width: 90, flexShrink: 0 }}>
+                          <S.Text variant="mono" size="xs" truncate>
+                            {proc.id}
+                          </S.Text>
+                          {proc.isCurrentSession && (
+                            <S.Badge tone="muted" variant="soft" size="xs">
+                              self
+                            </S.Badge>
+                          )}
+                        </S.Stack>
+
+                        <S.Text variant="mono" size="xs" truncate layout={{ width: 100, flexShrink: 0 }}>
+                          {proc.user}
+                        </S.Text>
+
+                        <S.Text variant="mono" tone="muted" size="xs" truncate layout={{ width: 130, flexShrink: 0 }}>
+                          {proc.host || '-'}
+                        </S.Text>
+
+                        <S.Text variant="mono" size="xs" truncate layout={{ width: 100, flexShrink: 0 }}>
+                          {proc.database || '-'}
+                        </S.Text>
+
+                        <S.Stack direction="row" align="center" gap={4} layout={{ width: 130, flexShrink: 0, minWidth: 0 }}>
+                          <S.Badge tone={isActive ? 'success' : 'muted'} variant="soft" size="xs">
+                            {proc.state || proc.command || '-'}
+                          </S.Badge>
+                          {proc.waitEvent && (
+                            <S.Text variant="mono" tone="muted" size="xs" truncate>
+                              {proc.waitEvent}
+                            </S.Text>
+                          )}
+                        </S.Stack>
+
+                        <S.Text variant="mono" size="xs" layout={{ width: 58, flexShrink: 0 }}>
+                          {`${proc.durationSec ?? 0}s`}
+                        </S.Text>
+
+                        <S.Text
+                          variant="mono"
+                          size="xs"
+                          tone={proc.sql ? 'default' : 'muted'}
+                          truncate
+                          selectable
+                          layout={{ flex: 1, minWidth: 160 }}
+                        >
+                          {proc.sql || '-'}
+                        </S.Text>
+
+                        <S.Stack direction="row" align="center" gap={4} layout={{ width: 150, flexShrink: 0 }}>
+                          {proc.sql && onOpenSqlInQuery && (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              title={t('Open in Query')}
+                              onClick={() => onOpenSqlInQuery(proc.sql!, `Process ${proc.id}`)}
+                            >
+                              SQL
+                            </S.Button>
+                          )}
+                          {profile.supportsCancelQuery && !proc.isCurrentSession && (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={readOnly}
+                              onClick={() => handleRequestKill(proc, 'cancel')}
+                            >
+                              {t('Cancel')}
+                            </S.Button>
+                          )}
+                          {profile.supportsTerminateSession && !proc.isCurrentSession && (
+                            <S.Button
+                              variant="destructive"
+                              size="xs"
+                              disabled={readOnly}
+                              onClick={() => handleRequestKill(proc, 'terminate')}
+                            >
+                              {t('Kill')}
+                            </S.Button>
+                          )}
+                        </S.Stack>
+                      </S.Stack>
+                    );
+                  })}
+
+                  {filteredProcesses.length === 0 && (
+                    <S.Stack direction="row" align="center" justify="center" layout={{ p: 20 }}>
+                      <S.Text variant="caption" tone="muted" size="sm">
+                        {t('No matching server sessions.')}
+                      </S.Text>
+                    </S.Stack>
+                  )}
+                </S.Stack>
+              </S.ScrollArea>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {/* SUB-TAB 3: VARIABLES / SETTINGS */}
       {subTab === 'variables' && (
-        <div className="ndb-structure-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="ndb-inline-row" style={{ gap: 8 }}>
-            <input
-              type="text"
-              className="ndb-input-sm"
-              style={{ minWidth: 260 }}
-              placeholder={t('Search server variables / settings...')}
-              value={varFilter}
-              onChange={(e) => setVarFilter(e.currentTarget.value)}
-            />
-            <div className="ndb-spacer" />
-            <span className="ndb-muted ndb-mono" style={{ fontSize: 12 }}>
-              {`${filteredVariables.length} / ${variables.length}`}
-            </span>
-          </div>
-          <div style={{ overflowX: 'auto' }}>
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>{t('Variable')}</th>
-                  <th>{t('Value')}</th>
-                  <th>{t('Description')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredVariables.slice(0, 500).map((entry) => (
-                  <tr key={entry.name}>
-                    <td className="ndb-mono"><strong>{entry.name}</strong></td>
-                    <td className="ndb-mono" style={{ maxWidth: 280, wordBreak: 'break-all' }}>{entry.value}</td>
-                    <td className="ndb-muted">{entry.description || ''}</td>
-                  </tr>
-                ))}
-                {filteredVariables.length === 0 && (
-                  <tr>
-                    <td colSpan={3} className="ndb-muted" style={{ textAlign: 'center', padding: 18 }}>
-                      {variablesLoaded ? t('No matching variables.') : t('Loading server variables...')}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+            <S.Stack direction="row" align="center" gap={8}>
+              <S.Input
+                type="search"
+                size="xs"
+                placeholder={t('Search server variables / settings...')}
+                value={varFilter}
+                onChange={setVarFilter}
+                layout={{ width: 280 }}
+              />
+              <Spacer />
+              <S.Text variant="mono" tone="muted" size="xs">
+                {`${filteredVariables.length} / ${variables.length}`}
+              </S.Text>
+            </S.Stack>
+
+            {filteredVariables.length > 0 ? (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Table
+                  compact
+                  striped
+                  columns={[
+                    { key: 'name', label: t('Variable') },
+                    { key: 'value', label: t('Value') },
+                    { key: 'description', label: t('Description') },
+                  ]}
+                  rows={filteredVariables.slice(0, 500).map((entry) => ({
+                    name: entry.name,
+                    value: entry.value,
+                    description: entry.description || '',
+                  }))}
+                />
+              </S.Box>
+            ) : (
+              <EmptyBox
+                icon={variablesLoaded ? 'search' : 'loader'}
+                title={variablesLoaded ? t('No matching variables.') : t('Loading server variables...')}
+              />
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
-    </div>
+    </S.Stack>
   );
 }
 

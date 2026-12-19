@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { CodeBlock, FormField } from './ui/semanticKit';
 import {SqlPreview} from './SqlPreview';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
 import type {WorkbenchContext} from './databaseClient';
@@ -22,12 +24,70 @@ export function createCsvImportController(database:CsvImportAdapter,handleId:str
 export function formatCsvParameterRows(rows:DatabaseScalar[][]):string{return rows.map(row=>JSON.stringify(row)).join('\n');}
 export function CsvImport({context,handleId,schema,table,onApplied,onClose}:{context:WorkbenchContext;handleId:string;schema:DatabaseSchemaResult;table:string;onApplied:()=>void;onClose:()=>void}){
  const callback=useRef(onApplied);callback.current=onApplied;const snapshot=useMemo(()=>({table,schema}),[context.database,handleId]);const controller=useMemo(()=>createCsvImportController(context.database as unknown as CsvImportAdapter,handleId,snapshot.table,()=>callback.current()),[context.database,handleId,snapshot]);const state=useSyncExternalStore(controller.subscribe,controller.getSnapshot,controller.getSnapshot);useEffect(()=>()=>controller.dispose(),[controller]);const tr=csvImportTranslator(context.environment?.locale??'en'),locked=state.applied||state.busy==='apply';const eligible=snapshot.schema.tables.some(value=>value.name===snapshot.table&&value.kind==='table'&&value.columns.length>0&&value.columns.length<=16);
- return <section className="create-table csv-import" aria-label={tr('Import CSV')}>
- <header className="create-table-header csv-import-header"><h2>{tr('Import CSV')} · {snapshot.table}</h2>{!state.applied?<p className="hint">{tr('Paste CSV only. No files are read. Preview is read only; import requires explicit confirmation.')}</p>:null}</header>
- {!state.applied?<><p className="hint">{tr('Maximum 64 KiB UTF-8, 100 data rows and 16 columns. The first row contains column names. Unquoted \\N means NULL; quoted "\\N" is text. Empty fields are empty strings, not NULL.')}</p>
- {!eligible?<p role="status">{tr('Select a regular table with 1–16 columns before importing.')}</p>:<label className="csv-import-source">{tr('CSV source')}<textarea aria-label={tr('CSV source')} rows={8} disabled={locked} value={state.csv} onChange={event=>controller.setCsv(event.currentTarget.value)}/></label>}
- {state.review?<section className="create-table-review csv-import-review"><strong>{tr('SQL and complete parameters')}</strong><p className="hint">{tr('Schema revision {revision}. Editing invalidates this preview.',{revision:state.review.schemaRevision})}</p><SqlPreview label={tr('Reviewed SQL')} sql={state.review.plan.sql}/><div className="row-mutation-parameters"><strong>{tr('Columns in binding order')}</strong><pre tabIndex={0} aria-label={tr('Columns in binding order')}>{JSON.stringify(state.review.plan.columns)}</pre></div><div className="row-mutation-parameters"><strong>{tr('Every parameter row')}</strong><pre tabIndex={0} aria-label={tr('Every parameter row')}>{formatCsvParameterRows(state.review.plan.rows)}</pre></div><p className="hint">{tr('Rows: {count}. NULL is shown as null; text is quoted.',{count:state.review.plan.rowCount})}</p></section>:null}</>:null}
- <p className="create-table-status csv-import-status" role="status">{tr(state.notice??'')}</p>
- <footer className="csv-import-footer"><button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>{tr(state.applied?'Close':'Cancel')}</button>{!state.applied&&eligible?<><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'} onClick={()=>void controller.preview()}>{tr(state.busy==='preview'?'Preparing preview…':'Preview import')}</button><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>{state.review?tr('Confirm import {count} rows',{count:state.review.plan.rowCount}):tr('Confirm import')}</button></>:null}</footer>
- </section>;
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="col" gap={2}>
+    <S.Text variant="h2" size="md" weight="semibold">{`${tr('Import CSV')} · ${snapshot.table}`}</S.Text>
+    {!state.applied ? (
+     <S.Text variant="caption" tone="muted" size="xs">
+      {tr('Paste CSV only. No files are read. Preview is read only; import requires explicit confirmation.')}
+     </S.Text>
+    ) : null}
+   </S.Stack>
+   {!state.applied ? (
+    <S.Stack direction="col" gap={10}>
+     <S.Text variant="caption" tone="muted" size="xs">
+      {tr('Maximum 64 KiB UTF-8, 100 data rows and 16 columns. The first row contains column names. Unquoted \\N means NULL; quoted "\\N" is text. Empty fields are empty strings, not NULL.')}
+     </S.Text>
+     {!eligible ? (
+      <S.Text variant="caption" tone="warning" size="sm">
+       {tr('Select a regular table with 1–16 columns before importing.')}
+      </S.Text>
+     ) : (
+      <FormField label={tr('CSV source')}>
+       <S.Textarea rows={8} disabled={locked} value={state.csv} onChange={value=>controller.setCsv(value)}/>
+      </FormField>
+     )}
+     {state.review ? (
+      <S.Card padding={10}>
+       <S.Stack direction="col" gap={8}>
+        <S.Text variant="body" size="sm" weight="semibold">{tr('SQL and complete parameters')}</S.Text>
+        <S.Text variant="caption" tone="muted" size="xs">
+         {tr('Schema revision {revision}. Editing invalidates this preview.',{revision:state.review.schemaRevision})}
+        </S.Text>
+        <SqlPreview label={tr('Reviewed SQL')} sql={state.review.plan.sql}/>
+        <S.Stack direction="col" gap={4}>
+         <S.Text variant="caption" tone="muted" size="xs" weight="medium">{tr('Columns in binding order')}</S.Text>
+         <CodeBlock code={JSON.stringify(state.review.plan.columns)} maxHeight={100}/>
+        </S.Stack>
+        <S.Stack direction="col" gap={4}>
+         <S.Text variant="caption" tone="muted" size="xs" weight="medium">{tr('Every parameter row')}</S.Text>
+         <CodeBlock code={formatCsvParameterRows(state.review.plan.rows)} maxHeight={200}/>
+        </S.Stack>
+        <S.Text variant="caption" tone="muted" size="xs">
+         {tr('Rows: {count}. NULL is shown as null; text is quoted.',{count:state.review.plan.rowCount})}
+        </S.Text>
+       </S.Stack>
+      </S.Card>
+     ) : null}
+    </S.Stack>
+   ) : null}
+   {state.notice ? <S.Text variant="caption" tone="muted" size="xs">{tr(state.notice)}</S.Text> : null}
+   <S.Stack direction="row" align="center" justify="end" gap={6}>
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>
+     {tr(state.applied?'Close':'Cancel')}
+    </S.Button>
+    {!state.applied && eligible ? (
+     <>
+      <S.Button variant="secondary" size="xs" disabled={locked||state.busy!=='idle'} onClick={()=>void controller.preview()}>
+       {tr(state.busy==='preview'?'Preparing preview…':'Preview import')}
+      </S.Button>
+      <S.Button variant="primary" size="xs" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>
+       {state.review?tr('Confirm import {count} rows',{count:state.review.plan.rowCount}):tr('Confirm import')}
+      </S.Button>
+     </>
+    ) : null}
+   </S.Stack>
+  </S.Stack>
+ );
 }

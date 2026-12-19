@@ -6,19 +6,16 @@
  * - Overview: Borderless KPI strip (Version, Cluster, Nodes, Queues/Topics, Exchanges, Connections, Ready/Unacked)
  * - Topics / Queues: VHost/Namespace switcher, search filter, Create/Subscribe, Purge/Delete (Read-Only guarded)
  * - Exchanges & Bindings / Partitions: Exchanges, Bindings/Subscriptions, or Kafka Partition offsets/ISR
- * - Publish: Message composer with target topic/queue, exchange/routingKey, MQTT QoS/Retain, `PluginCodeEditor`
- * - Messages (Peek / Consume): Split message list + payload/headers inspector (`PluginCodeEditor`)
+ * - Publish: Message composer with target topic/queue, exchange/routingKey, MQTT QoS/Retain, `S.CodeEditor`
+ * - Messages (Peek / Consume): Split message list + payload/headers inspector (`S.CodeEditor`)
  * - Nodes & Connections: Broker nodes, connections, channels, consumer groups, and users/policies
  *
- * ZERO inline SVG or canvas elements (uses `<Icon>` static assets only).
+ * Pure `@netcatty/plugin-sdk/semantic` v2 primitives, zero HTML tags, zero inline CSS.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginSplitPane,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type {
   MqBrokerDriver,
@@ -38,6 +35,15 @@ import type {
   MqQueueInfo,
 } from '../../drivers/types';
 import { formatBytes } from '../i18n';
+import {
+  EmptyBox,
+  KeyValueTable,
+  KpiTile,
+  SectionHeader,
+  Spacer,
+  StatusBanner,
+  Toolbar,
+} from '../semanticKit';
 
 export type MqSubTab =
   | 'overview'
@@ -375,789 +381,849 @@ export function MqWorkbenchTab({
     tab.vhost,
   ]);
 
+  const subTabItems = useMemo(
+    () => [
+      { id: 'overview', label: t('Overview') },
+      { id: 'queues', label: entityLabel, badge: tab.queues.length },
+      {
+        id: 'bindings',
+        label: isKafka
+          ? t('Partitions')
+          : isRabbit
+            ? t('Exchanges & Bindings')
+            : t('Subscriptions'),
+        badge: isKafka
+          ? partitions.length
+          : isRabbit
+            ? tab.exchanges.length
+            : tab.bindings.length,
+      },
+      { id: 'publish', label: t('Publish') },
+      { id: 'messages', label: t('Messages'), badge: tab.messages.length },
+      {
+        id: 'nodes',
+        label: t('Nodes & Consumers'),
+        badge: nodes.length || connections.length || consumerGroups.length,
+      },
+    ],
+    [
+      connections.length,
+      consumerGroups.length,
+      entityLabel,
+      isKafka,
+      isRabbit,
+      nodes.length,
+      partitions.length,
+      t,
+      tab.bindings.length,
+      tab.exchanges.length,
+      tab.messages.length,
+      tab.queues.length,
+    ],
+  );
+
   return (
-    <div className="ndb-tab-pane">
-      {/* Top borderless toolbar */}
-      <div className={isMqtt ? "ndb-toolbar ndb-mqtt-toolbar" : "ndb-toolbar"}>
-        <div className={isMqtt ? "ndb-mqtt-context" : "ndb-toolbar-group"}>
-          <span className="ndb-tag ndb-mono">{engine.toUpperCase()}</span>
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
+      {/* Top toolbar */}
+      <Toolbar wrap>
+        <S.Stack direction="row" align="center" gap={6} wrap>
+          <S.Badge tone="primary" variant="soft" size="xs">
+            {engine.toUpperCase()}
+          </S.Badge>
           {!isMqtt && tab.vhosts.length > 0 && (
-            <select
-              className="ndb-input ndb-mono"
+            <S.Select
+              size="xs"
               value={tab.vhost}
-              onChange={(e) => {
-                const next = e.currentTarget.value;
+              options={tab.vhosts.map((vh) => ({ value: vh, label: vh }))}
+              onChange={(next) => {
                 onUpdateTab({ vhost: next });
                 void refreshAll(next);
               }}
-              aria-label="VHost or Namespace"
-            >
-              {tab.vhosts.map((vh) => (
-                <option key={vh} value={vh}>
-                  {vh}
-                </option>
-              ))}
-            </select>
+              layout={{ minWidth: 120 }}
+            />
           )}
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+          <S.Button
+            variant="secondary"
+            size="xs"
             disabled={tab.loading || busy}
+            loading={tab.loading}
             onClick={() => void refreshAll()}
           >
-            <Icon name={tab.loading ? 'loader' : 'refresh'} />
+            <Icon name={tab.loading ? 'loader' : 'refresh'} size={13} />
             {t('Refresh')}
-          </button>
-        </div>
+          </S.Button>
+        </S.Stack>
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
         {!readOnly && driver.createQueue && (
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary ndb-btn-sm"
+          <S.Button
+            variant="primary"
+            size="xs"
             onClick={() => {
               onUpdateTab({ activeSubTab: 'queues' });
               setShowCreate((v) => !v);
             }}
           >
-            <Icon name="plus" />
-            {isMqtt ? t('Subscribe Topic') : isRabbit ? t('New Queue') : t('New Topic')}
-          </button>
+            {`+ ${isMqtt ? t('Subscribe Topic') : isRabbit ? t('New Queue') : t('New Topic')}`}
+          </S.Button>
         )}
-      </div>
+      </Toolbar>
 
       {/* Sub-navigation bar */}
-      <div className="ndb-subtab-bar">
-        {(
-          [
-            ['overview', t('Overview')],
-            ['queues', `${entityLabel} (${tab.queues.length})`],
-            [
-              'bindings',
-              isKafka
-                ? `${t('Partitions')} (${partitions.length})`
-                : isRabbit
-                  ? `${t('Exchanges & Bindings')} (${tab.exchanges.length})`
-                  : `${t('Subscriptions')} (${tab.bindings.length})`,
-            ],
-            ['publish', t('Publish')],
-            ['messages', `${t('Messages')} (${tab.messages.length})`],
-            ['nodes', `${t('Nodes & Consumers')} (${nodes.length || connections.length || consumerGroups.length})`],
-          ] as Array<[MqSubTab, string]>
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            className={`ndb-subtab${tab.activeSubTab === key ? ' is-active' : ''}`}
-            onClick={() => onUpdateTab({ activeSubTab: key })}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <S.Box surface="background" border="bottom" layout={{ px: 10, flexShrink: 0 }}>
+        <S.Tabs
+          variant="underline"
+          value={tab.activeSubTab}
+          items={subTabItems}
+          onChange={(next) => onUpdateTab({ activeSubTab: next as MqSubTab })}
+        />
+      </S.Box>
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
       {/* Overview KPIs */}
       {tab.activeSubTab === 'overview' && (
-        <div className="ndb-split-host" style={{ padding: '16px', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '12px' }}>
-            {kpiCards.map((card) => (
-              <div key={card.label} className="ndb-inline-card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <span className="ndb-muted" style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  {card.label}
-                </span>
-                <strong className="ndb-mono" style={{ fontSize: '15px', wordBreak: 'break-all' }}>
-                  {card.value}
-                </strong>
-              </div>
-            ))}
-          </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={14} layout={{ p: 14 }}>
+            <S.Grid columns={4} gap={10}>
+              {kpiCards.map((card) => (
+                <KpiTile key={card.label} label={card.label} value={card.value} />
+              ))}
+            </S.Grid>
 
-          {tab.overview?.raw && Object.keys(tab.overview.raw).length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Broker Telemetry')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Metric')}</th>
-                    <th>{t('Value')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(tab.overview.raw).map(([k, v]) => (
-                    <tr key={k}>
-                      <td className="ndb-mono">{k}</td>
-                      <td className="ndb-mono">
-                        {typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+            {tab.overview?.raw && Object.keys(tab.overview.raw).length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader
+                  title={t('Broker Telemetry')}
+                  count={Object.keys(tab.overview.raw).length}
+                />
+                <KeyValueTable
+                  keyLabel={t('Metric')}
+                  valueLabel={t('Value')}
+                  rows={Object.entries(tab.overview.raw).map(([k, v]) => ({
+                    key: k,
+                    value: typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''),
+                  }))}
+                />
+              </S.Stack>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {/* Topics / Queues Browser */}
       {tab.activeSubTab === 'queues' && (
-        <div className="ndb-split-host" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div className="ndb-toolbar">
-            <div className="ndb-toolbar-group">
-              <Icon name="search" />
-              <input
-                type="text"
-                className="ndb-input"
-                placeholder={t('Filter queues or topics...')}
-                value={filterText}
-                onChange={(e) => setFilterText(e.currentTarget.value)}
-              />
-            </div>
-            <div className="ndb-spacer" />
-            <span className="ndb-muted ndb-mono">{`${filteredQueues.length} / ${tab.queues.length}`}</span>
-          </div>
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar wrap>
+            <S.Input
+              type="search"
+              size="xs"
+              placeholder={t('Filter queues or topics...')}
+              value={filterText}
+              onChange={setFilterText}
+              layout={{ width: 240 }}
+            />
+            <Spacer />
+            <S.Text variant="mono" size="xs" tone="muted">
+              {`${filteredQueues.length} / ${tab.queues.length}`}
+            </S.Text>
+          </Toolbar>
 
           {showCreate && (
-            <div className="ndb-inline-card" style={{ margin: '0 12px 8px', padding: '10px 12px', display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <input
-                type="text"
-                className="ndb-input ndb-mono"
+            <S.Stack
+              direction="row"
+              align="center"
+              gap={8}
+              wrap
+              layout={{
+                px: 12,
+                py: 8,
+                flexShrink: 0,
+                surface: 'subtle',
+                border: 'bottom',
+              }}
+            >
+              <S.Input
+                size="xs"
                 placeholder={isMqtt ? 'sensors/+/temperature' : 'orders.events'}
                 value={newQueueName}
-                onChange={(e) => setNewQueueName(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreateQueue();
-                }}
+                onChange={setNewQueueName}
+                onSubmit={() => void handleCreateQueue()}
+                layout={{ width: 260 }}
               />
               {isRabbit && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
-                  <input
-                    type="checkbox"
-                    checked={newQueueDurable}
-                    onChange={(e) => setNewQueueDurable(e.currentTarget.checked)}
-                  />
-                  {t('Durable')}
-                </label>
+                <S.Checkbox
+                  checked={newQueueDurable}
+                  label={t('Durable')}
+                  onChange={setNewQueueDurable}
+                />
               )}
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
+              <S.Button
+                variant="primary"
+                size="xs"
                 disabled={busy}
                 onClick={() => void handleCreateQueue()}
               >
                 {isMqtt ? t('Subscribe') : t('Create')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                onClick={() => setShowCreate(false)}
-              >
+              </S.Button>
+              <S.Button variant="ghost" size="xs" onClick={() => setShowCreate(false)}>
                 {t('Cancel')}
-              </button>
-            </div>
+              </S.Button>
+            </S.Stack>
           )}
 
-          <div style={{ flex: 1, overflow: 'auto' }}>
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>{t('Name')}</th>
-                  <th>{t('VHost / Scope')}</th>
-                  <th>{t('Type')}</th>
-                  <th>{t('State')}</th>
-                  <th>{t('Messages')}</th>
-                  <th>{t('Consumers')}</th>
-                  <th>{t('Actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredQueues.map((q) => (
-                  <tr
-                    key={`${q.vhost}:${q.name}`}
-                    className={tab.selectedQueue === q.name ? 'is-dirty-row' : undefined}
-                    onClick={() => void handleSelectQueue(q.name)}
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" layout={{ p: 12 }}>
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col">
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
                   >
-                    <td className="ndb-mono">{q.name}</td>
-                    <td className="ndb-mono ndb-muted">{q.vhost}</td>
-                    <td>{q.type ?? (q.durable ? 'durable' : 'transient')}</td>
-                    <td>
-                      <span className="ndb-tag ndb-tag-ok">{q.state ?? 'active'}</span>
-                    </td>
-                    <td className="ndb-mono">
-                      {q.messagesReady !== undefined
-                        ? `${q.messagesReady}${q.messagesUnacked ? ` (+${q.messagesUnacked} unacked)` : ''}`
-                        : q.messages ?? '-'}
-                    </td>
-                    <td className="ndb-mono">{q.consumers ?? '-'}</td>
-                    <td>
-                      <div className="ndb-toolbar-group">
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPeekTarget(q.name);
-                            void handlePeekMessages(q.name);
-                          }}
-                        >
-                          <Icon name="eye" />
-                          {t('Peek')}
-                        </button>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPubTarget(q.name);
-                            setPubRoutingKey(q.name);
-                            onUpdateTab({ activeSubTab: 'publish', selectedQueue: q.name });
-                          }}
-                        >
-                          {t('Publish')}
-                        </button>
-                        {!readOnly && driver.purgeQueue && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                            disabled={busy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handlePurgeQueue(q.name);
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 140 }}>
+                      {t('Name')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 100 }}>
+                      {t('VHost / Scope')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 85 }}>
+                      {t('Type')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 76 }}>
+                      {t('State')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 110 }}>
+                      {t('Messages')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 76 }}>
+                      {t('Consumers')}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 210 }}>
+                      {t('Actions')}
+                    </S.Text>
+                  </S.Stack>
+
+                  {filteredQueues.map((q) => {
+                    const isSelected = tab.selectedQueue === q.name;
+                    return (
+                      <S.Stack
+                        key={`${q.vhost}:${q.name}`}
+                        direction="row"
+                        align="center"
+                        gap={8}
+                        layout={{
+                          px: 10,
+                          py: 6,
+                          border: 'bottom',
+                          surface: isSelected ? 'primary-soft' : 'transparent',
+                        }}
+                      >
+                        <S.Box layout={{ flex: 2, minWidth: 140 }}>
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            active={isSelected}
+                            onClick={() => void handleSelectQueue(q.name)}
+                          >
+                            <S.Text variant="mono" size="xs" weight="medium" truncate>
+                              {q.name}
+                            </S.Text>
+                          </S.Button>
+                        </S.Box>
+                        <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ width: 100 }}>
+                          {q.vhost}
+                        </S.Text>
+                        <S.Text variant="caption" size="xs" truncate layout={{ width: 85 }}>
+                          {q.type ?? (q.durable ? 'durable' : 'transient')}
+                        </S.Text>
+                        <S.Box layout={{ width: 76 }}>
+                          <S.Badge tone="success" variant="soft" size="xs">
+                            {q.state ?? 'active'}
+                          </S.Badge>
+                        </S.Box>
+                        <S.Text variant="mono" size="xs" truncate layout={{ width: 110 }}>
+                          {q.messagesReady !== undefined
+                            ? `${q.messagesReady}${q.messagesUnacked ? ` (+${q.messagesUnacked} unacked)` : ''}`
+                            : q.messages !== undefined
+                              ? String(q.messages)
+                              : '-'}
+                        </S.Text>
+                        <S.Text variant="mono" size="xs" layout={{ width: 76 }}>
+                          {q.consumers !== undefined ? String(q.consumers) : '-'}
+                        </S.Text>
+                        <S.Stack direction="row" align="center" gap={4} wrap layout={{ flex: 2, minWidth: 210 }}>
+                          <S.Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => {
+                              setPeekTarget(q.name);
+                              void handlePeekMessages(q.name);
                             }}
                           >
-                            {t('Purge')}
-                          </button>
-                        )}
-                        {!readOnly && driver.deleteQueue && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-danger ndb-btn-xs"
-                            disabled={busy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteQueue(q.name);
+                            <Icon name="eye" size={12} />
+                            {t('Peek')}
+                          </S.Button>
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              setPubTarget(q.name);
+                              setPubRoutingKey(q.name);
+                              onUpdateTab({ activeSubTab: 'publish', selectedQueue: q.name });
                             }}
                           >
-                            {isMqtt ? t('Unsubscribe') : t('Delete')}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {filteredQueues.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="ndb-table-empty">
-                      {t('No queues or topics found.')}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                            {t('Publish')}
+                          </S.Button>
+                          {!readOnly && driver.purgeQueue && (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handlePurgeQueue(q.name)}
+                            >
+                              {t('Purge')}
+                            </S.Button>
+                          )}
+                          {!readOnly && driver.deleteQueue && (
+                            <S.Button
+                              variant="destructive"
+                              size="xs"
+                              disabled={busy}
+                              onClick={() => void handleDeleteQueue(q.name)}
+                            >
+                              {isMqtt ? t('Unsubscribe') : t('Delete')}
+                            </S.Button>
+                          )}
+                        </S.Stack>
+                      </S.Stack>
+                    );
+                  })}
+
+                  {filteredQueues.length === 0 && (
+                    <EmptyBox icon="database" title={t('No queues or topics found.')} />
+                  )}
+                </S.Stack>
+              </S.Box>
+            </S.Stack>
+          </S.ScrollArea>
+        </S.Stack>
       )}
 
       {/* Exchanges & Bindings / Kafka Partitions */}
       {tab.activeSubTab === 'bindings' && (
-        <div className="ndb-split-host" style={{ overflow: 'auto', padding: '12px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {isKafka && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {`${t('Partitions')} ${tab.selectedQueue ? `— ${tab.selectedQueue}` : ''}`}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Partition')}</th>
-                    <th>{t('Leader')}</th>
-                    <th>{t('Replicas')}</th>
-                    <th>{t('ISR')}</th>
-                    <th>{t('Earliest Offset')}</th>
-                    <th>{t('Latest Offset')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {partitions.map((p) => (
-                    <tr key={`${p.topic}:${p.partitionId}`}>
-                      <td className="ndb-mono">{p.partitionId}</td>
-                      <td className="ndb-mono">{p.leader}</td>
-                      <td className="ndb-mono">{p.replicas.join(', ')}</td>
-                      <td className="ndb-mono">{p.isr.join(', ')}</td>
-                      <td className="ndb-mono">{p.earliestOffset ?? '-'}</td>
-                      <td className="ndb-mono">{p.latestOffset ?? '-'}</td>
-                    </tr>
-                  ))}
-                  {partitions.length === 0 && (
-                    <tr>
-                      <td colSpan={6} className="ndb-table-empty">
-                        {t('Select a topic to inspect its partitions.')}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {tab.exchanges.length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Exchanges')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Name')}</th>
-                    <th>{t('VHost')}</th>
-                    <th>{t('Type')}</th>
-                    <th>{t('Durable')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tab.exchanges.map((ex) => (
-                    <tr key={`${ex.vhost}:${ex.name}`}>
-                      <td className="ndb-mono">{ex.name}</td>
-                      <td className="ndb-mono ndb-muted">{ex.vhost}</td>
-                      <td><span className="ndb-tag">{ex.type}</span></td>
-                      <td>{ex.durable ? 'yes' : 'no'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <div>
-            <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-              {isRabbit ? t('Bindings') : t('Subscriptions & Consumer Groups')}
-            </h4>
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>{t('Source')}</th>
-                  <th>{t('Destination')}</th>
-                  <th>{t('Type')}</th>
-                  <th>{t('Routing Key')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tab.bindings.map((b, i) => (
-                  <tr key={`${b.source}:${b.destination}:${b.routingKey}:${i}`}>
-                    <td className="ndb-mono">{b.source}</td>
-                    <td className="ndb-mono">{b.destination}</td>
-                    <td>{b.destinationType ?? '-'}</td>
-                    <td className="ndb-mono">{b.routingKey || '(default)'}</td>
-                  </tr>
-                ))}
-                {tab.bindings.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="ndb-table-empty">
-                      {t('No bindings or subscriptions found.')}
-                    </td>
-                  </tr>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={14} layout={{ p: 12 }}>
+            {isKafka && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader
+                  title={`${t('Partitions')}${tab.selectedQueue ? ` — ${tab.selectedQueue}` : ''}`}
+                  count={partitions.length}
+                />
+                {partitions.length > 0 ? (
+                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                    <S.Table
+                      compact
+                      striped
+                      columns={[
+                        { key: 'partitionId', label: t('Partition') },
+                        { key: 'leader', label: t('Leader') },
+                        { key: 'replicas', label: t('Replicas') },
+                        { key: 'isr', label: t('ISR') },
+                        { key: 'earliestOffset', label: t('Earliest Offset') },
+                        { key: 'latestOffset', label: t('Latest Offset') },
+                      ]}
+                      rows={partitions.map((p) => ({
+                        partitionId: String(p.partitionId),
+                        leader: String(p.leader),
+                        replicas: p.replicas.join(', '),
+                        isr: p.isr.join(', '),
+                        earliestOffset: p.earliestOffset !== undefined ? String(p.earliestOffset) : '-',
+                        latestOffset: p.latestOffset !== undefined ? String(p.latestOffset) : '-',
+                      }))}
+                    />
+                  </S.Box>
+                ) : (
+                  <EmptyBox icon="server" title={t('Select a topic to inspect its partitions.')} />
                 )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+              </S.Stack>
+            )}
+
+            {tab.exchanges.length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Exchanges')} count={tab.exchanges.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'name', label: t('Name') },
+                      { key: 'vhost', label: t('VHost') },
+                      { key: 'type', label: t('Type') },
+                      { key: 'durable', label: t('Durable') },
+                    ]}
+                    rows={tab.exchanges.map((ex) => ({
+                      name: ex.name,
+                      vhost: ex.vhost,
+                      type: ex.type,
+                      durable: ex.durable ? 'yes' : 'no',
+                    }))}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
+
+            <S.Stack direction="col" gap={8}>
+              <SectionHeader
+                title={isRabbit ? t('Bindings') : t('Subscriptions & Consumer Groups')}
+                count={tab.bindings.length}
+              />
+              {tab.bindings.length > 0 ? (
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'source', label: t('Source') },
+                      { key: 'destination', label: t('Destination') },
+                      { key: 'destinationType', label: t('Type') },
+                      { key: 'routingKey', label: t('Routing Key') },
+                    ]}
+                    rows={tab.bindings.map((b) => ({
+                      source: b.source,
+                      destination: b.destination,
+                      destinationType: b.destinationType ?? '-',
+                      routingKey: b.routingKey || '(default)',
+                    }))}
+                  />
+                </S.Box>
+              ) : (
+                <EmptyBox icon="arrow-right" title={t('No bindings or subscriptions found.')} />
+              )}
+            </S.Stack>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {/* Publish Composer */}
       {tab.activeSubTab === 'publish' && (
-        <div className="ndb-split-host" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div className={isMqtt ? "ndb-toolbar ndb-mqtt-toolbar" : "ndb-toolbar ndb-toolbar-wrap"}>
-            <div className={isMqtt ? "ndb-mqtt-publish-controls" : "ndb-toolbar-group"}>
-              <input
-                type="text"
-                className={isMqtt ? "ndb-input ndb-input-compact ndb-mono ndb-mqtt-topic" : "ndb-input ndb-mono"}
-                aria-label={isMqtt ? t('Target Topic') : undefined}
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar wrap>
+            <S.Stack direction="row" align="center" gap={6} wrap>
+              <S.Input
+                size="xs"
                 placeholder={isRabbit ? 'Target Queue' : 'Target Topic'}
                 value={pubTarget}
-                onChange={(e) => setPubTarget(e.currentTarget.value)}
+                onChange={setPubTarget}
+                layout={{ width: 200 }}
               />
               {isRabbit && (
-                <input
-                  type="text"
-                  className="ndb-input ndb-mono"
+                <S.Input
+                  size="xs"
                   placeholder="Exchange (amq.default)"
                   value={pubExchange}
-                  onChange={(e) => setPubExchange(e.currentTarget.value)}
+                  onChange={setPubExchange}
+                  layout={{ width: 180 }}
                 />
               )}
               {!isMqtt && (
-                <input
-                  type="text"
-                  className="ndb-input ndb-mono"
+                <S.Input
+                  size="xs"
                   placeholder={isKafka ? 'Message Key (optional)' : 'Routing Key (optional)'}
                   value={pubRoutingKey}
-                  onChange={(e) => setPubRoutingKey(e.currentTarget.value)}
+                  onChange={setPubRoutingKey}
+                  layout={{ width: 180 }}
                 />
               )}
               {isMqtt && (
-                <div className="ndb-mqtt-publish-options">
-                  <select
-                    className="ndb-select-sm ndb-mono"
-                    aria-label="QoS"
+                <S.Stack direction="row" align="center" gap={8}>
+                  <S.Select
+                    size="xs"
                     value={String(pubQos)}
-                    onChange={(e) => setPubQos(e.currentTarget.value === '1' ? 1 : 0)}
-                  >
-                    <option value="0">QoS 0</option>
-                    <option value="1">QoS 1</option>
-                  </select>
-                  <label className="ndb-mqtt-retain">
-                    <input
-                      type="checkbox"
-                      checked={pubRetain}
-                      onChange={(e) => setPubRetain(e.currentTarget.checked)}
-                    />
-                    {t('Retain')}
-                  </label>
-                </div>
+                    options={[
+                      { value: '0', label: 'QoS 0' },
+                      { value: '1', label: 'QoS 1' },
+                    ]}
+                    onChange={(val) => setPubQos(val === '1' ? 1 : 0)}
+                    layout={{ width: 92 }}
+                  />
+                  <S.Checkbox
+                    checked={pubRetain}
+                    label={t('Retain')}
+                    onChange={setPubRetain}
+                  />
+                </S.Stack>
               )}
-            </div>
-            {!isMqtt && <div className="ndb-spacer" />}
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            </S.Stack>
+
+            <Spacer />
+
+            <S.Button
+              variant="primary"
+              size="xs"
               disabled={busy || readOnly}
+              loading={busy}
               onClick={() => void handlePublish()}
             >
-              <Icon name="play" />
-              {t('Publish Message')}
-            </button>
-          </div>
+              {`▶ ${t('Publish Message')}`}
+            </S.Button>
+          </Toolbar>
 
-          <div className="ndb-editor-host" style={{ flex: 1, minHeight: 0 }}>
-            <PluginCodeEditor
+          <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+            <S.CodeEditor
               value={pubPayload}
               language={isJsonText(pubPayload) ? 'json' : 'plaintext'}
               readOnly={readOnly}
               lineNumbers="on"
               minimap={false}
               wordWrap="on"
+              layout={{ flex: 1, minHeight: 200 }}
               onChange={(d) => setPubPayload(d.value)}
               onShortcut={onShortcut}
             />
-          </div>
-        </div>
+          </S.Stack>
+        </S.Stack>
       )}
 
       {/* Consume / Peek Messages Inspector */}
       {tab.activeSubTab === 'messages' && (
-        <div className="ndb-split-host" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div className="ndb-toolbar">
-            <div className="ndb-toolbar-group">
-              <input
-                type="text"
-                className="ndb-input ndb-mono"
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar wrap>
+            <S.Stack direction="row" align="center" gap={6} wrap>
+              <S.Input
+                size="xs"
                 placeholder={isRabbit ? 'Queue name' : 'Topic name'}
                 value={peekTarget}
-                onChange={(e) => setPeekTarget(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handlePeekMessages();
-                }}
+                onChange={setPeekTarget}
+                onSubmit={() => void handlePeekMessages()}
+                layout={{ width: 220 }}
               />
-              <input
+              <S.Input
                 type="number"
-                className="ndb-input ndb-mono"
-                style={{ width: '76px' }}
-                min={1}
-                max={200}
-                value={peekCount}
-                onChange={(e) => setPeekCount(Math.max(1, Number(e.currentTarget.value) || 10))}
+                size="xs"
+                value={String(peekCount)}
+                onChange={(val) => setPeekCount(Math.max(1, Math.min(200, Number(val) || 10)))}
+                layout={{ width: 76 }}
               />
               {isRabbit && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px' }}>
-                  <input
-                    type="checkbox"
-                    checked={peekRequeue}
-                    onChange={(e) => setPeekRequeue(e.currentTarget.checked)}
-                  />
-                  {t('Requeue')}
-                </label>
+                <S.Checkbox
+                  checked={peekRequeue}
+                  label={t('Requeue')}
+                  onChange={setPeekRequeue}
+                />
               )}
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
+              <S.Button
+                variant="primary"
+                size="xs"
                 disabled={busy}
+                loading={busy}
                 onClick={() => void handlePeekMessages()}
               >
-                <Icon name="eye" />
                 {t('Peek / Fetch')}
-              </button>
-            </div>
-          </div>
+              </S.Button>
+            </S.Stack>
+          </Toolbar>
 
-          <div style={{ flex: 1, minHeight: 0 }}>
-            <PluginSplitPane direction="horizontal" initialSize={300} minSize={180} maxSize={540}>
-              <div style={{ height: '100%', overflow: 'auto' }}>
-                {tab.messages.map((m, idx) => (
-                  <button
-                    key={`${m.id ?? idx}-${idx}`}
-                    type="button"
-                    className={`ndb-redis-key-row${selectedMsgIdx === idx ? ' is-active' : ''}`}
-                    style={{ width: '100%', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '2px', padding: '8px 10px' }}
-                    onClick={() => setSelectedMsgIdx(idx)}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
-                      <strong className="ndb-mono" style={{ fontSize: '12px' }}>
-                        {m.routingKey || m.topicOrQueue}
-                      </strong>
-                      <span className="ndb-muted ndb-mono" style={{ fontSize: '11px' }}>
-                        {m.id ? `#${m.id}` : `#${idx + 1}`}
-                      </span>
-                    </div>
-                    <span className="ndb-muted ndb-mono" style={{ fontSize: '11px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {m.payload.slice(0, 80)}
-                    </span>
-                  </button>
-                ))}
-                {tab.messages.length === 0 && (
-                  <div className="ndb-empty-center">
-                    <p className="ndb-muted">{t('No messages fetched yet. Click Peek / Fetch above.')}</p>
-                  </div>
-                )}
-              </div>
+          <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+            <S.SplitPane
+              direction="horizontal"
+              initialSize={300}
+              minSize={180}
+              maxSize={540}
+              layout={{ flex: 1, minHeight: 0 }}
+            >
+              <S.ScrollArea axis="y" layout={{ height: '100%', surface: 'subtle', border: 'right' }}>
+                <S.Stack direction="col" gap={4} layout={{ p: 6 }}>
+                  {tab.messages.map((m, idx) => (
+                    <S.Card
+                      key={`${m.id ?? idx}-${idx}`}
+                      interactive
+                      selected={selectedMsgIdx === idx}
+                      padding={8}
+                      onClick={() => setSelectedMsgIdx(idx)}
+                    >
+                      <S.Stack direction="col" gap={3}>
+                        <S.Stack direction="row" align="center" justify="between" gap={6}>
+                          <S.Text variant="mono" size="xs" weight="semibold" truncate layout={{ flex: 1 }}>
+                            {m.routingKey || m.topicOrQueue}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" tone="muted">
+                            {m.id ? `#${m.id}` : `#${idx + 1}`}
+                          </S.Text>
+                        </S.Stack>
+                        <S.Text variant="mono" size="xs" tone="muted" truncate>
+                          {m.payload.slice(0, 80)}
+                        </S.Text>
+                      </S.Stack>
+                    </S.Card>
+                  ))}
+                  {tab.messages.length === 0 && (
+                    <EmptyBox
+                      icon="eye"
+                      title={t('No messages fetched yet. Click Peek / Fetch above.')}
+                    />
+                  )}
+                </S.Stack>
+              </S.ScrollArea>
 
-              <div style={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <S.Stack direction="col" layout={{ height: '100%', minHeight: 0, surface: 'background' }}>
                 {selectedMessage ? (
                   <>
-                    <div className="ndb-toolbar">
-                      <span className="ndb-mono">{selectedMessage.topicOrQueue}</span>
+                    <Toolbar px={12} py={6}>
+                      <S.Text variant="mono" size="xs" weight="semibold">
+                        {selectedMessage.topicOrQueue}
+                      </S.Text>
                       {selectedMessage.routingKey && (
-                        <span className="ndb-tag ndb-mono">{selectedMessage.routingKey}</span>
+                        <S.Badge tone="muted" variant="soft" size="xs">
+                          {selectedMessage.routingKey}
+                        </S.Badge>
                       )}
                       {selectedMessage.redelivered && (
-                        <span className="ndb-tag ndb-tag-warn">redelivered</span>
+                        <S.Badge tone="warning" variant="soft" size="xs">
+                          {'redelivered'}
+                        </S.Badge>
                       )}
-                      <div className="ndb-spacer" />
+                      <Spacer />
                       {selectedMessage.timestamp && (
-                        <span className="ndb-muted ndb-mono">
+                        <S.Text variant="mono" size="xs" tone="muted">
                           {new Date(selectedMessage.timestamp).toISOString()}
-                        </span>
+                        </S.Text>
                       )}
-                    </div>
-                    <div style={{ flex: 1, minHeight: 0 }}>
-                      <PluginCodeEditor
+                    </Toolbar>
+                    <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                      <S.CodeEditor
                         value={selectedMessage.payload}
                         language={isJsonText(selectedMessage.payload) ? 'json' : 'plaintext'}
                         readOnly
                         lineNumbers="on"
                         minimap={false}
                         wordWrap="on"
+                        layout={{ flex: 1, minHeight: 200 }}
                         onShortcut={onShortcut}
                       />
-                    </div>
+                    </S.Stack>
                   </>
                 ) : (
-                  <div className="ndb-empty-center">
-                    <p className="ndb-muted">{t('Select a message to inspect its payload and headers.')}</p>
-                  </div>
+                  <EmptyBox
+                    icon="eye"
+                    title={t('Select a message to inspect its payload and headers.')}
+                  />
                 )}
-              </div>
-            </PluginSplitPane>
-          </div>
-        </div>
+              </S.Stack>
+            </S.SplitPane>
+          </S.Stack>
+        </S.Stack>
       )}
 
       {/* Nodes, Connections, Channels, Consumer Groups, Users & Policies */}
       {tab.activeSubTab === 'nodes' && (
-        <div className="ndb-split-host" style={{ overflow: 'auto', padding: '12px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div>
-            <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-              {t('Cluster Nodes')}
-            </h4>
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>{t('Node')}</th>
-                  <th>{t('Role / Type')}</th>
-                  <th>{t('Status')}</th>
-                  <th>{t('Memory')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {nodes.map((n) => (
-                  <tr key={n.name}>
-                    <td className="ndb-mono">{n.name}</td>
-                    <td>{n.type ?? 'node'}</td>
-                    <td>
-                      <span className={`ndb-tag ${n.running ? 'ndb-tag-ok' : 'ndb-tag-danger'}`}>
-                        {n.running ? 'running' : 'down'}
-                      </span>
-                    </td>
-                    <td className="ndb-mono">
-                      {n.memUsedBytes !== undefined ? formatBytes(n.memUsedBytes) : '-'}
-                    </td>
-                  </tr>
-                ))}
-                {nodes.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="ndb-table-empty">{t('No node telemetry reported.')}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={14} layout={{ p: 12 }}>
+            <S.Stack direction="col" gap={8}>
+              <SectionHeader title={t('Cluster Nodes')} count={nodes.length} />
+              {nodes.length > 0 ? (
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Stack direction="col">
+                    <S.Stack
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                    >
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 120 }}>
+                        {t('Node')}
+                      </S.Text>
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 90 }}>
+                        {t('Role / Type')}
+                      </S.Text>
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 90 }}>
+                        {t('Status')}
+                      </S.Text>
+                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 110 }}>
+                        {t('Memory')}
+                      </S.Text>
+                    </S.Stack>
+                    {nodes.map((n) => (
+                      <S.Stack
+                        key={n.name}
+                        direction="row"
+                        align="center"
+                        gap={8}
+                        layout={{ px: 10, py: 7, border: 'bottom' }}
+                      >
+                        <S.Text variant="mono" size="xs" truncate layout={{ flex: 2, minWidth: 120 }}>
+                          {n.name}
+                        </S.Text>
+                        <S.Text variant="caption" size="xs" truncate layout={{ flex: 1, minWidth: 90 }}>
+                          {n.type ?? 'node'}
+                        </S.Text>
+                        <S.Box layout={{ width: 90 }}>
+                          <S.Badge tone={n.running ? 'success' : 'danger'} variant="soft" size="xs">
+                            {n.running ? 'running' : 'down'}
+                          </S.Badge>
+                        </S.Box>
+                        <S.Text variant="mono" size="xs" layout={{ width: 110 }}>
+                          {n.memUsedBytes !== undefined ? formatBytes(n.memUsedBytes) : '-'}
+                        </S.Text>
+                      </S.Stack>
+                    ))}
+                  </S.Stack>
+                </S.Box>
+              ) : (
+                <EmptyBox icon="server" title={t('No node telemetry reported.')} />
+              )}
+            </S.Stack>
 
-          {connections.length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Connections')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Name')}</th>
-                    <th>{t('User')}</th>
-                    <th>{t('VHost')}</th>
-                    <th>{t('Protocol')}</th>
-                    <th>{t('State')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {connections.map((c) => (
-                    <tr key={c.name}>
-                      <td className="ndb-mono">{c.name}</td>
-                      <td className="ndb-mono">{c.user ?? '-'}</td>
-                      <td className="ndb-mono">{c.vhost ?? '-'}</td>
-                      <td>{c.protocol ?? '-'}</td>
-                      <td><span className="ndb-tag ndb-tag-ok">{c.state ?? 'running'}</span></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            {connections.length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Connections')} count={connections.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'name', label: t('Name') },
+                      { key: 'user', label: t('User') },
+                      { key: 'vhost', label: t('VHost') },
+                      { key: 'protocol', label: t('Protocol') },
+                      { key: 'state', label: t('State') },
+                    ]}
+                    rows={connections.map((c) => ({
+                      name: c.name,
+                      user: c.user ?? '-',
+                      vhost: c.vhost ?? '-',
+                      protocol: c.protocol ?? '-',
+                      state: c.state ?? 'running',
+                    }))}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
 
-          {channels.length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Channels')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Channel')}</th>
-                    <th>{t('User')}</th>
-                    <th>{t('Consumers')}</th>
-                    <th>{t('Unacked')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {channels.map((ch) => (
-                    <tr key={ch.name}>
-                      <td className="ndb-mono">{ch.name}</td>
-                      <td className="ndb-mono">{ch.user ?? '-'}</td>
-                      <td className="ndb-mono">{ch.consumerCount ?? 0}</td>
-                      <td className="ndb-mono">{ch.unackedCount ?? 0}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            {channels.length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Channels')} count={channels.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'name', label: t('Channel') },
+                      { key: 'user', label: t('User') },
+                      { key: 'consumerCount', label: t('Consumers') },
+                      { key: 'unackedCount', label: t('Unacked') },
+                    ]}
+                    rows={channels.map((ch) => ({
+                      name: ch.name,
+                      user: ch.user ?? '-',
+                      consumerCount: ch.consumerCount ?? 0,
+                      unackedCount: ch.unackedCount ?? 0,
+                    }))}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
 
-          {consumerGroups.length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Consumer Groups')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Group ID')}</th>
-                    <th>{t('Protocol')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {consumerGroups.map((cg) => (
-                    <tr key={cg.groupId}>
-                      <td className="ndb-mono">{cg.groupId}</td>
-                      <td>{cg.protocolType ?? 'consumer'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            {consumerGroups.length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Consumer Groups')} count={consumerGroups.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'groupId', label: t('Group ID') },
+                      { key: 'protocolType', label: t('Protocol') },
+                    ]}
+                    rows={consumerGroups.map((cg) => ({
+                      groupId: cg.groupId,
+                      protocolType: cg.protocolType ?? 'consumer',
+                    }))}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
 
-          {users.length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Users & Permissions')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('User')}</th>
-                    <th>{t('Tags')}</th>
-                    <th>{t('VHosts')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.name}>
-                      <td className="ndb-mono">{u.name}</td>
-                      <td>{u.tags.join(', ') || '-'}</td>
-                      <td className="ndb-mono">
-                        {(u.permissions ?? []).map((p) => p.vhost).join(', ') || '-'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            {users.length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Users & Permissions')} count={users.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'name', label: t('User') },
+                      { key: 'tags', label: t('Tags') },
+                      { key: 'vhosts', label: t('VHosts') },
+                    ]}
+                    rows={users.map((u) => ({
+                      name: u.name,
+                      tags: u.tags.join(', ') || '-',
+                      vhosts: (u.permissions ?? []).map((p) => p.vhost).join(', ') || '-',
+                    }))}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
 
-          {policies.length > 0 && (
-            <div>
-              <h4 style={{ margin: '0 0 8px 0', fontSize: '12px' }} className="ndb-muted">
-                {t('Policies')}
-              </h4>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>{t('Policy')}</th>
-                    <th>{t('VHost')}</th>
-                    <th>{t('Pattern')}</th>
-                    <th>{t('Apply To')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {policies.map((p) => (
-                    <tr key={`${p.vhost}:${p.name}`}>
-                      <td className="ndb-mono">{p.name}</td>
-                      <td className="ndb-mono">{p.vhost}</td>
-                      <td className="ndb-mono">{p.pattern}</td>
-                      <td>{p.applyTo ?? 'all'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+            {policies.length > 0 && (
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Policies')} count={policies.length} />
+                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                  <S.Table
+                    compact
+                    striped
+                    columns={[
+                      { key: 'name', label: t('Policy') },
+                      { key: 'vhost', label: t('VHost') },
+                      { key: 'pattern', label: t('Pattern') },
+                      { key: 'applyTo', label: t('Apply To') },
+                    ]}
+                    rows={policies.map((p) => ({
+                      name: p.name,
+                      vhost: p.vhost,
+                      pattern: p.pattern,
+                      applyTo: p.applyTo ?? 'all',
+                    }))}
+                  />
+                </S.Box>
+              </S.Stack>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {/* Footer status strip */}
-      <div className="ndb-statusbar ndb-mono">
-        <span className="ndb-status-item">{`${tab.queues.length} ${entityLabel.toLowerCase()}`}</span>
-        <span className="ndb-status-item">{`${nodes.length || 1} node(s)`}</span>
-        <span className="ndb-spacer" />
-        <span className="ndb-status-item ndb-muted">{driver.serverVersion}</span>
-      </div>
-    </div>
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={10}
+        layout={{
+          px: 12,
+          py: 5,
+          flexShrink: 0,
+          surface: 'subtle',
+          border: 'top',
+        }}
+      >
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.queues.length} ${entityLabel.toLowerCase()}`}
+        </S.Text>
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${nodes.length || 1} node(s)`}
+        </S.Text>
+        <Spacer />
+        <S.Text variant="mono" size="xs" tone="muted">
+          {driver.serverVersion ?? ''}
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }
 

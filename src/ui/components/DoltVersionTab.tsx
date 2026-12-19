@@ -2,13 +2,15 @@
  * Dolt Git-for-Data Version Control Tab.
  * Supports branches, commit log, `dolt_status`, `DOLT_DIFF_SUMMARY`, `DOLT_DIFF`,
  * and checkout / branch / stage+commit / merge / reset SQL actions.
- * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+ * Lazy-loaded via React.lazy. Pure Semantic v2 UI.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Icon } from '../../Icon';
 import type { CellValue, QueryResultSet, RelationalDriver } from '../../drivers/types';
 import { isRelationalDriver } from '../sessionManager';
+import { SectionHeader, Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import type { ActiveSession } from '../types';
 
 export interface DoltVersionTabProps {
@@ -289,300 +291,380 @@ export function DoltVersionTab({
     }
   };
 
+  const mergeBranchOptions = useMemo(
+    () => branches.filter((b) => !b.active).map((b) => ({ value: b.name, label: b.name })),
+    [branches],
+  );
+
+  const diffTableColumns = useMemo(
+    () => (diffRowsResult ? diffRowsResult.columns.map((col, idx) => ({ key: `c_${idx}`, label: col.name })) : []),
+    [diffRowsResult],
+  );
+
+  const diffTableRows = useMemo(
+    () =>
+      diffRowsResult
+        ? diffRowsResult.rows.map((row) =>
+            Object.fromEntries(row.map((cell, cIdx) => [`c_${cIdx}`, cell === null ? 'NULL' : String(cell)])),
+          )
+        : [],
+    [diffRowsResult],
+  );
+
   return (
-    <div className="ndb-tab-pane">
+    <S.Stack direction="col" layout={{ flex: 1, minHeight: 0, height: '100%', surface: 'background' }}>
       {/* Top Toolbar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <strong style={{ fontSize: 13 }}>{t('Dolt Version Control')}</strong>
-        <span className="ndb-tag ndb-tag-ok ndb-mono">{`branch: ${activeBranch}`}</span>
-        <span className="ndb-tag ndb-mono">{`${statusItems.length} uncommitted`}</span>
-        {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-        <div className="ndb-spacer" />
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+      <Toolbar wrap px={12} py={7} gap={8}>
+        <S.Text variant="h3" size="sm" weight="semibold">
+          {t('Dolt Version Control')}
+        </S.Text>
+        <S.Badge tone="success" variant="soft" size="xs">
+          {`branch: ${activeBranch}`}
+        </S.Badge>
+        <S.Badge tone="muted" variant="soft" size="xs">
+          {`${statusItems.length} uncommitted`}
+        </S.Badge>
+        {readOnly && (
+          <S.Badge tone="warning" variant="soft" size="xs">
+            {t('Read-Only')}
+          </S.Badge>
+        )}
+        <Spacer />
+        <S.Button
+          variant="ghost"
+          size="xs"
           onClick={() => {
             setSelectedCommitHash(null);
             void inspectDiffRange('HEAD', 'WORKING');
           }}
         >
           {t('Diff Working Tree')}
-        </button>
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+        </S.Button>
+        <S.Button
+          variant="secondary"
+          size="xs"
           disabled={loading}
+          loading={loading}
           onClick={() => void loadAll()}
         >
-          <Icon name={loading ? 'loader' : 'refresh'} />
+          <Icon name={loading ? 'loader' : 'refresh'} size={13} />
           {t('Refresh')}
-        </button>
-      </div>
+        </S.Button>
+      </Toolbar>
 
       {error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{error}</span>
-        </div>
+        <S.Box layout={{ px: 14, pt: 10, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={error} />
+        </S.Box>
       )}
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      <S.Stack direction="row" layout={{ flex: 1, minHeight: 0 }}>
         {/* Left Rail: Branches & Working Tree Status */}
-        <aside
-          style={{
-            width: 280,
-            flexShrink: 0,
-            borderRight: '1px solid var(--plugin-hairline)',
-            padding: 12,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-            overflowY: 'auto',
-          }}
+        <S.ScrollArea
+          axis="y"
+          layout={{ width: 280, flexShrink: 0, border: 'right', surface: 'subtle' }}
         >
-          {/* Branches */}
-          <section className="ndb-section-box" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <strong style={{ fontSize: 12 }}>{`${t('Branches')} (${branches.length})`}</strong>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {branches.map((b) => (
-                <div key={b.name} className="ndb-inline-row" style={{ gap: 6 }}>
-                  <span className="ndb-mono ndb-truncate" style={{ fontWeight: b.active ? 600 : 400, flex: 1 }}>
-                    {b.name}
-                  </span>
-                  {b.active ? (
-                    <span className="ndb-tag ndb-tag-ok">HEAD</span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                      disabled={mutating || readOnly}
-                      onClick={() => handleCheckout(b.name)}
+          <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
+            {/* Branches */}
+            <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader title={t('Branches')} count={branches.length} />
+
+                <S.Stack direction="col" gap={4}>
+                  {branches.map((b) => (
+                    <S.Stack key={b.name} direction="row" align="center" gap={6}>
+                      <S.Text
+                        variant="mono"
+                        size="xs"
+                        weight={b.active ? 'semibold' : 'normal'}
+                        truncate
+                        layout={{ flex: 1, minWidth: 0 }}
+                      >
+                        {b.name}
+                      </S.Text>
+                      {b.active ? (
+                        <S.Badge tone="success" variant="soft" size="xs">
+                          HEAD
+                        </S.Badge>
+                      ) : (
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
+                          disabled={mutating || readOnly}
+                          onClick={() => handleCheckout(b.name)}
+                        >
+                          {t('Checkout')}
+                        </S.Button>
+                      )}
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+
+                <S.Stack direction="row" align="center" gap={6}>
+                  <S.Input
+                    type="text"
+                    size="xs"
+                    placeholder={t('New branch name...')}
+                    value={newBranchName}
+                    onChange={setNewBranchName}
+                    onSubmit={() => {
+                      if (!mutating && !readOnly && newBranchName.trim()) handleCreateBranch();
+                    }}
+                    layout={{ flex: 1, minWidth: 0 }}
+                  />
+                  <S.Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={mutating || readOnly || !newBranchName.trim()}
+                    onClick={handleCreateBranch}
+                  >
+                    <Icon name="plus" size={13} />
+                  </S.Button>
+                </S.Stack>
+
+                {branches.length > 1 && (
+                  <S.Stack direction="row" align="center" gap={6}>
+                    <S.Select
+                      size="xs"
+                      value={mergeTarget}
+                      options={mergeBranchOptions}
+                      onChange={setMergeTarget}
+                      layout={{ flex: 1, minWidth: 0 }}
+                    />
+                    <S.Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={mutating || readOnly || !mergeTarget}
+                      onClick={handleMergeBranch}
                     >
-                      {t('Checkout')}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+                      {t('Merge')}
+                    </S.Button>
+                  </S.Stack>
+                )}
+              </S.Stack>
+            </S.Box>
 
-            <div className="ndb-inline-row" style={{ gap: 4, marginTop: 4 }}>
-              <input
-                type="text"
-                className="ndb-input-sm ndb-flex-1"
-                placeholder={t('New branch name...')}
-                value={newBranchName}
-                onChange={(e) => setNewBranchName(e.currentTarget.value)}
-              />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                disabled={mutating || readOnly || !newBranchName.trim()}
-                onClick={handleCreateBranch}
-              >
-                <Icon name="plus" />
-              </button>
-            </div>
+            {/* Working Tree Status & Commit */}
+            <S.Box surface="card" border="all" radius="md" layout={{ p: 10 }}>
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader
+                  title={t('Working Tree (dolt_status)')}
+                  actions={
+                    statusItems.length > 0 ? (
+                      <S.Button
+                        variant="destructive"
+                        size="xs"
+                        disabled={mutating || readOnly}
+                        onClick={() =>
+                          void runDoltAction("CALL DOLT_RESET('--hard', 'HEAD')", t('Working tree discarded.'))
+                        }
+                      >
+                        {t('Reset')}
+                      </S.Button>
+                    ) : undefined
+                  }
+                />
 
-            {branches.length > 1 && (
-              <div className="ndb-inline-row" style={{ gap: 4 }}>
-                <select
-                  className="ndb-select-sm ndb-flex-1 ndb-mono"
-                  value={mergeTarget}
-                  onChange={(e) => setMergeTarget(e.currentTarget.value)}
-                >
-                  {branches
-                    .filter((b) => !b.active)
-                    .map((b) => (
-                      <option key={b.name} value={b.name}>{b.name}</option>
+                {statusItems.length === 0 ? (
+                  <S.Text variant="caption" tone="muted" size="xs">
+                    {t('Clean working tree.')}
+                  </S.Text>
+                ) : (
+                  <S.Stack direction="col" gap={4}>
+                    {statusItems.map((item, i) => (
+                      <S.Stack key={`${item.tableName}-${i}`} direction="row" align="center" gap={6}>
+                        <S.Badge tone={item.staged ? 'success' : 'warning'} variant="soft" size="xs">
+                          {item.status}
+                        </S.Badge>
+                        <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 0 }}>
+                          {item.tableName}
+                        </S.Text>
+                      </S.Stack>
                     ))}
-                </select>
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                  disabled={mutating || readOnly || !mergeTarget}
-                  onClick={handleMergeBranch}
+                  </S.Stack>
+                )}
+
+                <S.Input
+                  type="text"
+                  size="xs"
+                  placeholder={t('Commit message...')}
+                  value={commitMessage}
+                  onChange={setCommitMessage}
+                  onSubmit={() => {
+                    if (!mutating && !readOnly && commitMessage.trim() && statusItems.length > 0) {
+                      void handleCommitAll();
+                    }
+                  }}
+                />
+                <S.Button
+                  variant="primary"
+                  size="sm"
+                  disabled={mutating || readOnly || !commitMessage.trim() || statusItems.length === 0}
+                  loading={mutating}
+                  onClick={() => void handleCommitAll()}
+                  layout={{ width: '100%' }}
                 >
-                  {t('Merge')}
-                </button>
-              </div>
-            )}
-          </section>
-
-          {/* Working Tree Status & Commit */}
-          <section className="ndb-section-box" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="ndb-inline-row">
-              <strong style={{ fontSize: 12 }}>{t('Working Tree (dolt_status)')}</strong>
-              <div className="ndb-spacer" />
-              {statusItems.length > 0 && (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-danger ndb-btn-xs"
-                  disabled={mutating || readOnly}
-                  onClick={() => void runDoltAction("CALL DOLT_RESET('--hard', 'HEAD')", t('Working tree discarded.'))}
-                >
-                  {t('Reset')}
-                </button>
-              )}
-            </div>
-
-            {statusItems.length === 0 ? (
-              <span className="ndb-muted" style={{ fontSize: 12 }}>{t('Clean working tree.')}</span>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {statusItems.map((item, i) => (
-                  <div key={`${item.tableName}-${i}`} className="ndb-inline-row" style={{ gap: 6 }}>
-                    <span className={`ndb-tag ndb-mono ${item.staged ? 'ndb-tag-ok' : 'ndb-tag-warn'}`}>
-                      {item.status}
-                    </span>
-                    <span className="ndb-mono ndb-truncate" style={{ fontSize: 12 }}>{item.tableName}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <input
-              type="text"
-              className="ndb-input-sm"
-              placeholder={t('Commit message...')}
-              value={commitMessage}
-              onChange={(e) => setCommitMessage(e.currentTarget.value)}
-            />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
-              disabled={mutating || readOnly || !commitMessage.trim() || statusItems.length === 0}
-              onClick={() => void handleCommitAll()}
-            >
-              <Icon name={mutating ? 'loader' : 'check'} />
-              {t('Stage All & Commit')}
-            </button>
-          </section>
-        </aside>
+                  {t('Stage All & Commit')}
+                </S.Button>
+              </S.Stack>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
 
         {/* Main Content: Commit Log & Diff Viewer */}
-        <section className="ndb-structure-scroll" style={{ flex: 1, minWidth: 0, padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="ndb-section-box" style={{ padding: 10 }}>
-            <div className="ndb-inline-row" style={{ marginBottom: 8 }}>
-              <strong style={{ fontSize: 12 }}>{`${t('Commit History')} (${commits.length})`}</strong>
-              <div className="ndb-spacer" />
-              {onOpenSqlInQuery && (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                  onClick={() =>
-                    onOpenSqlInQuery(
-                      `SELECT * FROM DOLT_LOG(${doltLiteral(activeBranch)}, '--parents') LIMIT 50;`,
-                      'Dolt Log',
-                    )
+        <S.ScrollArea axis="y" layout={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Box surface="subtle" border="bottom" layout={{ px: 12, py: 8 }}>
+                <SectionHeader
+                  title={t('Commit History')}
+                  count={commits.length}
+                  actions={
+                    onOpenSqlInQuery ? (
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() =>
+                          onOpenSqlInQuery(
+                            `SELECT * FROM DOLT_LOG(${doltLiteral(activeBranch)}, '--parents') LIMIT 50;`,
+                            'Dolt Log',
+                          )
+                        }
+                      >
+                        SQL
+                      </S.Button>
+                    ) : undefined
                   }
-                >
-                  SQL
-                </button>
-              )}
-            </div>
-            <div style={{ maxHeight: 230, overflowY: 'auto' }}>
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>Hash</th>
-                    <th>{t('Message')}</th>
-                    <th>{t('Author')}</th>
-                    <th>{t('Date')}</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {commits.map((c) => (
-                    <tr
-                      key={c.hash}
-                      style={selectedCommitHash === c.hash ? { background: 'var(--plugin-surface-hover)' } : undefined}
-                    >
-                      <td className="ndb-mono">{c.hash.slice(0, 8)}</td>
-                      <td className="ndb-truncate" style={{ maxWidth: 280 }}>{c.message}</td>
-                      <td className="ndb-muted">{c.committer}</td>
-                      <td className="ndb-mono ndb-muted" style={{ whiteSpace: 'nowrap' }}>{c.date}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                          onClick={() => {
-                            setSelectedCommitHash(c.hash);
-                            const parent = c.parents[0] || `${c.hash}~1`;
-                            void inspectDiffRange(parent, c.hash);
-                          }}
-                        >
-                          {t('Diff')}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {commits.length === 0 && (
-                    <tr>
-                      <td colSpan={5} className="ndb-muted" style={{ textAlign: 'center', padding: 16 }}>
-                        {loading ? t('Loading Dolt commit history...') : t('No commits returned (is this a Dolt server?).')}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                />
+              </S.Box>
 
-          {/* Diff Summary & Row Diff Grid */}
-          {diffSummary.length > 0 && (
-            <div className="ndb-section-box" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 6 }}>
-                <strong style={{ fontSize: 12 }}>
-                  {`Diff: ${activeDiffRange.from.slice(0, 10)} → ${activeDiffRange.to.slice(0, 10)}`}
-                </strong>
-                {diffSummary.map((item) => (
-                  <button
-                    key={item.tableName}
-                    type="button"
-                    className={`ndb-btn ndb-btn-xs ndb-mono ${selectedDiffTable === item.tableName ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-                    onClick={() => void loadTableDiff(item.tableName)}
-                  >
-                    {`${item.tableName} (${item.diffType})`}
-                  </button>
-                ))}
-              </div>
+              <S.Stack
+                direction="row"
+                align="center"
+                gap={8}
+                layout={{ px: 12, py: 6, surface: 'subtle', border: 'bottom' }}
+              >
+                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 76, flexShrink: 0 }}>
+                  Hash
+                </S.Text>
+                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 0 }}>
+                  {t('Message')}
+                </S.Text>
+                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 120, flexShrink: 0 }}>
+                  {t('Author')}
+                </S.Text>
+                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 150, flexShrink: 0 }}>
+                  {t('Date')}
+                </S.Text>
+                <S.Box layout={{ width: 52, flexShrink: 0 }} />
+              </S.Stack>
 
-              {diffRowsResult && (
-                <div style={{ overflowX: 'auto', maxHeight: 280 }}>
-                  <table className="ndb-table">
-                    <thead>
-                      <tr>
-                        {diffRowsResult.columns.map((col) => (
-                          <th key={col.name} className="ndb-mono">{col.name}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {diffRowsResult.rows.map((row, rIdx) => (
-                        <tr key={rIdx}>
-                          {row.map((cell, cIdx) => (
-                            <td key={cIdx} className="ndb-mono" style={{ whiteSpace: 'nowrap' }}>
-                              {cell === null ? <span className="ndb-muted">NULL</span> : String(cell)}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                      {diffRowsResult.rows.length === 0 && (
-                        <tr>
-                          <td colSpan={Math.max(1, diffRowsResult.columns.length)} className="ndb-muted" style={{ textAlign: 'center', padding: 14 }}>
+              <S.ScrollArea axis="y" layout={{ maxHeight: 230 }}>
+                {commits.length === 0 ? (
+                  <S.Box layout={{ p: 18 }}>
+                    <S.Stack direction="row" justify="center">
+                      <S.Text variant="caption" tone="muted" size="sm">
+                        {loading
+                          ? t('Loading Dolt commit history...')
+                          : t('No commits returned (is this a Dolt server?).')}
+                      </S.Text>
+                    </S.Stack>
+                  </S.Box>
+                ) : (
+                  <S.Stack direction="col">
+                    {commits.map((c) => (
+                      <S.Stack
+                        key={c.hash}
+                        direction="row"
+                        align="center"
+                        gap={8}
+                        layout={{
+                          px: 12,
+                          py: 6,
+                          border: 'bottom',
+                          surface: selectedCommitHash === c.hash ? 'accent' : 'transparent',
+                        }}
+                      >
+                        <S.Text variant="mono" size="xs" selectable layout={{ width: 76, flexShrink: 0 }}>
+                          {c.hash.slice(0, 8)}
+                        </S.Text>
+                        <S.Text variant="body" size="xs" truncate layout={{ flex: 1, minWidth: 0 }}>
+                          {c.message}
+                        </S.Text>
+                        <S.Text variant="caption" tone="muted" size="xs" truncate layout={{ width: 120, flexShrink: 0 }}>
+                          {c.committer}
+                        </S.Text>
+                        <S.Text variant="mono" tone="muted" size="xs" truncate layout={{ width: 150, flexShrink: 0 }}>
+                          {c.date}
+                        </S.Text>
+                        <S.Box layout={{ width: 52, flexShrink: 0 }}>
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              setSelectedCommitHash(c.hash);
+                              const parent = c.parents[0] || `${c.hash}~1`;
+                              void inspectDiffRange(parent, c.hash);
+                            }}
+                          >
+                            {t('Diff')}
+                          </S.Button>
+                        </S.Box>
+                      </S.Stack>
+                    ))}
+                  </S.Stack>
+                )}
+              </S.ScrollArea>
+            </S.Box>
+
+            {/* Diff Summary & Row Diff Grid */}
+            {diffSummary.length > 0 && (
+              <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+                <S.Stack direction="col" gap={10}>
+                  <S.Stack direction="row" align="center" gap={6} wrap>
+                    <S.Text variant="h3" size="sm" weight="semibold">
+                      {`Diff: ${activeDiffRange.from.slice(0, 10)} → ${activeDiffRange.to.slice(0, 10)}`}
+                    </S.Text>
+                    {diffSummary.map((item) => (
+                      <S.Button
+                        key={item.tableName}
+                        variant={selectedDiffTable === item.tableName ? 'secondary' : 'ghost'}
+                        active={selectedDiffTable === item.tableName}
+                        size="xs"
+                        onClick={() => void loadTableDiff(item.tableName)}
+                      >
+                        {`${item.tableName} (${item.diffType})`}
+                      </S.Button>
+                    ))}
+                  </S.Stack>
+
+                  {diffRowsResult && (
+                    diffRowsResult.rows.length === 0 ? (
+                      <S.Box surface="subtle" border="all" radius="sm" layout={{ p: 16 }}>
+                        <S.Stack direction="row" justify="center">
+                          <S.Text variant="caption" tone="muted" size="sm">
                             {t('No row changes in this table.')}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      </div>
-    </div>
+                          </S.Text>
+                        </S.Stack>
+                      </S.Box>
+                    ) : (
+                      <S.ScrollArea axis="both" layout={{ maxHeight: 280, border: 'all', radius: 'sm' }}>
+                        <S.Table
+                          compact
+                          striped
+                          columns={diffTableColumns}
+                          rows={diffTableRows}
+                        />
+                      </S.ScrollArea>
+                    )
+                  )}
+                </S.Stack>
+              </S.Box>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
+      </S.Stack>
+    </S.Stack>
   );
 }
 

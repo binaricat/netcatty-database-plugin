@@ -7,10 +7,12 @@
  * - Mode 4 (`transfer`): Cross-connection table-to-table structure + data copy with dialect translation & progress bar.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo } from 'react';
-import { PluginCodeEditor, type PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/host-react';
 import { joinSqlScriptStatements } from '../../drivers/sqlDialect';
 import { Icon } from '../../Icon';
+import { Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import { engineToMonacoLanguage, isRelationalDriver, schemaCacheKey } from '../sessionManager';
 import type { ActiveSession, SchemaDiffTabState, SchemaDiffTargetScope } from '../types';
 
@@ -161,53 +163,78 @@ export function SchemaDiffTab({
     onUpdateTab({ [field]: Array.from(cur) } as Partial<SchemaDiffTabState>);
   };
 
-  return (
-    <div className="ndb-tab-pane">
-      {/* Mode Switcher Bar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-segmented">
-          {(
-            [
-              ['diff', t('Schema Diff')],
-              ['dump', t('SQL Dump')],
-              ['restore', t('SQL Restore')],
-              ['transfer', t('Data Transfer')],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={tab.mode === id ? 'is-active' : ''}
-              onClick={() => onUpdateTab({ mode: id, error: undefined })}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+  const diffConnectionOptions = useMemo(
+    () => relationalSessions.map((s) => ({ value: s.connectionId, label: s.connection.name })),
+    [relationalSessions],
+  );
 
-        <div className="ndb-spacer" />
+  const transferConnectionOptions = useMemo(
+    () => relationalSessions.map((s) => ({ value: s.connectionId, label: `${s.connection.name} (${s.family})` })),
+    [relationalSessions],
+  );
+
+  const leftSchemaSelectOptions = useMemo(
+    () => leftSchemaOptions.map((s) => ({ value: s, label: s })),
+    [leftSchemaOptions],
+  );
+
+  const rightSchemaSelectOptions = useMemo(
+    () => rightSchemaOptions.map((s) => ({ value: s, label: s })),
+    [rightSchemaOptions],
+  );
+
+  const restorePct = tab.restoreProgress && tab.restoreProgress.total > 0
+    ? Math.round((tab.restoreProgress.completed / tab.restoreProgress.total) * 100)
+    : 0;
+
+  const transferPct = tab.transferProgress && tab.transferProgress.totalTables > 0
+    ? Math.round(
+        ((tab.transferProgress.tableIndex + (tab.transferProgress.stage === 'done' ? 1 : 0.5)) /
+          tab.transferProgress.totalTables) *
+          100,
+      )
+    : 0;
+
+  return (
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
+      {/* Mode Switcher Bar */}
+      <Toolbar>
+        <S.Tabs
+          variant="pill"
+          value={tab.mode}
+          items={[
+            { id: 'diff', label: t('Schema Diff') },
+            { id: 'dump', label: t('SQL Dump') },
+            { id: 'restore', label: t('SQL Restore') },
+            { id: 'transfer', label: t('Data Transfer') },
+          ]}
+          onChange={(id) => onUpdateTab({ mode: id as SchemaDiffTabState['mode'], error: undefined })}
+        />
+
+        <Spacer />
 
         {tab.mode === 'diff' && diffPreviewSql && (
-          <div className="ndb-toolbar-group">
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+          <S.Stack direction="row" align="center" gap={6}>
+            <S.Button
+              variant="ghost"
+              size="sm"
               disabled={!diffPlanFresh}
               onClick={() => onOpenInQuery(diffPreviewSql, tab.diffScope?.rightConnectionId ?? rightSession.connectionId)}
             >
               {t('Open in Query')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            </S.Button>
+            <S.Button
+              variant="secondary"
+              size="sm"
               onClick={() => onSaveSql(diffPreviewSql, `migration_${tab.leftSchema}_to_${tab.rightSchema}.sql`)}
             >
               {t('Save .sql')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            </S.Button>
+            <S.Button
+              variant="primary"
+              size="sm"
               disabled={tab.loading || targetReadOnly || !diffPlanFresh || selectedDiffStatements.length === 0}
+              loading={tab.loading}
               title={
                 !diffPlanFresh
                   ? t('Source or target changed; re-run Compare Schemas first')
@@ -217,49 +244,50 @@ export function SchemaDiffTab({
               }
               onClick={() => onApplySelectedDiff(selectedDiffStatements)}
             >
-              <Icon name="check" />
               {`${t('Apply Selected')} (${selectedDiffStatements.length})`}
-            </button>
-          </div>
+            </S.Button>
+          </S.Stack>
         )}
 
         {tab.mode === 'dump' && tab.dumpSql && (
-          <div className="ndb-toolbar-group">
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+          <S.Stack direction="row" align="center" gap={6}>
+            <S.Button
+              variant="ghost"
+              size="sm"
               onClick={() => onOpenInQuery(tab.dumpSql, leftSession.connectionId)}
             >
               {t('Open in Query')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            </S.Button>
+            <S.Button
+              variant="secondary"
+              size="sm"
               onClick={() => onSaveSql(tab.dumpSql, `${tab.leftDatabase || 'schema'}_${tab.leftSchema}.sql`)}
             >
               {t('Save .sql')}
-            </button>
-          </div>
+            </S.Button>
+          </S.Stack>
         )}
-      </div>
+      </Toolbar>
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
       {/* MODE 1: SCHEMA DIFF */}
       {tab.mode === 'diff' && (
-        <div className="ndb-diff-body">
-          <div className="ndb-toolbar ndb-toolbar-wrap ndb-sub-toolbar">
-            <span className="ndb-field-label">{t('Source')}</span>
-            <select
-              className="ndb-select-sm"
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar subtle={false}>
+            <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+              {t('Source')}
+            </S.Text>
+            <S.Select
+              size="sm"
               value={leftSession.connectionId}
-              onChange={(e) => {
-                const nextSess = sessions[e.currentTarget.value];
+              options={diffConnectionOptions}
+              onChange={(val) => {
+                const nextSess = sessions[val];
                 if (!nextSess) return;
                 onUpdateTab(
                   invalidateSchemaDiffPatch({
@@ -269,29 +297,25 @@ export function SchemaDiffTab({
                   }),
                 );
               }}
-            >
-              {relationalSessions.map((s) => (
-                <option key={s.connectionId} value={s.connectionId}>{s.connection.name}</option>
-              ))}
-            </select>
-            <select
-              className="ndb-mono ndb-select-sm"
+            />
+            <S.Select
+              size="sm"
               value={tab.leftSchema}
-              onChange={(e) => onUpdateTab(invalidateSchemaDiffPatch({ leftSchema: e.currentTarget.value }))}
-            >
-              {leftSchemaOptions.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
+              options={leftSchemaSelectOptions}
+              onChange={(val) => onUpdateTab(invalidateSchemaDiffPatch({ leftSchema: val }))}
+            />
 
-            <span className="ndb-muted">→</span>
+            <Icon name="arrow-right" size={13} />
 
-            <span className="ndb-field-label">{t('Target')}</span>
-            <select
-              className="ndb-select-sm"
+            <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+              {t('Target')}
+            </S.Text>
+            <S.Select
+              size="sm"
               value={rightSession.connectionId}
-              onChange={(e) => {
-                const nextSess = sessions[e.currentTarget.value];
+              options={diffConnectionOptions}
+              onChange={(val) => {
+                const nextSess = sessions[val];
                 if (!nextSess) return;
                 onUpdateTab(
                   invalidateSchemaDiffPatch({
@@ -301,421 +325,498 @@ export function SchemaDiffTab({
                   }),
                 );
               }}
-            >
-              {relationalSessions.map((s) => (
-                <option key={s.connectionId} value={s.connectionId}>{s.connection.name}</option>
-              ))}
-            </select>
-            <select
-              className="ndb-mono ndb-select-sm"
+            />
+            <S.Select
+              size="sm"
               value={tab.rightSchema}
-              onChange={(e) => onUpdateTab(invalidateSchemaDiffPatch({ rightSchema: e.currentTarget.value }))}
-            >
-              {rightSchemaOptions.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
+              options={rightSchemaSelectOptions}
+              onChange={(val) => onUpdateTab(invalidateSchemaDiffPatch({ rightSchema: val }))}
+            />
 
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            <S.Button
+              variant="primary"
+              size="sm"
               disabled={tab.loading}
+              loading={tab.loading}
               onClick={onRunDiff}
             >
-              <Icon name={tab.loading ? 'loader' : 'play'} />
-              {t('Compare Schemas')}
-            </button>
-          </div>
+              {`▶ ${t('Compare Schemas')}`}
+            </S.Button>
+          </Toolbar>
 
           {tab.diffResult && (
-            <div className="ndb-diff-summary-bar ndb-mono">
-              <span className="ndb-tag ndb-tag-ok">{`+${tab.diffResult.addedTables.length} added`}</span>
-              <span className="ndb-tag ndb-tag-warn">{`~${tab.diffResult.modifiedTables.length} modified`}</span>
-              <span className="ndb-tag ndb-tag-danger">{`-${tab.diffResult.droppedTables.length} dropped`}</span>
-              <span className="ndb-muted">{`${tab.diffResult.items.length} changes`}</span>
-              <div className="ndb-spacer" />
+            <S.Stack
+              direction="row"
+              align="center"
+              gap={8}
+              wrap
+              layout={{ px: 12, py: 6, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+            >
+              <S.Badge tone="success" variant="soft" size="xs">
+                {`+${tab.diffResult.addedTables.length} added`}
+              </S.Badge>
+              <S.Badge tone="warning" variant="soft" size="xs">
+                {`~${tab.diffResult.modifiedTables.length} modified`}
+              </S.Badge>
+              <S.Badge tone="danger" variant="soft" size="xs">
+                {`-${tab.diffResult.droppedTables.length} dropped`}
+              </S.Badge>
+              <S.Text variant="mono" tone="muted" size="xs">
+                {`${tab.diffResult.items.length} changes`}
+              </S.Text>
+              <Spacer />
               {tab.diffResult.items.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                <S.Stack direction="row" align="center" gap={4}>
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
                     onClick={() => onUpdateTab({ selectedItemIds: tab.diffResult!.items.map((i) => i.id) })}
                   >
                     {t('Select All')}
-                  </button>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                  </S.Button>
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
                     onClick={() => onUpdateTab({ selectedItemIds: [] })}
                   >
                     {t('Select None')}
-                  </button>
-                </>
+                  </S.Button>
+                </S.Stack>
               )}
-            </div>
+            </S.Stack>
           )}
 
           {tab.diffResult && tab.diffResult.items.length > 0 && (
-            <div className="ndb-diff-checklist">
-              {tab.diffResult.items.map((item) => {
-                const checked = tab.selectedItemIds.includes(item.id);
-                const badgeCls =
-                  item.action === 'add'
-                    ? 'ndb-tag-ok'
-                    : item.action === 'drop'
-                      ? 'ndb-tag-danger'
-                      : 'ndb-tag-warn';
-                return (
-                  <label key={item.id} className="ndb-diff-check-item">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleDiffItem(item.id)}
-                    />
-                    <span className={`ndb-tag ndb-mono ${badgeCls}`}>{item.action.toUpperCase()}</span>
-                    <span className="ndb-tag ndb-mono">{item.kind}</span>
-                    {item.requiresManualRebuild && (
-                      <span className="ndb-tag ndb-tag-warn ndb-mono" title={item.manualNote}>
-                        manual rebuild
-                      </span>
-                    )}
-                    <span className="ndb-mono ndb-truncate">{item.summary}</span>
-                  </label>
-                );
-              })}
-            </div>
+            <S.ScrollArea
+              axis="y"
+              layout={{ maxHeight: 200, flexShrink: 0, border: 'bottom', surface: 'background' }}
+            >
+              <S.Stack direction="col" gap={2} layout={{ p: 8 }}>
+                {tab.diffResult.items.map((item) => {
+                  const checked = tab.selectedItemIds.includes(item.id);
+                  const badgeTone =
+                    item.action === 'add'
+                      ? 'success'
+                      : item.action === 'drop'
+                        ? 'danger'
+                        : 'warning';
+                  return (
+                    <S.Stack
+                      key={item.id}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{
+                        px: 8,
+                        py: 5,
+                        radius: 'sm',
+                        surface: checked ? 'subtle' : 'transparent',
+                      }}
+                    >
+                      <S.Checkbox
+                        checked={checked}
+                        onChange={() => toggleDiffItem(item.id)}
+                      />
+                      <S.Badge tone={badgeTone} variant="soft" size="xs">
+                        {item.action.toUpperCase()}
+                      </S.Badge>
+                      <S.Badge tone="muted" variant="outline" size="xs">
+                        {item.kind}
+                      </S.Badge>
+                      {item.requiresManualRebuild && (
+                        <S.Badge tone="warning" variant="soft" size="xs">
+                          manual rebuild
+                        </S.Badge>
+                      )}
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 0 }}>
+                        {item.summary}
+                      </S.Text>
+                    </S.Stack>
+                  );
+                })}
+              </S.Stack>
+            </S.ScrollArea>
           )}
 
-          <div className="ndb-editor-host">
-            <PluginCodeEditor
+          <S.Box layout={{ flex: 1, minHeight: 200 }}>
+            <S.CodeEditor
               value={diffPreviewSql || '-- Choose Source & Target schemas and click Compare Schemas.'}
               language={lang}
               readOnly
               wordWrap="on"
+              layout={{ flex: 1, height: '100%', minHeight: 200 }}
               onShortcut={onShortcut}
             />
-          </div>
-        </div>
+          </S.Box>
+        </S.Stack>
       )}
 
       {/* MODE 2: SQL DUMP */}
       {tab.mode === 'dump' && (
-        <div className="ndb-diff-body">
-          <div className="ndb-toolbar ndb-toolbar-wrap ndb-sub-toolbar">
-            <label className="ndb-checkbox-row">
-              <input
-                type="checkbox"
-                checked={tab.includeData}
-                onChange={(e) => onUpdateTab({ includeData: e.currentTarget.checked })}
-              />
-              <span>{t('Include INSERT data')}</span>
-            </label>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <Toolbar subtle={false}>
+            <S.Checkbox
+              checked={tab.includeData}
+              label={t('Include INSERT data')}
+              onChange={(checked) => onUpdateTab({ includeData: checked })}
+            />
+            <S.Button
+              variant="ghost"
+              size="xs"
               onClick={() => onUpdateTab({ dumpTables: [...leftTables] })}
             >
               {t('Select All')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+            </S.Button>
+            <S.Button
+              variant="ghost"
+              size="xs"
               onClick={() => onUpdateTab({ dumpTables: [] })}
             >
               {t('Select None')}
-            </button>
-            <div className="ndb-spacer" />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
+            </S.Button>
+            <Spacer />
+            <S.Button
+              variant="primary"
+              size="sm"
               disabled={tab.loading}
+              loading={tab.loading}
               onClick={onRunDump}
             >
-              <Icon name={tab.loading ? 'loader' : 'file-code'} />
               {t('Generate Dump SQL')}
-            </button>
-          </div>
+            </S.Button>
+          </Toolbar>
 
           {leftTables.length > 0 && (
-            <div className="ndb-table-chips">
-              {leftTables.map((tbl) => {
-                const checked = tab.dumpTables.length === 0 || tab.dumpTables.includes(tbl);
-                return (
-                  <label key={tbl} className="ndb-table-chip">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
-                        if (tab.dumpTables.length === 0) {
-                          onUpdateTab({ dumpTables: leftTables.filter((n) => n !== tbl) });
-                        } else {
-                          toggleTableSelection('dumpTables', tbl);
-                        }
-                      }}
-                    />
-                    <span className="ndb-mono">{tbl}</span>
-                  </label>
-                );
-              })}
-            </div>
+            <S.ScrollArea axis="y" layout={{ maxHeight: 130, flexShrink: 0, border: 'bottom', surface: 'subtle' }}>
+              <S.Stack direction="row" align="center" gap={6} wrap layout={{ p: 10 }}>
+                {leftTables.map((tbl) => {
+                  const checked = tab.dumpTables.length === 0 || tab.dumpTables.includes(tbl);
+                  return (
+                    <S.Box
+                      key={tbl}
+                      surface={checked ? 'card' : 'transparent'}
+                      border="all"
+                      radius="sm"
+                      layout={{ px: 8, py: 4 }}
+                    >
+                      <S.Checkbox
+                        checked={checked}
+                        label={tbl}
+                        onChange={() => {
+                          if (tab.dumpTables.length === 0) {
+                            onUpdateTab({ dumpTables: leftTables.filter((n) => n !== tbl) });
+                          } else {
+                            toggleTableSelection('dumpTables', tbl);
+                          }
+                        }}
+                      />
+                    </S.Box>
+                  );
+                })}
+              </S.Stack>
+            </S.ScrollArea>
           )}
 
           {dumpTruncated && (
-            <div className="ndb-banner ndb-banner-warn ndb-banner-inline" role="alert">
-              <Icon name="alert-circle" />
-              <span>{t('SQL dump reached the row limit for one or more tables; see WARNING comments at the top of the dump.')}</span>
-            </div>
+            <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+              <StatusBanner
+                tone="warning"
+                icon="alert-circle"
+                message={t('SQL dump reached the row limit for one or more tables; see WARNING comments at the top of the dump.')}
+              />
+            </S.Box>
           )}
 
-          <div className="ndb-editor-host">
-            <PluginCodeEditor
+          <S.Box layout={{ flex: 1, minHeight: 200 }}>
+            <S.CodeEditor
               value={tab.dumpSql || '-- Click Generate Dump SQL to export CREATE TABLE & INSERT statements.'}
               language={lang}
               readOnly
               wordWrap="on"
+              layout={{ flex: 1, height: '100%', minHeight: 200 }}
               onShortcut={onShortcut}
             />
-          </div>
-        </div>
+          </S.Box>
+        </S.Stack>
       )}
 
       {/* MODE 3: SQL RESTORE */}
       {tab.mode === 'restore' && (
-        <div className="ndb-structure-scroll ndb-transfer-body">
-          <div className="ndb-section-box">
-            <div className="ndb-inline-row">
-              <strong>{`${t('SQL Restore')} → ${session.connection.name}`}</strong>
-              {sessionReadOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-            </div>
-            <div className="ndb-file-row">
-              <span className="ndb-mono ndb-truncate">{tab.restoreFileName || 'Choose a .sql dump file to restore'}</span>
-              <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onPickRestoreFile}>
-                <Icon name="folder" />
-                {t('Choose SQL File...')}
-              </button>
-            </div>
-            <div className="ndb-inline-row">
-              <label className="ndb-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={tab.restoreContinueOnError}
-                  onChange={(e) => onUpdateTab({ restoreContinueOnError: e.currentTarget.checked })}
-                />
-                <span>{t('Continue on error')}</span>
-              </label>
-              <div className="ndb-spacer" />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                disabled={tab.loading || sessionReadOnly || !tab.restoreSql.trim()}
-                onClick={onRunRestore}
-              >
-                <Icon name={tab.loading ? 'loader' : 'play'} />
-                {t('Run Restore')}
-              </button>
-            </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 16, maxWidth: 820 }}>
+            <S.Card padding={14}>
+              <S.Stack direction="col" gap={12}>
+                <S.Stack direction="row" align="center" gap={8}>
+                  <S.Text variant="h3" size="md" weight="semibold">
+                    {`${t('SQL Restore')} → ${session.connection.name}`}
+                  </S.Text>
+                  {sessionReadOnly && (
+                    <S.Badge tone="warning" variant="soft" size="xs">
+                      {t('Read-Only')}
+                    </S.Badge>
+                  )}
+                </S.Stack>
 
-            {tab.restoreProgress && (
-              <div className="ndb-progress-block">
-                <div className="ndb-progress-meta ndb-mono">
-                  <span>{`${tab.restoreProgress.completed} / ${tab.restoreProgress.total} statements`}</span>
-                  <span>{`OK ${tab.restoreProgress.succeeded} · ERR ${tab.restoreProgress.failed}`}</span>
-                </div>
-                <div className="ndb-progress-track">
-                  <div
-                    className="ndb-progress-fill"
-                    style={{
-                      width: `${tab.restoreProgress.total > 0 ? Math.round((tab.restoreProgress.completed / tab.restoreProgress.total) * 100) : 0}%`,
-                    }}
+                <S.Stack
+                  direction="row"
+                  align="center"
+                  gap={10}
+                  layout={{ px: 10, py: 8, surface: 'subtle', border: 'all', radius: 'md' }}
+                >
+                  <S.Text variant="mono" size="sm" tone={tab.restoreFileName ? 'default' : 'muted'} truncate layout={{ flex: 1, minWidth: 0 }}>
+                    {tab.restoreFileName || 'Choose a .sql dump file to restore'}
+                  </S.Text>
+                  <S.Button variant="secondary" size="sm" onClick={onPickRestoreFile}>
+                    <Icon name="folder" size={13} />
+                    {t('Choose SQL File...')}
+                  </S.Button>
+                </S.Stack>
+
+                <S.Stack direction="row" align="center" gap={10}>
+                  <S.Checkbox
+                    checked={tab.restoreContinueOnError}
+                    label={t('Continue on error')}
+                    onChange={(checked) => onUpdateTab({ restoreContinueOnError: checked })}
                   />
-                </div>
-              </div>
-            )}
+                  <Spacer />
+                  <S.Button
+                    variant="primary"
+                    size="sm"
+                    disabled={tab.loading || sessionReadOnly || !tab.restoreSql.trim()}
+                    loading={tab.loading}
+                    onClick={onRunRestore}
+                  >
+                    {`▶ ${t('Run Restore')}`}
+                  </S.Button>
+                </S.Stack>
 
-            {tab.restoreResult && (
-              <div className="ndb-section-box">
-                <div className="ndb-inline-row ndb-mono">
-                  <span className="ndb-tag ndb-tag-ok">{`Succeeded: ${tab.restoreResult.succeeded}`}</span>
-                  <span className={`ndb-tag ${tab.restoreResult.failed > 0 ? 'ndb-tag-danger' : ''}`}>
-                    {`Failed: ${tab.restoreResult.failed}`}
-                  </span>
-                  <span className="ndb-muted">{`${tab.restoreResult.executionMs} ms`}</span>
-                </div>
-                {tab.restoreResult.errors.length > 0 && (
-                  <div className="ndb-messages-list">
-                    {tab.restoreResult.errors.map((err, i) => (
-                      <div key={i} className="ndb-msg-row ndb-msg-error">
-                        <span className="ndb-mono">{`#${err.index + 1}: ${err.message}`}</span>
-                      </div>
-                    ))}
-                  </div>
+                {tab.restoreProgress && (
+                  <S.Stack direction="col" gap={6} layout={{ pt: 4 }}>
+                    <S.Stack direction="row" align="center" justify="between" gap={8}>
+                      <S.Text variant="mono" size="xs">
+                        {`${tab.restoreProgress.completed} / ${tab.restoreProgress.total} statements`}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" tone="muted">
+                        {`OK ${tab.restoreProgress.succeeded} · ERR ${tab.restoreProgress.failed}`}
+                      </S.Text>
+                    </S.Stack>
+                    <S.Box surface="muted" radius="full" overflow="hidden" layout={{ height: 6, width: '100%' }}>
+                      <S.Box surface="primary" radius="full" layout={{ height: 6, width: `${restorePct}%` }} />
+                    </S.Box>
+                  </S.Stack>
                 )}
-              </div>
-            )}
-          </div>
-        </div>
+
+                {tab.restoreResult && (
+                  <S.Box surface="subtle" border="all" radius="md" layout={{ p: 12 }}>
+                    <S.Stack direction="col" gap={8}>
+                      <S.Stack direction="row" align="center" gap={8} wrap>
+                        <S.Badge tone="success" variant="soft" size="xs">
+                          {`Succeeded: ${tab.restoreResult.succeeded}`}
+                        </S.Badge>
+                        <S.Badge
+                          tone={tab.restoreResult.failed > 0 ? 'danger' : 'muted'}
+                          variant="soft"
+                          size="xs"
+                        >
+                          {`Failed: ${tab.restoreResult.failed}`}
+                        </S.Badge>
+                        <S.Text variant="mono" tone="muted" size="xs">
+                          {`${tab.restoreResult.executionMs} ms`}
+                        </S.Text>
+                      </S.Stack>
+
+                      {tab.restoreResult.errors.length > 0 && (
+                        <S.Stack direction="col" gap={4}>
+                          {tab.restoreResult.errors.map((err, i) => (
+                            <S.Box
+                              key={i}
+                              surface="danger-soft"
+                              border="all"
+                              radius="sm"
+                              layout={{ px: 8, py: 5 }}
+                            >
+                              <S.Text variant="mono" size="xs" tone="danger" selectable>
+                                {`#${err.index + 1}: ${err.message}`}
+                              </S.Text>
+                            </S.Box>
+                          ))}
+                        </S.Stack>
+                      )}
+                    </S.Stack>
+                  </S.Box>
+                )}
+              </S.Stack>
+            </S.Card>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {/* MODE 4: CROSS-CONNECTION DATA TRANSFER */}
       {tab.mode === 'transfer' && (
-        <div className="ndb-structure-scroll ndb-transfer-body">
-          <div className="ndb-section-box">
-            <div className="ndb-toolbar-group ndb-toolbar-wrap">
-              <span className="ndb-field-label">{t('Source')}</span>
-              <select
-                className="ndb-select-sm"
-                value={leftSession.connectionId}
-                onChange={(e) => {
-                  const nextSess = sessions[e.currentTarget.value];
-                  if (!nextSess) return;
-                  onUpdateTab({
-                    leftConnectionId: nextSess.connectionId,
-                    leftDatabase: nextSess.activeDatabase,
-                    leftSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
-                    transferTables: [],
-                  });
-                }}
-              >
-                {relationalSessions.map((s) => (
-                  <option key={s.connectionId} value={s.connectionId}>{`${s.connection.name} (${s.family})`}</option>
-                ))}
-              </select>
-              <span className="ndb-muted">→</span>
-              <span className="ndb-field-label">{t('Target')}</span>
-              <select
-                className="ndb-select-sm"
-                value={rightSession.connectionId}
-                onChange={(e) => {
-                  const nextSess = sessions[e.currentTarget.value];
-                  if (!nextSess) return;
-                  onUpdateTab({
-                    rightConnectionId: nextSess.connectionId,
-                    rightDatabase: nextSess.activeDatabase,
-                    rightSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
-                  });
-                }}
-              >
-                {relationalSessions.map((s) => (
-                  <option key={s.connectionId} value={s.connectionId}>{`${s.connection.name} (${s.family})`}</option>
-                ))}
-              </select>
-              {targetReadOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-            </div>
-
-            <div className="ndb-inline-row ndb-toolbar-wrap">
-              <label className="ndb-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={tab.transferCreateTables}
-                  onChange={(e) => onUpdateTab({ transferCreateTables: e.currentTarget.checked })}
-                />
-                <span>{t('Create target tables')}</span>
-              </label>
-              <label className="ndb-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={tab.transferDropIfExists}
-                  onChange={(e) => onUpdateTab({ transferDropIfExists: e.currentTarget.checked })}
-                />
-                <span>{t('Drop if exists')}</span>
-              </label>
-              <label className="ndb-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={tab.transferIncludeData}
-                  onChange={(e) => onUpdateTab({ transferIncludeData: e.currentTarget.checked })}
-                />
-                <span>{t('Include data')}</span>
-              </label>
-              <div className="ndb-spacer" />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                onClick={() => onUpdateTab({ transferTables: [...leftTables] })}
-              >
-                {t('Select All')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                disabled={tab.loading || targetReadOnly || sameTransferTarget || tab.transferTables.length === 0}
-                title={sameTransferTarget ? t('Source and target point to the same connection and schema; choose a different target.') : undefined}
-                onClick={onRunTransfer}
-              >
-                <Icon name={tab.loading ? 'loader' : 'play'} />
-                {`${t('Start Transfer')} (${tab.transferTables.length})`}
-              </button>
-            </div>
-
-            {sameTransferTarget && (
-              <div className="ndb-banner ndb-banner-warn ndb-banner-inline" role="alert">
-                <Icon name="alert-circle" />
-                <span>{t('Source and target point to the same connection and schema; choose a different target to avoid overwriting source tables.')}</span>
-              </div>
-            )}
-
-            <div className="ndb-table-chips">
-              {leftTables.map((tbl) => (
-                <label key={tbl} className="ndb-table-chip">
-                  <input
-                    type="checkbox"
-                    checked={tab.transferTables.includes(tbl)}
-                    onChange={() => toggleTableSelection('transferTables', tbl)}
-                  />
-                  <span className="ndb-mono">{tbl}</span>
-                </label>
-              ))}
-              {leftTables.length === 0 && (
-                <span className="ndb-muted">Open the source schema in the Explorer to load its table list.</span>
-              )}
-            </div>
-
-            {tab.transferProgress && (
-              <div className="ndb-progress-block">
-                <div className="ndb-progress-meta ndb-mono">
-                  <span>{`Table ${tab.transferProgress.tableIndex + 1}/${tab.transferProgress.totalTables}: ${tab.transferProgress.table} (${tab.transferProgress.stage})`}</span>
-                  <span>{`${tab.transferProgress.rowsCopied} rows`}</span>
-                </div>
-                <div className="ndb-progress-track">
-                  <div
-                    className="ndb-progress-fill"
-                    style={{
-                      width: `${tab.transferProgress.totalTables > 0 ? Math.round(((tab.transferProgress.tableIndex + (tab.transferProgress.stage === 'done' ? 1 : 0.5)) / tab.transferProgress.totalTables) * 100) : 0}%`,
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 16, maxWidth: 960 }}>
+            <S.Card padding={14}>
+              <S.Stack direction="col" gap={12}>
+                <S.Stack direction="row" align="center" gap={8} wrap>
+                  <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+                    {t('Source')}
+                  </S.Text>
+                  <S.Select
+                    size="sm"
+                    value={leftSession.connectionId}
+                    options={transferConnectionOptions}
+                    onChange={(val) => {
+                      const nextSess = sessions[val];
+                      if (!nextSess) return;
+                      onUpdateTab({
+                        leftConnectionId: nextSess.connectionId,
+                        leftDatabase: nextSess.activeDatabase,
+                        leftSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
+                        transferTables: [],
+                      });
                     }}
                   />
-                </div>
-              </div>
-            )}
+                  <Icon name="arrow-right" size={13} />
+                  <S.Text variant="caption" tone="muted" weight="medium" size="xs">
+                    {t('Target')}
+                  </S.Text>
+                  <S.Select
+                    size="sm"
+                    value={rightSession.connectionId}
+                    options={transferConnectionOptions}
+                    onChange={(val) => {
+                      const nextSess = sessions[val];
+                      if (!nextSess) return;
+                      onUpdateTab({
+                        rightConnectionId: nextSess.connectionId,
+                        rightDatabase: nextSess.activeDatabase,
+                        rightSchema: nextSess.activeSchema || nextSess.schemas[0]?.name || 'main',
+                      });
+                    }}
+                  />
+                  {targetReadOnly && (
+                    <S.Badge tone="warning" variant="soft" size="xs">
+                      {t('Read-Only')}
+                    </S.Badge>
+                  )}
+                </S.Stack>
 
-            {tab.transferResult && (
-              <table className="ndb-table">
-                <thead>
-                  <tr>
-                    <th>Table</th>
-                    <th>Rows Copied</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tab.transferResult.tables.map((r) => (
-                    <tr key={r.table}>
-                      <td className="ndb-mono"><strong>{r.table}</strong></td>
-                      <td className="ndb-mono">{r.rowsCopied}</td>
-                      <td>
-                        {r.error ? (
-                          <span className="ndb-tag ndb-tag-danger">{r.error}</span>
-                        ) : (
-                          <span className="ndb-tag ndb-tag-ok">OK</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
+                <S.Stack direction="row" align="center" gap={12} wrap>
+                  <S.Checkbox
+                    checked={tab.transferCreateTables}
+                    label={t('Create target tables')}
+                    onChange={(checked) => onUpdateTab({ transferCreateTables: checked })}
+                  />
+                  <S.Checkbox
+                    checked={tab.transferDropIfExists}
+                    label={t('Drop if exists')}
+                    onChange={(checked) => onUpdateTab({ transferDropIfExists: checked })}
+                  />
+                  <S.Checkbox
+                    checked={tab.transferIncludeData}
+                    label={t('Include data')}
+                    onChange={(checked) => onUpdateTab({ transferIncludeData: checked })}
+                  />
+                  <Spacer />
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => onUpdateTab({ transferTables: [...leftTables] })}
+                  >
+                    {t('Select All')}
+                  </S.Button>
+                  <S.Button
+                    variant="primary"
+                    size="sm"
+                    disabled={tab.loading || targetReadOnly || sameTransferTarget || tab.transferTables.length === 0}
+                    loading={tab.loading}
+                    title={
+                      sameTransferTarget
+                        ? t('Source and target point to the same connection and schema; choose a different target.')
+                        : undefined
+                    }
+                    onClick={onRunTransfer}
+                  >
+                    {`▶ ${t('Start Transfer')} (${tab.transferTables.length})`}
+                  </S.Button>
+                </S.Stack>
+
+                {sameTransferTarget && (
+                  <StatusBanner
+                    tone="warning"
+                    icon="alert-circle"
+                    message={t('Source and target point to the same connection and schema; choose a different target to avoid overwriting source tables.')}
+                  />
+                )}
+
+                <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                  {leftTables.length > 0 ? (
+                    <S.Stack direction="row" align="center" gap={6} wrap>
+                      {leftTables.map((tbl) => {
+                        const checked = tab.transferTables.includes(tbl);
+                        return (
+                          <S.Box
+                            key={tbl}
+                            surface={checked ? 'card' : 'transparent'}
+                            border="all"
+                            radius="sm"
+                            layout={{ px: 8, py: 4 }}
+                          >
+                            <S.Checkbox
+                              checked={checked}
+                              label={tbl}
+                              onChange={() => toggleTableSelection('transferTables', tbl)}
+                            />
+                          </S.Box>
+                        );
+                      })}
+                    </S.Stack>
+                  ) : (
+                    <S.Text variant="caption" tone="muted" size="sm">
+                      Open the source schema in the Explorer to load its table list.
+                    </S.Text>
+                  )}
+                </S.Box>
+
+                {tab.transferProgress && (
+                  <S.Stack direction="col" gap={6}>
+                    <S.Stack direction="row" align="center" justify="between" gap={8}>
+                      <S.Text variant="mono" size="xs">
+                        {`Table ${tab.transferProgress.tableIndex + 1}/${tab.transferProgress.totalTables}: ${tab.transferProgress.table} (${tab.transferProgress.stage})`}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" tone="muted">
+                        {`${tab.transferProgress.rowsCopied} rows`}
+                      </S.Text>
+                    </S.Stack>
+                    <S.Box surface="muted" radius="full" overflow="hidden" layout={{ height: 6, width: '100%' }}>
+                      <S.Box surface="primary" radius="full" layout={{ height: 6, width: `${transferPct}%` }} />
+                    </S.Box>
+                  </S.Stack>
+                )}
+
+                {tab.transferResult && (
+                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                    <S.Table
+                      compact
+                      striped
+                      columns={[
+                        { key: 'table', label: 'Table' },
+                        { key: 'rowsCopied', label: 'Rows Copied' },
+                        { key: 'status', label: 'Status' },
+                      ]}
+                      rows={tab.transferResult.tables.map((r) => ({
+                        table: r.table,
+                        rowsCopied: r.rowsCopied,
+                        status: r.error ? r.error : 'OK',
+                      }))}
+                    />
+                  </S.Box>
+                )}
+              </S.Stack>
+            </S.Card>
+          </S.Stack>
+        </S.ScrollArea>
       )}
-    </div>
+    </S.Stack>
   );
 }

@@ -1,8 +1,9 @@
 /**
  * Global Object Search & Cross-Table Database Data Search Drawer.
- * Lazy-loaded via React.lazy. No inline SVG/Canvas.
+ * Lazy-loaded via React.lazy. Pure Semantic v2 UI.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../Icon';
 import type { RelationalDriver } from '../../drivers/types';
@@ -22,6 +23,7 @@ import {
   isRelationalDriver,
   schemaCacheKey,
 } from '../sessionManager';
+import { DrawerShell, EmptyBox, Spacer, StatusBanner } from '../semanticKit';
 import type { ActiveSession } from '../types';
 
 export interface GlobalSearchDrawerProps {
@@ -222,11 +224,10 @@ export function GlobalSearchDrawer({
     setSearching(false);
   }, [activeSchema, db, dialect, perTableLimit, selectedTables, session.driver, session.objectsBySchema, term]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSearch = useCallback(() => {
     if (tab === 'objects') void runObjectSearch();
     else void runDataSearch();
-  };
+  }, [runDataSearch, runObjectSearch, tab]);
 
   const visibleObjectHits = useMemo(
     () => (kindFilter === 'all' ? objectHits : objectHits.filter((h) => h.objectKind === kindFilter)),
@@ -238,212 +239,265 @@ export function GlobalSearchDrawer({
     [dataResults],
   );
 
+  const tabItems = useMemo(
+    () => [
+      { id: 'objects', label: t('Object & Schema Search') },
+      { id: 'data', label: t('Cross-Table Data Search') },
+    ],
+    [t],
+  );
+
+  const perTableLimitOptions = useMemo(
+    () => [
+      { value: '10', label: '10 / table' },
+      { value: '20', label: '20 / table' },
+      { value: '50', label: '50 / table' },
+    ],
+    [],
+  );
+
   return (
-    <aside className="ndb-drawer ndb-drawer-picker" style={{ width: 560 }}>
-      <header className="ndb-drawer-header">
-        <div className="ndb-drawer-title-group">
-          <h2>{t('Global Database Search')}</h2>
-          <span className="ndb-drawer-subtitle ndb-mono">{`${session.connection.name} · ${db}`}</span>
-        </div>
-        <button type="button" className="ndb-icon-btn" aria-label={t('Close')} onClick={onClose}>
-          <Icon name="x" />
-        </button>
-      </header>
+    <DrawerShell
+      title={t('Global Database Search')}
+      subtitle={`${session.connection.name} · ${db}`}
+      icon="search"
+      width={560}
+      onClose={onClose}
+      closeLabel={t('Close')}
+    >
+      {/* Tab Switcher */}
+      <S.Tabs
+        variant="pill"
+        value={tab}
+        items={tabItems}
+        onChange={(id) => setTab(id as 'objects' | 'data')}
+      />
 
-      <div className="ndb-drawer-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {/* Tab Switcher */}
-        <div className="ndb-segmented">
-          <button type="button" className={tab === 'objects' ? 'is-active' : ''} onClick={() => setTab('objects')}>
-            {t('Object & Schema Search')}
-          </button>
-          <button type="button" className={tab === 'data' ? 'is-active' : ''} onClick={() => setTab('data')}>
-            {t('Cross-Table Data Search')}
-          </button>
-        </div>
-
-        {/* Search Input Bar */}
-        <form className="ndb-inline-row" style={{ gap: 6 }} onSubmit={handleSubmit}>
-          <input
-            type="text"
-            className="ndb-input-sm ndb-flex-1"
-            placeholder={
-              tab === 'objects'
-                ? t('Search tables, views, columns, routines, comments...')
-                : t('Search text or exact numbers across table rows...')
-            }
-            value={term}
-            onChange={(e) => setTerm(e.currentTarget.value)}
-          />
-          {searching ? (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-danger ndb-btn-sm"
-              onClick={() => {
-                abortRef.current?.abort();
-                setSearching(false);
-              }}
-            >
-              <Icon name="square" />
-              {t('Stop')}
-            </button>
-          ) : (
-            <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={!term.trim()}>
-              <Icon name="search" />
-              {t('Search')}
-            </button>
-          )}
-        </form>
-
-        {error && (
-          <div className="ndb-banner ndb-banner-error" role="alert">
-            <Icon name="alert-circle" />
-            <span>{error}</span>
-          </div>
+      {/* Search Input Bar */}
+      <S.Stack direction="row" align="center" gap={6}>
+        <S.Input
+          type="search"
+          size="sm"
+          placeholder={
+            tab === 'objects'
+              ? t('Search tables, views, columns, routines, comments...')
+              : t('Search text or exact numbers across table rows...')
+          }
+          value={term}
+          onChange={setTerm}
+          onSubmit={handleSearch}
+          layout={{ flex: 1, minWidth: 0 }}
+        />
+        {searching ? (
+          <S.Button
+            variant="destructive"
+            size="sm"
+            onClick={() => {
+              abortRef.current?.abort();
+              setSearching(false);
+            }}
+          >
+            <Icon name="square" size={13} />
+            {t('Stop')}
+          </S.Button>
+        ) : (
+          <S.Button
+            variant="primary"
+            size="sm"
+            icon="search"
+            disabled={!term.trim()}
+            onClick={handleSearch}
+          >
+            {t('Search')}
+          </S.Button>
         )}
+      </S.Stack>
 
-        {/* TAB 1: OBJECT SEARCH */}
-        {tab === 'objects' && (
-          <>
-            <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 6 }}>
-              {(['all', 'table', 'view', 'column', 'routine'] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`ndb-btn ndb-btn-xs ${kindFilter === k ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-                  onClick={() => setKindFilter(k)}
-                >
-                  {k.toUpperCase()}
-                </button>
-              ))}
-              <div className="ndb-spacer" />
-              <span className="ndb-muted ndb-mono" style={{ fontSize: 11 }}>{`${visibleObjectHits.length} hits`}</span>
-            </div>
+      {error && <StatusBanner tone="danger" icon="alert-circle" message={error} />}
 
-            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {/* TAB 1: OBJECT SEARCH */}
+      {tab === 'objects' && (
+        <S.Stack direction="col" gap={10}>
+          <S.Stack direction="row" align="center" gap={4} wrap>
+            {(['all', 'table', 'view', 'column', 'routine'] as const).map((k) => (
+              <S.Button
+                key={k}
+                variant={kindFilter === k ? 'secondary' : 'ghost'}
+                active={kindFilter === k}
+                size="xs"
+                onClick={() => setKindFilter(k)}
+              >
+                {k.toUpperCase()}
+              </S.Button>
+            ))}
+            <Spacer />
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {`${visibleObjectHits.length} hits`}
+            </S.Badge>
+          </S.Stack>
+
+          {visibleObjectHits.length > 0 ? (
+            <S.Stack direction="col" gap={6}>
               {visibleObjectHits.map((hit, idx) => (
-                <div
+                <S.Box
                   key={`${hit.schema}.${hit.tableName}.${hit.columnName || ''}.${idx}`}
-                  className="ndb-section-box"
-                  style={{ padding: '8px 10px', display: 'flex', alignItems: 'center', gap: 8 }}
+                  surface="subtle"
+                  border="all"
+                  radius="md"
+                  layout={{ px: 10, py: 8 }}
                 >
-                  <span className="ndb-tag ndb-mono">{hit.objectKind}</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="ndb-mono ndb-truncate" style={{ fontSize: 12, fontWeight: 500 }}>
-                      {hit.schema ? `${hit.schema}.` : ''}
-                      {hit.tableName}
-                      {hit.columnName ? `.${hit.columnName}` : ''}
-                    </div>
-                    {(hit.dataType || hit.comment) && (
-                      <div className="ndb-muted ndb-truncate" style={{ fontSize: 11 }}>
-                        {[hit.dataType, hit.comment].filter(Boolean).join(' · ')}
-                      </div>
-                    )}
-                  </div>
-                  {(hit.objectKind === 'table' || hit.objectKind === 'view' || hit.objectKind === 'column' || hit.objectKind === 'materialized_view') && (
-                    <div className="ndb-inline-row" style={{ gap: 4 }}>
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                        onClick={() =>
-                          onJumpToTable({
-                            database: db,
-                            schema: hit.schema || activeSchema,
-                            table: hit.tableName,
-                          })
-                        }
-                      >
-                        {t('Data')}
-                      </button>
-                      {onJumpToStructure && (
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                  <S.Stack direction="row" align="center" gap={8}>
+                    <S.Badge tone="primary" variant="soft" size="xs">
+                      {hit.objectKind}
+                    </S.Badge>
+                    <S.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                      <S.Text variant="mono" size="xs" weight="medium" truncate selectable>
+                        {`${hit.schema ? `${hit.schema}.` : ''}${hit.tableName}${hit.columnName ? `.${hit.columnName}` : ''}`}
+                      </S.Text>
+                      {(hit.dataType || hit.comment) && (
+                        <S.Text variant="caption" tone="muted" size="xs" truncate>
+                          {[hit.dataType, hit.comment].filter(Boolean).join(' · ')}
+                        </S.Text>
+                      )}
+                    </S.Stack>
+                    {(hit.objectKind === 'table' ||
+                      hit.objectKind === 'view' ||
+                      hit.objectKind === 'column' ||
+                      hit.objectKind === 'materialized_view') && (
+                      <S.Stack direction="row" align="center" gap={4} layout={{ flexShrink: 0 }}>
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
                           onClick={() =>
-                            onJumpToStructure({
+                            onJumpToTable({
                               database: db,
                               schema: hit.schema || activeSchema,
                               table: hit.tableName,
                             })
                           }
                         >
-                          {t('DDL')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                          {t('Data')}
+                        </S.Button>
+                        {onJumpToStructure && (
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() =>
+                              onJumpToStructure({
+                                database: db,
+                                schema: hit.schema || activeSchema,
+                                table: hit.tableName,
+                              })
+                            }
+                          >
+                            {t('DDL')}
+                          </S.Button>
+                        )}
+                      </S.Stack>
+                    )}
+                  </S.Stack>
+                </S.Box>
               ))}
-              {!searching && visibleObjectHits.length === 0 && (
-                <div className="ndb-muted" style={{ textAlign: 'center', padding: 24 }}>
-                  {term.trim() ? t('No matching schema objects.') : t('Enter a keyword to search objects across schemas.')}
-                </div>
-              )}
-            </div>
-          </>
-        )}
+            </S.Stack>
+          ) : (
+            !searching && (
+              <EmptyBox
+                icon="search"
+                title={term.trim() ? t('No matching schema objects.') : t('Object & Schema Search')}
+                description={
+                  term.trim()
+                    ? undefined
+                    : t('Enter a keyword to search objects across schemas.')
+                }
+              />
+            )
+          )}
+        </S.Stack>
+      )}
 
-        {/* TAB 2: CROSS-TABLE DATA SEARCH */}
-        {tab === 'data' && (
-          <>
-            <div className="ndb-section-box" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div className="ndb-inline-row" style={{ gap: 8 }}>
-                <strong style={{ fontSize: 12 }}>{`${t('Tables to Scan')} (${selectedTables.length}/${availableTables.length})`}</strong>
-                <div className="ndb-spacer" />
-                <select
-                  className="ndb-select-sm ndb-mono"
-                  value={perTableLimit}
-                  onChange={(e) => setPerTableLimit(Number(e.currentTarget.value))}
+      {/* TAB 2: CROSS-TABLE DATA SEARCH */}
+      {tab === 'data' && (
+        <S.Stack direction="col" gap={10}>
+          <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+            <S.Stack direction="col" gap={8}>
+              <S.Stack direction="row" align="center" gap={6} wrap>
+                <S.Text variant="h3" size="xs" weight="semibold">
+                  {`${t('Tables to Scan')} (${selectedTables.length}/${availableTables.length})`}
+                </S.Text>
+                <Spacer />
+                <S.Select
+                  size="xs"
+                  value={String(perTableLimit)}
+                  options={perTableLimitOptions}
+                  onChange={(val) => setPerTableLimit(Number(val))}
+                />
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setSelectedTables([...availableTables])}
                 >
-                  <option value={10}>10 / table</option>
-                  <option value={20}>20 / table</option>
-                  <option value={50}>50 / table</option>
-                </select>
-                <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setSelectedTables([...availableTables])}>
                   {t('All')}
-                </button>
-                <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setSelectedTables([])}>
+                </S.Button>
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setSelectedTables([])}
+                >
                   {t('None')}
-                </button>
-              </div>
-              <div className="ndb-table-chips" style={{ maxHeight: 110, overflowY: 'auto', padding: 0 }}>
-                {availableTables.map((tb) => (
-                  <label key={tb} className="ndb-table-chip">
-                    <input
-                      type="checkbox"
+                </S.Button>
+              </S.Stack>
+
+              <S.ScrollArea axis="y" layout={{ maxHeight: 110 }}>
+                <S.Stack direction="row" align="center" gap={8} wrap>
+                  {availableTables.map((tb) => (
+                    <S.Checkbox
+                      key={tb}
                       checked={selectedTables.includes(tb)}
+                      label={tb}
                       onChange={() =>
                         setSelectedTables((cur) =>
                           cur.includes(tb) ? cur.filter((x) => x !== tb) : [...cur, tb],
                         )
                       }
                     />
-                    <span className="ndb-mono">{tb}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
+                  ))}
+                </S.Stack>
+              </S.ScrollArea>
+            </S.Stack>
+          </S.Box>
 
-            <div className="ndb-inline-row">
-              <span className="ndb-muted ndb-mono" style={{ fontSize: 11 }}>
-                {searching
-                  ? `${t('Scanning')} ${scannedCount} / ${selectedTables.length}...`
-                  : `${totalDataMatches} ${t('matching rows across')} ${dataResults.filter((r) => r.matches.length > 0).length} ${t('tables')}`}
-              </span>
-            </div>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {searching
+              ? `${t('Scanning')} ${scannedCount} / ${selectedTables.length}...`
+              : `${totalDataMatches} ${t('matching rows across')} ${dataResults.filter((r) => r.matches.length > 0).length} ${t('tables')}`}
+          </S.Text>
 
-            <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {dataResults.map((tblSummary) => (
-                <div key={tblSummary.tableName} className="ndb-section-box" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div className="ndb-inline-row" style={{ gap: 8 }}>
-                    <strong className="ndb-mono">{tblSummary.tableName}</strong>
-                    <span className={`ndb-tag ndb-mono ${tblSummary.error ? 'ndb-tag-danger' : 'ndb-tag-ok'}`}>
+          <S.Stack direction="col" gap={8}>
+            {dataResults.map((tblSummary) => (
+              <S.Box
+                key={tblSummary.tableName}
+                surface="card"
+                border="all"
+                radius="md"
+                layout={{ p: 10 }}
+              >
+                <S.Stack direction="col" gap={6}>
+                  <S.Stack direction="row" align="center" gap={8}>
+                    <S.Text variant="mono" size="sm" weight="semibold" truncate>
+                      {tblSummary.tableName}
+                    </S.Text>
+                    <S.Badge
+                      tone={tblSummary.error ? 'danger' : 'success'}
+                      variant="soft"
+                      size="xs"
+                    >
                       {tblSummary.error ? 'ERR' : `${tblSummary.matches.length} hits`}
-                    </span>
-                    <div className="ndb-spacer" />
+                    </S.Badge>
+                    <Spacer />
                     {onOpenSqlInQuery && tblSummary.matches.length > 0 && (
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
                         onClick={() =>
                           onOpenSqlInQuery(
                             `SELECT * FROM ${tblSummary.tableName} WHERE ${tblSummary.matches[0].whereClause};`,
@@ -452,54 +506,60 @@ export function GlobalSearchDrawer({
                         }
                       >
                         SQL
-                      </button>
+                      </S.Button>
                     )}
-                  </div>
-                  {tblSummary.error && <div className="ndb-text-danger" style={{ fontSize: 12 }}>{tblSummary.error}</div>}
+                  </S.Stack>
+
+                  {tblSummary.error && (
+                    <S.Text variant="caption" tone="danger" size="xs">
+                      {tblSummary.error}
+                    </S.Text>
+                  )}
+
                   {tblSummary.matches.slice(0, 15).map((m, idx) => (
-                    <div
+                    <S.Box
                       key={idx}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '5px 8px',
-                        borderRadius: 'var(--plugin-radius-sm)',
-                        background: 'var(--plugin-surface-subtle)',
-                      }}
+                      surface="subtle"
+                      border="all"
+                      radius="sm"
+                      layout={{ px: 8, py: 6 }}
                     >
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="ndb-mono ndb-truncate" style={{ fontSize: 12 }}>
-                          {m.matchedColumns.map((col) => `${col}=${String(m.rowValues[col] ?? 'NULL')}`).join(' · ')}
-                        </div>
-                        <div className="ndb-muted ndb-mono ndb-truncate" style={{ fontSize: 10 }}>
-                          {m.whereClause}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                        onClick={() =>
-                          onJumpToTable({
-                            database: db,
-                            schema: m.schema,
-                            table: m.tableName,
-                            whereClause: m.whereClause,
-                          })
-                        }
-                      >
-                        <Icon name="arrow-right" />
-                        {t('Open')}
-                      </button>
-                    </div>
+                      <S.Stack direction="row" align="center" gap={8}>
+                        <S.Stack direction="col" gap={2} layout={{ flex: 1, minWidth: 0 }}>
+                          <S.Text variant="mono" size="xs" truncate selectable>
+                            {m.matchedColumns
+                              .map((col) => `${col}=${String(m.rowValues[col] ?? 'NULL')}`)
+                              .join(' · ')}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" tone="muted" truncate selectable>
+                            {m.whereClause}
+                          </S.Text>
+                        </S.Stack>
+                        <S.Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() =>
+                            onJumpToTable({
+                              database: db,
+                              schema: m.schema,
+                              table: m.tableName,
+                              whereClause: m.whereClause,
+                            })
+                          }
+                        >
+                          <Icon name="arrow-right" size={12} />
+                          {t('Open')}
+                        </S.Button>
+                      </S.Stack>
+                    </S.Box>
                   ))}
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
-    </aside>
+                </S.Stack>
+              </S.Box>
+            ))}
+          </S.Stack>
+        </S.Stack>
+      )}
+    </DrawerShell>
   );
 }
 

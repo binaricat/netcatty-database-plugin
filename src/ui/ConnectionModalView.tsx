@@ -1,15 +1,16 @@
 /**
  * Standalone Netcatty modal view (`com.binaricat.netcatty-database.connection`)
- * reusing the full 22-engine Netcatty Database `ConnectionDrawer`.
+ * reusing the full multi-engine Netcatty Database `ConnectionDrawer`.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { PluginContext } from '@netcatty/plugin-sdk';
 import { createUiTranslator } from './i18n';
 import type { ModalBridge } from './sessionManager';
 import { WorkbenchStorage } from './storage';
 import { ConnectionDrawer } from './components/ConnectionDrawer';
-import { resolveThemeVariant } from './components/EngineBadge';
+import { EmptyBox } from './semanticKit';
 import type { SavedConnection } from './types';
 import {
   canStandaloneModalConnect,
@@ -64,22 +65,17 @@ export function ConnectionModalView({
   };
 
   return (
-    <div
-      className="ndb-workbench ndb-modal-surface"
-      data-plugin-chrome="full-bleed"
-      data-theme={resolveThemeVariant(theme)}
+    <S.Stack
+      direction="col"
+      layout={{ width: '100%', height: '100%', surface: 'background' }}
     >
       {doneMessage ? (
-        <div className="ndb-empty-center">
-          <p>{doneMessage}</p>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary"
-            onClick={() => setDoneMessage(null)}
-          >
-            {t('New Connection')}
-          </button>
-        </div>
+        <EmptyBox
+          icon="check"
+          title={doneMessage}
+          actionLabel={t('New Connection')}
+          onAction={() => setDoneMessage(null)}
+        />
       ) : (
         <ConnectionDrawer
           context={context}
@@ -92,6 +88,6 @@ export function ConnectionModalView({
           onSave={handleSave}
         />
       )}
-    </div>
+    </S.Stack>
   );
 }

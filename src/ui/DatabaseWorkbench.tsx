@@ -15,14 +15,14 @@
  * - ER Diagram SVG Export (P1-6) & 100% EN / zh-CN localization (P1-7)
  */
 
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PluginContext } from '@netcatty/plugin-sdk';
+import * as S from '@netcatty/plugin-sdk/semantic';
 import {
-  PluginPopover,
-  PluginSplitPane,
   usePluginShortcuts,
   type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
+} from '@netcatty/plugin-sdk/semantic';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PluginContext } from '@netcatty/plugin-sdk';
+import { MenuItem, MenuList, Spacer, StatusBanner, StatusDot } from './semanticKit';
 import { Icon, type IconName } from '../Icon';
 import {
   QueryError,
@@ -121,7 +121,7 @@ import {
 } from './viewOpen';
 import { MultiDatabaseQueryError, executeMultiDatabaseQuery } from './multiDatabaseQuery';
 import type { CommandPaletteItem } from './components/CommandPalette';
-import { EngineIcon, EnvColorDot, resolveThemeVariant } from './components/EngineBadge';
+import { EngineIcon, EnvColorDot } from './components/EngineBadge';
 import { SidebarExplorer } from './components/SidebarExplorer';
 import type { ExportFormat } from './components/SqlQueryTab';
 import { WelcomeView } from './components/WelcomeView';
@@ -280,6 +280,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
   const [drawer, setDrawer] = useState<RightDrawerState>({ kind: 'none' });
   const [editingPassword, setEditingPassword] = useState<string | undefined>(undefined);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ anchorId: string; items: ContextMenuItem[] } | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
@@ -2957,437 +2958,400 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
     [storage],
   );
 
-  return (
-    <main
-      className="ndb-workbench database-workbench"
-      data-plugin-chrome="full-bleed"
-      data-theme={resolveThemeVariant(theme)}
+  const loadingFallback = (
+    <S.Stack direction="row" align="center" justify="center" gap={8} layout={{ flex: 1, p: 24 }}>
+      <Icon name="loader" size={14} />
+      <S.Text variant="caption" tone="muted" size="sm">
+        {t('Loading...')}
+      </S.Text>
+    </S.Stack>
+  );
+
+  const drawerFallback = (
+    <S.Stack
+      direction="col"
+      align="center"
+      justify="center"
+      gap={8}
+      layout={{ width: 430, height: '100%', flexShrink: 0, surface: 'card', border: 'left', p: 24 }}
     >
-      {/* Sleek Full-Bleed Top Chrome Bar (zero-overflow at 820px..1440px+) */}
-      <header className="ndb-topbar">
-        <div className="ndb-topbar-left">
-          <button
-            type="button"
-            className="ndb-icon-btn"
-            aria-label="Toggle explorer"
-            aria-pressed={!sidebarCollapsed}
-            onClick={() => setSidebarCollapsed((v) => !v)}
+      <Icon name="loader" size={14} />
+      <S.Text variant="caption" tone="muted" size="sm">
+        {t('Loading...')}
+      </S.Text>
+    </S.Stack>
+  );
+
+  return (
+    <S.Stack
+      direction="col"
+      layout={{ width: '100%', height: '100%', surface: 'background' }}
+    >
+      {/* Sleek Full-Bleed Top Chrome Bar */}
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={8}
+        layout={{ px: 10, py: 6, flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+      >
+        <S.Button
+          variant="ghost"
+          size="xs"
+          active={!sidebarCollapsed}
+          title="Toggle explorer"
+          onClick={() => setSidebarCollapsed((v) => !v)}
+        >
+          <Icon name="panel-left" size={15} />
+        </S.Button>
+
+        {activeSession ? (
+          <S.Stack direction="row" align="center" gap={6} layout={{ minWidth: 0 }}>
+            <EngineIcon engine={activeSession.connection.engine} theme={theme} size={16} />
+            <S.Text variant="body" size="sm" weight="semibold" truncate>
+              {activeSession.connection.name}
+            </S.Text>
+            <StatusDot tone={activeSession.disconnected ? 'danger' : 'success'} size={7} />
+            <S.Text variant="mono" tone="muted" size="xs" truncate>
+              {activeSession.activeDatabase}
+            </S.Text>
+            {activeSession.info.tlsActive && (
+              <S.Badge tone="success" variant="soft" size="xs">
+                TLS
+              </S.Badge>
+            )}
+            {activeSession.connection.sshTunnel.enabled && (
+              <S.Badge tone="primary" variant="soft" size="xs">
+                SSH
+              </S.Badge>
+            )}
+            {activeSession.family === 'sqlite' && activeSession.sqliteDirty && (
+              <S.Badge tone="warning" variant="soft" size="xs">
+                {t('Unsaved')}
+              </S.Badge>
+            )}
+          </S.Stack>
+        ) : (
+          <S.Stack direction="row" align="center" gap={6}>
+            <Icon name="database" size={15} />
+            <S.Text variant="body" size="sm" weight="semibold">
+              {t('Database')}
+            </S.Text>
+          </S.Stack>
+        )}
+
+        {/* Read-Only / Writable compact session control */}
+        {activeSession && (
+          <S.Button
+            variant="outline"
+            size="xs"
+            active={Boolean(activeSession.connection.readOnly)}
+            title={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
+            onClick={() => handleToggleReadOnly(activeSession.connectionId)}
           >
-            <Icon name="panel-left" />
-          </button>
+            <Icon name={activeSession.connection.readOnly ? 'lock' : 'unlock'} size={12} />
+            {activeSession.connection.readOnly ? t('Read-Only') : t('Writable')}
+          </S.Button>
+        )}
 
-          {activeSession ? (
-            <div className="ndb-active-conn-pill" title={`${activeSession.connection.name} · ${activeSession.activeDatabase}`}>
-              <EngineIcon engine={activeSession.connection.engine} theme={theme} size={16} />
-              <strong className="ndb-conn-name">{activeSession.connection.name}</strong>
-              <span className={activeSession.disconnected ? 'ndb-offline-dot' : 'ndb-online-dot'} />
-              <span className="ndb-conn-db ndb-muted ndb-mono">{activeSession.activeDatabase}</span>
-              {activeSession.info.tlsActive && <span className="ndb-tag ndb-tag-ok">TLS</span>}
-              {activeSession.connection.sshTunnel.enabled && <span className="ndb-tag ndb-tag-ssh">SSH</span>}
-              {activeSession.family === 'sqlite' && activeSession.sqliteDirty && (
-                <span className="ndb-tag ndb-tag-warn">{t('Unsaved')}</span>
-              )}
-            </div>
-          ) : (
-            <span className="ndb-brand-title">
-              <Icon name="database" />
-              <strong>{t('Database')}</strong>
-            </span>
-          )}
-
-          {/* Read-Only / Writable compact session control */}
-          {activeSession && (
-            <button
-              type="button"
-              className={`ndb-rw-toggle ${activeSession.connection.readOnly ? 'is-readonly' : 'is-writable'}`}
-              aria-pressed={Boolean(activeSession.connection.readOnly)}
-              title={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
-              aria-label={activeSession.connection.readOnly ? t('Read-Only Mode') : t('Writable')}
-              onClick={() => handleToggleReadOnly(activeSession.connectionId)}
-            >
-              <Icon name={activeSession.connection.readOnly ? 'lock' : 'unlock'} />
-              <span className="ndb-rw-toggle-label">
-                {activeSession.connection.readOnly ? t('Read-Only') : t('Writable')}
-              </span>
-            </button>
-          )}
-
-          {/* SQLite quick Save pill (only inline when dirty; Save & Save As always in Tools menu) */}
-          {activeSession?.family === 'sqlite' && activeSession.sqliteDirty && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm ndb-topbar-compact-btn"
-              title={t('Save SQLite File')}
-              onClick={() => void handleSaveSqliteFile(activeSession.connectionId, false)}
-            >
-              {t('Save')}
-            </button>
-          )}
-        </div>
-
-        <div className="ndb-topbar-right">
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-sm ndb-palette-trigger"
-            title={`${t('Command Palette')} (Cmd/Ctrl+K)`}
-            onClick={() => setPaletteOpen(true)}
+        {/* SQLite quick Save pill */}
+        {activeSession?.family === 'sqlite' && activeSession.sqliteDirty && (
+          <S.Button
+            variant="primary"
+            size="xs"
+            title={t('Save SQLite File')}
+            onClick={() => void handleSaveSqliteFile(activeSession.connectionId, false)}
           >
-            <Icon name="search" />
-            <span className="ndb-kbd ndb-mono">⌘K</span>
-          </button>
+            {t('Save')}
+          </S.Button>
+        )}
 
-          {activeSession && isRelationalDriver(activeSession.driver) && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
-              onClick={() => openSqlTab(activeSession.connectionId)}
-            >
-              <Icon name="plus" />
-              {t('New Query')}
-            </button>
-          )}
+        <Spacer />
 
-          {/* Secondary Workbench Tools consolidated into a clean borderless popover */}
-          <button
-            id="ndb-topbar-tools-btn"
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-            aria-expanded={toolsMenuOpen}
-            aria-haspopup="menu"
-            title={t('Workbench Tools')}
-            onClick={() => setToolsMenuOpen((v) => !v)}
+        <S.Button
+          anchorId="ndb-palette-anchor"
+          variant="ghost"
+          size="xs"
+          title={`${t('Command Palette')} (Cmd/Ctrl+K)`}
+          onClick={() => setPaletteOpen(true)}
+        >
+          <Icon name="search" size={13} />
+          <S.Badge tone="muted" variant="outline" size="xs">
+            ⌘K
+          </S.Badge>
+        </S.Button>
+
+        {activeSession && isRelationalDriver(activeSession.driver) && (
+          <S.Button
+            variant="primary"
+            size="xs"
+            onClick={() => openSqlTab(activeSession.connectionId)}
           >
-            <span>{t('Tools')}</span>
-            <Icon name="chevron-down" />
-          </button>
-          <PluginPopover
-            anchor="ndb-topbar-tools-btn"
-            open={toolsMenuOpen}
-            width={220}
-            maxHeight={420}
-            onClose={() => setToolsMenuOpen(false)}
-          >
-            <div className="ndb-menu-list" role="menu">
-              {activeSession && isBiSupportedDriver(activeSession.driver) && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="ndb-menu-item"
+            {`+ ${t('New Query')}`}
+          </S.Button>
+        )}
+
+        {/* Secondary Workbench Tools Popover */}
+        <S.Button
+          anchorId="ndb-topbar-tools-btn"
+          variant="ghost"
+          size="xs"
+          active={toolsMenuOpen}
+          title={t('Workbench Tools')}
+          onClick={() => setToolsMenuOpen((v) => !v)}
+        >
+          {t('Tools')}
+          <Icon name="chevron-down" size={12} />
+        </S.Button>
+        <S.Popover
+          anchor="ndb-topbar-tools-btn"
+          open={toolsMenuOpen}
+          width={230}
+          maxHeight={420}
+          onClose={() => setToolsMenuOpen(false)}
+        >
+          <MenuList>
+            {activeSession && isBiSupportedDriver(activeSession.driver) && (
+              <MenuItem
+                icon="bar-chart-2"
+                label={t('BI Dashboard')}
+                onClick={() => {
+                  setToolsMenuOpen(false);
+                  void openBiTab(activeSession.connectionId);
+                }}
+              />
+            )}
+            {activeSession && isRelationalDriver(activeSession.driver) && (
+              <>
+                <MenuItem
+                  icon="table"
+                  label={t('ER Diagram')}
                   onClick={() => {
                     setToolsMenuOpen(false);
-                    void openBiTab(activeSession.connectionId);
+                    openErTab(
+                      activeSession.connectionId,
+                      activeSession.activeDatabase,
+                      activeSession.activeSchema,
+                    );
                   }}
-                >
-                  <Icon name="bar-chart-2" />
-                  <span>{t('BI Dashboard')}</span>
-                </button>
-              )}
-              {activeSession && isRelationalDriver(activeSession.driver) && (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      openErTab(
-                        activeSession.connectionId,
-                        activeSession.activeDatabase,
-                        activeSession.activeSchema,
-                      );
-                    }}
-                  >
-                    <Icon name="table" />
-                    <span>{t('ER Diagram')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      openSchemaDiffTab(activeSession.connectionId, '', 'diff');
-                    }}
-                  >
-                    <Icon name="file-code" />
-                    <span>{t('Schema Diff')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      openSchemaDiffTab(activeSession.connectionId, '', 'dump');
-                    }}
-                  >
-                    <Icon name="database" />
-                    <span>{t('SQL Dump')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      openSchemaDiffTab(activeSession.connectionId, '', 'restore');
-                    }}
-                  >
-                    <Icon name="refresh" />
-                    <span>{t('SQL Restore')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      openSchemaDiffTab(activeSession.connectionId, '', 'transfer');
-                    }}
-                  >
-                    <Icon name="arrow-right" />
-                    <span>{t('Data Transfer')}</span>
-                  </button>
-                  <div className="ndb-menu-sep" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      appendTab({
-                        id: uid('monitor'),
-                        connectionId: activeSession.connectionId,
-                        kind: 'monitor',
-                        title: t('Server Monitor'),
-                        activeSubTab: 'dashboard',
-                        autoRefreshSec: 0,
-                        status: null,
-                        history: [],
-                        processes: [],
-                        loading: false,
-                      });
-                    }}
-                  >
-                    <Icon name="server" />
-                    <span>{t('Server Monitor')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      appendTab({
-                        id: uid('users'),
-                        connectionId: activeSession.connectionId,
-                        kind: 'users',
-                        title: t('Users & Roles'),
-                        users: [],
-                        selectedUserKey: null,
-                        selectedGrants: [],
-                        loading: false,
-                      });
-                    }}
-                  >
-                    <Icon name="shield" />
-                    <span>{t('Users & Roles')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
+                />
+                <MenuItem
+                  icon="file-code"
+                  label={t('Schema Diff')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    openSchemaDiffTab(activeSession.connectionId, '', 'diff');
+                  }}
+                />
+                <MenuItem
+                  icon="database"
+                  label={t('SQL Dump')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    openSchemaDiffTab(activeSession.connectionId, '', 'dump');
+                  }}
+                />
+                <MenuItem
+                  icon="refresh"
+                  label={t('SQL Restore')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    openSchemaDiffTab(activeSession.connectionId, '', 'restore');
+                  }}
+                />
+                <MenuItem
+                  icon="arrow-right"
+                  label={t('Data Transfer')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    openSchemaDiffTab(activeSession.connectionId, '', 'transfer');
+                  }}
+                />
+                <S.Divider />
+                <MenuItem
+                  icon="server"
+                  label={t('Server Monitor')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    appendTab({
+                      id: uid('monitor'),
+                      connectionId: activeSession.connectionId,
+                      kind: 'monitor',
+                      title: t('Server Monitor'),
+                      activeSubTab: 'dashboard',
+                      autoRefreshSec: 0,
+                      status: null,
+                      history: [],
+                      processes: [],
+                      loading: false,
+                    });
+                  }}
+                />
+                <MenuItem
+                  icon="shield"
+                  label={t('Users & Roles')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    appendTab({
+                      id: uid('users'),
+                      connectionId: activeSession.connectionId,
+                      kind: 'users',
+                      title: t('Users & Roles'),
+                      users: [],
+                      selectedUserKey: null,
+                      selectedGrants: [],
+                      loading: false,
+                    });
+                  }}
+                />
+                <MenuItem
+                  icon="book-open"
+                  label={t('Data Compare')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    appendTab({
+                      id: uid('cmp'),
+                      connectionId: activeSession.connectionId,
+                      kind: 'dataCompare',
+                      title: t('Data Compare'),
+                    });
+                  }}
+                />
+                <MenuItem
+                  icon="sparkles"
+                  label={t('Mock Data Generator')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setDrawer({ kind: 'mockData', connectionId: activeSession.connectionId });
+                  }}
+                />
+                <MenuItem
+                  icon="file-code"
+                  label={t('Data Dictionary & Models')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setDrawer({ kind: 'docsModel', connectionId: activeSession.connectionId, initialTab: 'dictionary' });
+                  }}
+                />
+                <MenuItem
+                  icon="search"
+                  label={t('Global Search')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setDrawer({ kind: 'globalSearch', connectionId: activeSession.connectionId, initialTab: 'objects' });
+                  }}
+                />
+                {activeSession.connection.engine === 'dolt' && (
+                  <MenuItem
+                    icon="history"
+                    label={t('Dolt Version Control')}
                     onClick={() => {
                       setToolsMenuOpen(false);
                       appendTab({
-                        id: uid('cmp'),
+                        id: uid('dolt'),
                         connectionId: activeSession.connectionId,
-                        kind: 'dataCompare',
-                        title: t('Data Compare'),
+                        kind: 'dolt',
+                        title: t('Dolt Version Control'),
                       });
                     }}
-                  >
-                    <Icon name="book-open" />
-                    <span>{t('Data Compare')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      setDrawer({ kind: 'mockData', connectionId: activeSession.connectionId });
-                    }}
-                  >
-                    <Icon name="sparkles" />
-                    <span>{t('Mock Data Generator')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      setDrawer({ kind: 'docsModel', connectionId: activeSession.connectionId, initialTab: 'dictionary' });
-                    }}
-                  >
-                    <Icon name="file-code" />
-                    <span>{t('Data Dictionary & Models')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      setDrawer({ kind: 'globalSearch', connectionId: activeSession.connectionId, initialTab: 'objects' });
-                    }}
-                  >
-                    <Icon name="search" />
-                    <span>{t('Global Search')}</span>
-                  </button>
-                  {activeSession.connection.engine === 'dolt' && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="ndb-menu-item"
-                      onClick={() => {
-                        setToolsMenuOpen(false);
-                        appendTab({
-                          id: uid('dolt'),
-                          connectionId: activeSession.connectionId,
-                          kind: 'dolt',
-                          title: t('Dolt Version Control'),
-                        });
-                      }}
-                    >
-                      <Icon name="history" />
-                      <span>{t('Dolt Version Control')}</span>
-                    </button>
-                  )}
-                  <div className="ndb-menu-sep" />
-                </>
-              )}
+                  />
+                )}
+                <S.Divider />
+              </>
+            )}
 
-              {activeSession?.family === 'sqlite' && (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      void handleSaveSqliteFile(activeSession.connectionId, false);
-                    }}
-                  >
-                    <Icon name="database" />
-                    <span>{t('Save SQLite File')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="ndb-menu-item"
-                    onClick={() => {
-                      setToolsMenuOpen(false);
-                      void handleSaveSqliteFile(activeSession.connectionId, true);
-                    }}
-                  >
-                    <Icon name="folder" />
-                    <span>{t('Save SQLite As...')}</span>
-                  </button>
-                  <div className="ndb-menu-sep" />
-                </>
-              )}
+            {activeSession?.family === 'sqlite' && (
+              <>
+                <MenuItem
+                  icon="database"
+                  label={t('Save SQLite File')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    void handleSaveSqliteFile(activeSession.connectionId, false);
+                  }}
+                />
+                <MenuItem
+                  icon="folder"
+                  label={t('Save SQLite As...')}
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    void handleSaveSqliteFile(activeSession.connectionId, true);
+                  }}
+                />
+                <S.Divider />
+              </>
+            )}
 
-              <button
-                type="button"
-                role="menuitem"
-                className="ndb-menu-item"
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  setDrawer((d) =>
-                    d.kind === 'history' && d.initialTab === 'history'
-                      ? { kind: 'none' }
-                      : { kind: 'history', initialTab: 'history' },
-                  );
-                }}
-              >
-                <Icon name="history" />
-                <span>{t('Query History')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="ndb-menu-item"
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  setDrawer((d) =>
-                    d.kind === 'history' && d.initialTab === 'snippets'
-                      ? { kind: 'none' }
-                      : { kind: 'history', initialTab: 'snippets' },
-                  );
-                }}
-              >
-                <Icon name="book-open" />
-                <span>{t('Snippets')}</span>
-              </button>
-              <div className="ndb-menu-sep" />
-              <button
-                type="button"
-                role="menuitem"
-                className="ndb-menu-item"
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  void handleImportConnections();
-                }}
-              >
-                <Icon name="folder" />
-                <span>{t('Import Connections')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="ndb-menu-item"
-                onClick={() => {
-                  setToolsMenuOpen(false);
-                  void handleExportConnections();
-                }}
-              >
-                <Icon name="file-code" />
-                <span>{t('Export Connections')}</span>
-              </button>
-            </div>
-          </PluginPopover>
+            <MenuItem
+              icon="history"
+              label={t('Query History')}
+              onClick={() => {
+                setToolsMenuOpen(false);
+                setDrawer((d) =>
+                  d.kind === 'history' && d.initialTab === 'history'
+                    ? { kind: 'none' }
+                    : { kind: 'history', initialTab: 'history' },
+                );
+              }}
+            />
+            <MenuItem
+              icon="book-open"
+              label={t('Snippets')}
+              onClick={() => {
+                setToolsMenuOpen(false);
+                setDrawer((d) =>
+                  d.kind === 'history' && d.initialTab === 'snippets'
+                    ? { kind: 'none' }
+                    : { kind: 'history', initialTab: 'snippets' },
+                );
+              }}
+            />
+            <S.Divider />
+            <MenuItem
+              icon="folder"
+              label={t('Import Connections')}
+              onClick={() => {
+                setToolsMenuOpen(false);
+                void handleImportConnections();
+              }}
+            />
+            <MenuItem
+              icon="file-code"
+              label={t('Export Connections')}
+              onClick={() => {
+                setToolsMenuOpen(false);
+                void handleExportConnections();
+              }}
+            />
+          </MenuList>
+        </S.Popover>
 
-          {!sidebarAiSupported && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm ndb-topbar-ai-btn"
-              title={t('AI Assistant')}
-              aria-label={t('AI Assistant')}
-              onClick={() => openAiAssistant()}
-            >
-              <Icon name="sparkles" />
-              <span>AI</span>
-            </button>
-          )}
-        </div>
-      </header>
-
-      {/* Main Flex Area: Split Workspace + Docked Right Drawer (P1-1 — zero overlap!) */}
-      <div className="ndb-main-area">
-        <div className="ndb-main-split">
-          <PluginSplitPane
-            direction="horizontal"
-            initialSize={268}
-            minSize={200}
-            maxSize={460}
-            collapsible
-            collapsed={sidebarCollapsed}
-            onResizeEnd={({ collapsed }) => {
-              if (collapsed !== undefined) setSidebarCollapsed(collapsed);
-            }}
+        {!sidebarAiSupported && (
+          <S.Button
+            variant="secondary"
+            size="xs"
+            title={t('AI Assistant')}
+            onClick={() => openAiAssistant()}
           >
+            <Icon name="sparkles" size={13} />
+            AI
+          </S.Button>
+        )}
+      </S.Stack>
+
+      {/* Main Flex Area: Split Workspace + Docked Right Drawer */}
+      <S.Stack direction="row" layout={{ flex: 1, minHeight: 0, width: '100%' }}>
+        <S.SplitPane
+          direction="horizontal"
+          initialSize={268}
+          minSize={200}
+          maxSize={460}
+          collapsible
+          collapsed={sidebarCollapsed}
+          layout={{ flex: 1, minHeight: 0, minWidth: 0, height: '100%' }}
+          onResizeEnd={({ collapsed }) => {
+            if (collapsed !== undefined) setSidebarCollapsed(collapsed);
+          }}
+        >
             {/* Left Pane: Connection Hub & Multi-DB Explorer */}
             <SidebarExplorer
               connections={connections}
@@ -3697,19 +3661,21 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             />
 
             {/* Right Pane: Tabbed IDE Workspace */}
-            <section className="ndb-workspace">
+            <S.Stack direction="col" layout={{ flex: 1, minHeight: 0, width: '100%', height: '100%' }}>
               {tabs.length > 0 && (
-                <nav className="ndb-tabbar" aria-label="Workspace tabs">
-                  {[...tabs].sort((a, b) => Number(pinnedTabIds.includes(b.id)) - Number(pinnedTabIds.includes(a.id))).map((tab) => {
-                    const isActive = tab.id === activeTabId;
-                    const isPinned = pinnedTabIds.includes(tab.id);
-                    const tabConn = connById.get(tab.connectionId);
-                    return (
-                      <div
-                        key={tab.id}
-                        className={`ndb-tab ${isActive ? 'is-active' : ''} ${isPinned ? 'is-pinned' : ''}`}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
+                <S.ScrollArea
+                  axis="x"
+                  layout={{ flexShrink: 0, surface: 'subtle', border: 'bottom' }}
+                >
+                  <S.Stack direction="row" align="center" gap={4} layout={{ px: 8, py: 4 }}>
+                    {[...tabs]
+                      .sort((a, b) => Number(pinnedTabIds.includes(b.id)) - Number(pinnedTabIds.includes(a.id)))
+                      .map((tab) => {
+                        const isActive = tab.id === activeTabId;
+                        const isPinned = pinnedTabIds.includes(tab.id);
+                        const tabConn = connById.get(tab.connectionId);
+                        const tabMenuAnchor = `ndb_tab_m_${tab.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60)}`;
+                        const openTabActions = () => {
                           const menuItems: ContextMenuItem[] = [
                             {
                               id: 'pin',
@@ -3717,7 +3683,12 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                               onSelect: () => togglePinTab(tab.id),
                             },
                             { id: 'close', label: t('Close Tab'), dividerBefore: true, onSelect: () => closeTab(tab.id) },
-                            { id: 'close-others', label: t('Close Others'), disabled: tabs.length <= 1, onSelect: () => closeOtherTabs(tab.id) },
+                            {
+                              id: 'close-others',
+                              label: t('Close Others'),
+                              disabled: tabs.length <= 1,
+                              onSelect: () => closeOtherTabs(tab.id),
+                            },
                             { id: 'close-all', label: t('Close All'), onSelect: () => closeAllTabs() },
                           ];
                           if (tab.kind === 'sql' || tab.kind === 'table') {
@@ -3736,75 +3707,109 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                               onSelect: () => reopenClosedTab(recentlyClosedTabs[0]),
                             });
                           }
-                          setContextMenu({ x: e.clientX, y: e.clientY, items: menuItems });
-                        }}
+                          setTabMenu({ anchorId: tabMenuAnchor, items: menuItems });
+                        };
+                        return (
+                          <S.Box
+                            key={tab.id}
+                            surface={isActive ? 'card' : 'transparent'}
+                            border={isActive ? 'all' : 'none'}
+                            radius="sm"
+                            layout={{ flexShrink: 0 }}
+                          >
+                            <S.Stack direction="row" align="center" gap={2}>
+                              <S.Button
+                                variant="ghost"
+                                size="xs"
+                                active={isActive}
+                                title={tabConn ? `${tabConn.name} — ${tab.title}` : tab.title}
+                                onClick={() => {
+                                  activeTabIdRef.current = tab.id;
+                                  setActiveTabId(tab.id);
+                                  setActiveConnectionId(tab.connectionId);
+                                }}
+                              >
+                                <S.Stack direction="row" align="center" gap={5}>
+                                  {tabConn && tabConn.color !== 'none' && <EnvColorDot color={tabConn.color} size={6} />}
+                                  <Icon name={TAB_ICON[tab.kind]} size={13} />
+                                  <S.Text variant="body" size="xs" weight={isActive ? 'semibold' : 'normal'} truncate layout={{ maxWidth: 160 }}>
+                                    {tab.title}
+                                  </S.Text>
+                                  {isPinned && (
+                                    <S.Badge tone="primary" variant="soft" size="xs">
+                                      P
+                                    </S.Badge>
+                                  )}
+                                  {tab.dirty && <StatusDot tone="warning" size={6} />}
+                                </S.Stack>
+                              </S.Button>
+                              {isActive && (
+                                <S.Button
+                                  anchorId={tabMenuAnchor}
+                                  variant="ghost"
+                                  size="xs"
+                                  title={t('Actions')}
+                                  onClick={openTabActions}
+                                >
+                                  ···
+                                </S.Button>
+                              )}
+                              <S.Button
+                                variant="ghost"
+                                size="xs"
+                                title={`Close ${tab.title}`}
+                                onClick={() => closeTab(tab.id)}
+                              >
+                                <Icon name="x" size={11} />
+                              </S.Button>
+                            </S.Stack>
+                          </S.Box>
+                        );
+                      })}
+                    {activeSession && isRelationalDriver(activeSession.driver) && (
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
+                        title={t('New Query')}
+                        onClick={() => openSqlTab(activeSession.connectionId)}
                       >
-                        <button
-                          type="button"
-                          className="ndb-tab-btn"
-                          aria-pressed={isActive}
-                          title={tabConn ? `${tabConn.name} — ${tab.title}` : tab.title}
-                          onClick={() => {
-                            activeTabIdRef.current = tab.id;
-                            setActiveTabId(tab.id);
-                            setActiveConnectionId(tab.connectionId);
-                          }}
-                        >
-                          {tabConn && tabConn.color !== 'none' && <EnvColorDot color={tabConn.color} />}
-                          <Icon name={TAB_ICON[tab.kind]} />
-                          <span className="ndb-truncate">{tab.title}</span>
-                          {tab.dirty && <span className="ndb-dirty-dot" aria-label="Unsaved changes" />}
-                        </button>
-                        <button
-                          type="button"
-                          className="ndb-tab-close"
-                          aria-label={`Close ${tab.title}`}
-                          onClick={() => closeTab(tab.id)}
-                        >
-                          <Icon name="x" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {activeSession && isRelationalDriver(activeSession.driver) && (
-                    <button
-                      type="button"
-                      className="ndb-tab-add"
-                      title={t('New Query')}
-                      aria-label={t('New Query')}
-                      onClick={() => openSqlTab(activeSession.connectionId)}
-                    >
-                      <Icon name="plus" />
-                    </button>
-                  )}
-                </nav>
+                        <Icon name="plus" size={13} />
+                      </S.Button>
+                    )}
+                  </S.Stack>
+                </S.ScrollArea>
               )}
 
-              {/* Connection Dropped 1-Click Reconnect Banner (P1-5) */}
+              {/* Connection Dropped 1-Click Reconnect Banner */}
               {activeSession?.disconnected && (
-                <div className="ndb-reconnect-banner" role="alert">
-                  <Icon name="alert-circle" />
-                  <span>{`${t('Connection lost')} (${activeSession.connection.name})`}</span>
-                  <div className="ndb-spacer" />
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                    disabled={connectingId === activeSession.connectionId}
-                    onClick={() => void connectTo(activeSession.connection)}
-                  >
-                    <Icon name={connectingId === activeSession.connectionId ? 'loader' : 'refresh'} />
-                    {t('Reconnect')}
-                  </button>
-                </div>
+                <S.Box layout={{ px: 10, py: 6, flexShrink: 0 }}>
+                  <StatusBanner
+                    tone="danger"
+                    icon="alert-circle"
+                    message={`${t('Connection lost')} (${activeSession.connection.name})`}
+                    actions={
+                      <S.Button
+                        variant="primary"
+                        size="xs"
+                        disabled={connectingId === activeSession.connectionId}
+                        loading={connectingId === activeSession.connectionId}
+                        onClick={() => void connectTo(activeSession.connection)}
+                      >
+                        {t('Reconnect')}
+                      </S.Button>
+                    }
+                  />
+                </S.Box>
               )}
 
-              <div className="ndb-workspace-stage">
+              <S.Stack direction="col" layout={{ flex: 1, minHeight: 0, width: '100%' }}>
                 {!activeTab || !activeSession ? (
                   <WelcomeView
                     connections={connections}
                     connectedIds={connectedIds}
                     connectingId={connectingId}
                     theme={theme}
+                    compact={drawer.kind !== 'none'}
                     t={t}
                     onNewConnection={() => {
                       setEditingPassword(undefined);
@@ -3819,14 +3824,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                     onEdit={(conn) => void openEditDrawer(conn)}
                   />
                 ) : (
-                  <Suspense
-                    fallback={
-                      <div className="ndb-lazy-loading">
-                        <Icon name="loader" />
-                        <span>{t('Loading...')}</span>
-                      </div>
-                    }
-                  >
+                  <Suspense fallback={loadingFallback}>
                 {activeTab.kind === 'sql' ? (
                   <SqlQueryTab
                     key={activeTab.id}
@@ -4762,25 +4760,15 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
                 ) : null}
                   </Suspense>
                 )}
-              </div>
-            </section>
-          </PluginSplitPane>
-        </div>
+              </S.Stack>
+            </S.Stack>
+          </S.SplitPane>
 
-        {/* Docked Right Drawer (connection picker overlays AsidePanel-style; workspace drawers dock inline) */}
+        {/* Docked Right Drawer */}
         {drawer.kind !== 'none' && (
-          <div className={`ndb-drawer-layer ${drawer.kind === 'connection' ? 'is-overlay' : ''}`}>
+          <S.Box layout={{ height: '100%', flexShrink: 0 }}>
             {drawer.kind === 'connection' && (
-              <Suspense
-                fallback={
-                  <aside className="ndb-drawer">
-                    <div className="ndb-lazy-loading">
-                      <Icon name="loader" />
-                      <span>{t('Loading...')}</span>
-                    </div>
-                  </aside>
-                }
-              >
+              <Suspense fallback={drawerFallback}>
                 <ConnectionDrawer
                   context={context}
                   theme={theme}
@@ -4797,16 +4785,7 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             )}
 
             {drawer.kind !== 'connection' && (
-              <Suspense
-                fallback={
-                  <aside className="ndb-drawer">
-                    <div className="ndb-lazy-loading">
-                      <Icon name="loader" />
-                      <span>{t('Loading...')}</span>
-                    </div>
-                  </aside>
-                }
-              >
+              <Suspense fallback={drawerFallback}>
             {drawer.kind === 'ai' && (
               <AiAssistantDrawer
                 context={context}
@@ -5049,16 +5028,17 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
             )}
               </Suspense>
             )}
-          </div>
+          </S.Box>
         )}
-      </div>
+      </S.Stack>
 
-      {/* Cmd/Ctrl+K Command Palette (P0-3) */}
+      {/* Cmd/Ctrl+K Command Palette */}
       {paletteOpen && (
         <Suspense fallback={null}>
           <CommandPalette
             open={paletteOpen}
             items={paletteItems}
+            anchorId="ndb-palette-anchor"
             t={t}
             onClose={() => setPaletteOpen(false)}
           />
@@ -5066,65 +5046,116 @@ export function DatabaseWorkbench({ context, modalBridge }: DatabaseWorkbenchPro
       )}
 
       {/* Global Right-Click Context Menu */}
-      <PluginPopover
+      <S.Popover
         anchorX={contextMenu?.x}
         anchorY={contextMenu?.y}
         width={220}
         open={Boolean(contextMenu)}
         onClose={() => setContextMenu(null)}
       >
-        <div className="ndb-menu-list" role="menu">
+        <MenuList>
           {(contextMenu?.items ?? []).map((item: ContextMenuItem) => (
             <React.Fragment key={item.id}>
-              {item.dividerBefore && <div className="ndb-menu-sep" />}
-              <button
-                type="button"
-                role="menuitem"
+              {item.dividerBefore && <S.Divider />}
+              <MenuItem
+                label={item.label}
+                danger={item.danger}
                 disabled={item.disabled}
-                className={`ndb-menu-item ${item.danger ? 'is-danger' : ''}`}
                 onClick={() => {
                   setContextMenu(null);
                   item.onSelect();
                 }}
-              >
-                {item.label}
-              </button>
+              />
             </React.Fragment>
           ))}
-        </div>
-      </PluginPopover>
+        </MenuList>
+      </S.Popover>
 
-      {/* Toast Stack */}
-      {toasts.length > 0 && (
-        <div className="ndb-toast-stack" role="status" aria-live="polite">
-          {toasts.map((toast) => (
-            <div key={toast.id} className={`ndb-toast ndb-toast-${toast.level}`}>
-              <span>{toast.message}</span>
-            </div>
+      {/* Anchored Tab Action Menu */}
+      <S.Popover
+        anchor={tabMenu?.anchorId}
+        width={220}
+        open={Boolean(tabMenu)}
+        onClose={() => setTabMenu(null)}
+      >
+        <MenuList>
+          {(tabMenu?.items ?? []).map((item: ContextMenuItem) => (
+            <React.Fragment key={item.id}>
+              {item.dividerBefore && <S.Divider />}
+              <MenuItem
+                label={item.label}
+                danger={item.danger}
+                disabled={item.disabled}
+                onClick={() => {
+                  setTabMenu(null);
+                  item.onSelect();
+                }}
+              />
+            </React.Fragment>
           ))}
-        </div>
+        </MenuList>
+      </S.Popover>
+
+      {/* Toast Notification Strip */}
+      {toasts.length > 0 && (
+        <S.Stack direction="col" gap={4} layout={{ px: 10, py: 4, flexShrink: 0, border: 'top' }}>
+          {toasts.map((toast) => (
+            <StatusBanner
+              key={toast.id}
+              tone={
+                toast.level === 'error'
+                  ? 'danger'
+                  : toast.level === 'warning'
+                    ? 'warning'
+                    : toast.level === 'success'
+                      ? 'success'
+                      : 'primary'
+              }
+              message={toast.message}
+            />
+          ))}
+        </S.Stack>
       )}
 
       {/* Compact Bottom Status Strip */}
-      <footer className="ndb-statusbar ndb-mono">
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={10}
+        layout={{ px: 10, py: 4, flexShrink: 0, surface: 'subtle', border: 'top' }}
+      >
         {activeSession ? (
           <>
-            <span className="ndb-status-item">
-              <span className={activeSession.disconnected ? 'ndb-offline-dot' : 'ndb-online-dot'} />
-              {`${activeSession.connection.name} (${activeSession.info.serverVersion})`}
-            </span>
-            <span>{activeSession.info.tlsActive ? t('TLS encrypted') : t('Plain TCP / Local')}</span>
-            {activeSession.connection.readOnly && <span className="ndb-text-amber">{t('Read-Only')}</span>}
+            <S.Stack direction="row" align="center" gap={6}>
+              <StatusDot tone={activeSession.disconnected ? 'danger' : 'success'} size={7} />
+              <S.Text variant="mono" size="xs">
+                {`${activeSession.connection.name} (${activeSession.info.serverVersion})`}
+              </S.Text>
+            </S.Stack>
+            <S.Text variant="mono" size="xs" tone="muted">
+              {activeSession.info.tlsActive ? t('TLS encrypted') : t('Plain TCP / Local')}
+            </S.Text>
+            {activeSession.connection.readOnly && (
+              <S.Badge tone="warning" variant="soft" size="xs">
+                {t('Read-Only')}
+              </S.Badge>
+            )}
             {activeSession.connection.sshTunnel.enabled && (
-              <span>{`${t('SSH Tunnel')}: ${activeSession.connection.sshTunnel.hostLabel || 'Vault Host'}`}</span>
+              <S.Text variant="mono" size="xs" tone="primary">
+                {`${t('SSH Tunnel')}: ${activeSession.connection.sshTunnel.hostLabel || 'Vault Host'}`}
+              </S.Text>
             )}
           </>
         ) : (
-          <span>{t('Disconnected')}</span>
+          <S.Text variant="mono" size="xs" tone="muted">
+            {t('Disconnected')}
+          </S.Text>
         )}
-        <span className="ndb-spacer" />
-        <span>{`${Object.keys(sessions).length} ${t('active')} · ${connections.length} ${t('saved')}`}</span>
-      </footer>
-    </main>
+        <Spacer />
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${Object.keys(sessions).length} ${t('active')} · ${connections.length} ${t('saved')}`}
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

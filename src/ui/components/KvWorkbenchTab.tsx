@@ -1,19 +1,16 @@
 /**
  * Registry & Config KV Specialist Workbench Tab:
  * Supports etcd v3, etcd v2, Consul, and Nacos.
- * - Keys CRUD & value editor (PluginCodeEditor)
+ * - Keys CRUD & value editor (S.CodeEditor)
  * - etcd v3/v2: Cluster Members, Leases (list/revoke), Watch/Poll feed, RBAC users/roles
  * - Consul: Services, Health Checks, Sessions (list/destroy), ACL / Overview
  * - Nacos: Config History & Diff, Services, Content Search & Replace, Namespaces CRUD
- * - Borderless Monitor-style, zero inline svg/canvas, zero node:* imports
+ * - Pure `@netcatty/plugin-sdk/semantic` v2 primitives, zero HTML tags, zero inline CSS
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginSplitPane,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import {
   computeSimpleLineDiff,
@@ -29,6 +26,15 @@ import type {
   KvNamespaceInfo,
   KvServiceInfo,
 } from '../../drivers/types';
+import {
+  CodeBlock,
+  EmptyBox,
+  SectionHeader,
+  Spacer,
+  StatusBanner,
+  StatusDot,
+  Toolbar,
+} from '../semanticKit';
 import type { KvWorkbenchTabState } from '../types';
 
 export interface KvWorkbenchTabProps {
@@ -415,294 +421,236 @@ export function KvWorkbenchTab({
     }
   };
 
+  const subTabItems = useMemo(() => {
+    const items: Array<{ id: KvSubTab; label: string; badge?: string | number }> = [
+      { id: 'keys', label: 'Keys' },
+    ];
+    if (isEtcdAny) {
+      items.push({ id: 'members', label: 'Members' });
+    }
+    if (isEtcdV3) {
+      items.push({ id: 'leases', label: 'Leases' });
+      items.push({
+        id: 'watch',
+        label: 'Watch',
+        ...(watchRunning ? { badge: 'LIVE' } : {}),
+      });
+      items.push({ id: 'rbac', label: 'RBAC' });
+    }
+    if (isConsul) {
+      items.push({ id: 'services', label: 'Services' });
+      items.push({ id: 'health', label: 'Health' });
+      items.push({ id: 'sessions', label: 'Sessions' });
+      items.push({ id: 'acl', label: 'ACL / Overview' });
+    }
+    if (isNacos) {
+      items.push({ id: 'history', label: 'History & Diff' });
+      items.push({ id: 'services', label: 'Services' });
+      items.push({ id: 'search_replace', label: 'Search & Replace' });
+      items.push({ id: 'namespaces', label: 'Namespaces' });
+    }
+    return items;
+  }, [isConsul, isEtcdAny, isEtcdV3, isNacos, watchRunning]);
+
+  const handleSelectSubTab = (nextId: string) => {
+    const next = nextId as KvSubTab;
+    setSubTab(next);
+    if (next === 'members') void loadMembers();
+    else if (next === 'leases') void loadLeases();
+    else if (next === 'rbac') void loadRbac();
+    else if (next === 'services') void loadServices();
+    else if (next === 'health') void loadHealthChecks();
+    else if (next === 'sessions') void loadSessions();
+    else if (next === 'acl') void loadAclOverview();
+    else if (next === 'history') void loadConfigHistory();
+    else if (next === 'namespaces') void loadNamespaces();
+  };
+
+  const canRevokeLease = !readOnly && Boolean(extDriver.revokeLease);
+  const canDestroySession = !readOnly && Boolean(extDriver.destroyConsulSession);
+  const canDeleteNamespace = !readOnly && Boolean(extDriver.deleteNamespace);
+
   return (
-    <div className="ndb-tab-pane">
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-toolbar-group">
-          <span className="ndb-context-chip ndb-mono">
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
+      <Toolbar wrap>
+        <S.Stack direction="row" align="center" gap={6} wrap>
+          <S.Badge tone="primary" variant="soft" size="xs">
             {`${driver.engine}${tab.namespace ? ` / ${tab.namespace}` : ''}`}
-          </span>
+          </S.Badge>
 
-          <div className="ndb-segmented">
-            <button
-              type="button"
-              className={subTab === 'keys' ? 'is-active' : ''}
-              onClick={() => setSubTab('keys')}
-            >
-              {'Keys'}
-            </button>
-
-            {isEtcdAny && (
-              <button
-                type="button"
-                className={subTab === 'members' ? 'is-active' : ''}
-                onClick={() => {
-                  setSubTab('members');
-                  void loadMembers();
-                }}
-              >
-                {'Members'}
-              </button>
-            )}
-            {isEtcdV3 && (
-              <>
-                <button
-                  type="button"
-                  className={subTab === 'leases' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('leases');
-                    void loadLeases();
-                  }}
-                >
-                  {'Leases'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'watch' ? 'is-active' : ''}
-                  onClick={() => setSubTab('watch')}
-                >
-                  {'Watch'}
-                  {watchRunning && <span className="ndb-online-dot" />}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'rbac' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('rbac');
-                    void loadRbac();
-                  }}
-                >
-                  {'RBAC'}
-                </button>
-              </>
-            )}
-
-            {isConsul && (
-              <>
-                <button
-                  type="button"
-                  className={subTab === 'services' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('services');
-                    void loadServices();
-                  }}
-                >
-                  {'Services'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'health' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('health');
-                    void loadHealthChecks();
-                  }}
-                >
-                  {'Health'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'sessions' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('sessions');
-                    void loadSessions();
-                  }}
-                >
-                  {'Sessions'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'acl' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('acl');
-                    void loadAclOverview();
-                  }}
-                >
-                  {'ACL / Overview'}
-                </button>
-              </>
-            )}
-
-            {isNacos && (
-              <>
-                <button
-                  type="button"
-                  className={subTab === 'history' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('history');
-                    void loadConfigHistory();
-                  }}
-                >
-                  {'History & Diff'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'services' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('services');
-                    void loadServices();
-                  }}
-                >
-                  {'Services'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'search_replace' ? 'is-active' : ''}
-                  onClick={() => setSubTab('search_replace')}
-                >
-                  {'Search & Replace'}
-                </button>
-                <button
-                  type="button"
-                  className={subTab === 'namespaces' ? 'is-active' : ''}
-                  onClick={() => {
-                    setSubTab('namespaces');
-                    void loadNamespaces();
-                  }}
-                >
-                  {'Namespaces'}
-                </button>
-              </>
-            )}
-          </div>
+          <S.Tabs
+            variant="pill"
+            value={subTab}
+            items={subTabItems}
+            onChange={handleSelectSubTab}
+          />
 
           {subTab === 'keys' && (
-            <>
-              <div className="ndb-compact-search">
-                <Icon name="search" />
-                <input
-                  type="text"
-                  placeholder={t('Filter key prefix...')}
-                  value={tab.prefix}
-                  onChange={(e) => onUpdateTab({ prefix: e.currentTarget.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void onReload();
-                  }}
-                />
-              </div>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            <S.Stack direction="row" align="center" gap={6}>
+              <S.Input
+                type="search"
+                size="xs"
+                placeholder={t('Filter key prefix...')}
+                value={tab.prefix}
+                onChange={(val) => onUpdateTab({ prefix: val })}
+                onSubmit={() => void onReload()}
+                layout={{ width: 200 }}
+              />
+              <S.Button
+                variant="secondary"
+                size="xs"
                 disabled={tab.loading}
+                loading={tab.loading}
                 onClick={() => void onReload()}
               >
-                <Icon name={tab.loading ? 'loader' : 'refresh'} />
+                <Icon name={tab.loading ? 'loader' : 'refresh'} size={13} />
                 {t('Scan')}
-              </button>
-            </>
+              </S.Button>
+            </S.Stack>
           )}
-        </div>
+        </S.Stack>
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
         {subTab === 'keys' && !readOnly && (
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-primary ndb-btn-sm"
+          <S.Button
+            variant="primary"
+            size="xs"
             onClick={() => setShowNew((v) => !v)}
           >
-            <Icon name="plus" />
-            {t('New Key')}
-          </button>
+            {`+ ${t('New Key')}`}
+          </S.Button>
         )}
-      </div>
+      </Toolbar>
 
       {tab.error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{tab.error}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={tab.error} />
+        </S.Box>
       )}
 
       {showNew && subTab === 'keys' && (
-        <div className="ndb-inline-panel">
-          <div className="ndb-toolbar-group">
-            <input
-              type="text"
-              className="ndb-input ndb-mono"
-              placeholder="/config/service/key"
-              value={newKey}
-              onChange={(e) => setNewKey(e.currentTarget.value)}
-            />
-            <input
-              type="text"
-              className="ndb-input ndb-mono"
-              placeholder="Value"
-              value={newValue}
-              onChange={(e) => setNewValue(e.currentTarget.value)}
-            />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-primary ndb-btn-sm"
-              disabled={busy}
-              onClick={() => void handleCreateKey()}
-            >
-              {t('Save')}
-            </button>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-              onClick={() => setShowNew(false)}
-            >
-              {t('Cancel')}
-            </button>
-          </div>
-        </div>
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={6}
+          wrap
+          layout={{
+            px: 12,
+            py: 8,
+            flexShrink: 0,
+            surface: 'subtle',
+            border: 'bottom',
+          }}
+        >
+          <S.Input
+            size="xs"
+            placeholder="/config/service/key"
+            value={newKey}
+            onChange={setNewKey}
+            onSubmit={() => void handleCreateKey()}
+            layout={{ width: 240 }}
+          />
+          <S.Input
+            size="xs"
+            placeholder="Value"
+            value={newValue}
+            onChange={setNewValue}
+            onSubmit={() => void handleCreateKey()}
+            layout={{ flex: 1, minWidth: 180 }}
+          />
+          <S.Button
+            variant="primary"
+            size="xs"
+            disabled={busy}
+            onClick={() => void handleCreateKey()}
+          >
+            {t('Save')}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            onClick={() => setShowNew(false)}
+          >
+            {t('Cancel')}
+          </S.Button>
+        </S.Stack>
       )}
 
       {subTab === 'keys' && (
-        <div className="ndb-split-host">
-          <PluginSplitPane direction="horizontal" initialSize={280} minSize={180} maxSize={520}>
-            <div className="ndb-kv-list">
-              {tab.entries.map((entry) => (
-                <button
-                  key={`${entry.group ?? ''}:${entry.key}`}
-                  type="button"
-                  className={`ndb-kv-item${tab.selectedKey === entry.key ? ' active' : ''}`}
-                  onClick={() => void onSelectKey(entry)}
-                >
-                  <span className="ndb-kv-item-key ndb-mono">{entry.key}</span>
-                  {entry.group && <span className="ndb-tag ndb-mono">{entry.group}</span>}
-                </button>
-              ))}
-              {tab.entries.length === 0 && !tab.loading && (
-                <div className="ndb-empty-center">
-                  <p className="ndb-muted">{t('No keys found.')}</p>
-                </div>
-              )}
-            </div>
+        <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+          <S.SplitPane
+            direction="horizontal"
+            initialSize={280}
+            minSize={180}
+            maxSize={520}
+            layout={{ flex: 1, minHeight: 0 }}
+          >
+            <S.ScrollArea axis="y" layout={{ height: '100%', surface: 'subtle', border: 'right' }}>
+              <S.Stack direction="col" gap={2} layout={{ p: 6 }}>
+                {tab.entries.map((entry) => (
+                  <S.Button
+                    key={`${entry.group ?? ''}:${entry.key}`}
+                    variant="ghost"
+                    size="xs"
+                    active={tab.selectedKey === entry.key}
+                    layout={{ width: '100%' }}
+                    onClick={() => void onSelectKey(entry)}
+                  >
+                    <S.Stack direction="row" align="center" gap={6} layout={{ width: '100%' }}>
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+                        {entry.key}
+                      </S.Text>
+                      {entry.group && (
+                        <S.Badge tone="muted" variant="soft" size="xs">
+                          {entry.group}
+                        </S.Badge>
+                      )}
+                    </S.Stack>
+                  </S.Button>
+                ))}
+                {tab.entries.length === 0 && !tab.loading && (
+                  <EmptyBox icon="key" title={t('No keys found.')} />
+                )}
+              </S.Stack>
+            </S.ScrollArea>
 
-            <div className="ndb-kv-detail">
+            <S.Stack direction="col" layout={{ height: '100%', minHeight: 0, surface: 'background' }}>
               {tab.selectedEntry ? (
                 <>
-                  <div className="ndb-subtoolbar">
-                    <strong className="ndb-mono">{tab.selectedEntry.key}</strong>
+                  <Toolbar px={12} py={6}>
+                    <S.Text variant="mono" size="sm" weight="semibold" truncate>
+                      {tab.selectedEntry.key}
+                    </S.Text>
                     {tab.selectedEntry.revision !== undefined && (
-                      <span className="ndb-tag ndb-mono">{`rev ${tab.selectedEntry.revision}`}</span>
+                      <S.Badge tone="muted" variant="soft" size="xs">
+                        {`rev ${tab.selectedEntry.revision}`}
+                      </S.Badge>
                     )}
-                    <div className="ndb-spacer" />
+                    <Spacer />
                     {!readOnly && (
-                      <>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-primary ndb-btn-sm"
+                      <S.Stack direction="row" align="center" gap={6}>
+                        <S.Button
+                          variant="primary"
+                          size="xs"
                           disabled={busy}
                           onClick={() => void handleSaveValue()}
                         >
                           {t('Save')}
-                        </button>
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-sm ndb-text-danger"
+                        </S.Button>
+                        <S.Button
+                          variant="destructive"
+                          size="xs"
                           disabled={busy}
                           onClick={() => void handleDeleteKey(tab.selectedEntry!)}
                         >
                           {t('Delete')}
-                        </button>
-                      </>
+                        </S.Button>
+                      </S.Stack>
                     )}
-                  </div>
-                  <div className="ndb-editor-pane">
-                    <PluginCodeEditor
+                  </Toolbar>
+                  <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                    <S.CodeEditor
                       value={editValue}
                       language={
                         tab.selectedEntry.format === 'json' || editValue.trim().startsWith('{')
@@ -713,585 +661,962 @@ export function KvWorkbenchTab({
                       lineNumbers="on"
                       minimap={false}
                       wordWrap="on"
+                      layout={{ flex: 1, minHeight: 200 }}
                       onChange={(d) => setEditValue(d.value)}
                       onShortcut={onShortcut}
                     />
-                  </div>
+                  </S.Stack>
                 </>
               ) : (
-                <div className="ndb-empty-center">
-                  <p className="ndb-muted">{t('Select a key on the left to inspect or edit its value.')}</p>
-                </div>
+                <EmptyBox
+                  icon="key"
+                  title={t('Select a key on the left to inspect or edit its value.')}
+                />
               )}
-            </div>
-          </PluginSplitPane>
-        </div>
+            </S.Stack>
+          </S.SplitPane>
+        </S.Stack>
       )}
 
       {subTab === 'members' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Cluster Members (${members.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadMembers()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Client URLs</th>
-                <th>Peer URLs</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {members.map((m) => (
-                <tr key={m.id}>
-                  <td className="ndb-mono">{m.id}</td>
-                  <td className="ndb-mono"><strong>{m.name}</strong></td>
-                  <td className="ndb-mono">{(m.clientUrls ?? []).join(', ') || '—'}</td>
-                  <td className="ndb-mono ndb-muted">{(m.peerUrls ?? []).join(', ') || '—'}</td>
-                  <td className="ndb-mono">{m.status || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {clusterStatus && (
-            <pre className="ndb-code-pre ndb-mono" style={{ marginTop: '10px' }}>
-              {JSON.stringify(clusterStatus, null, 2)}
-            </pre>
-          )}
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Cluster Members"
+              count={members.length}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadMembers()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Table
+                compact
+                striped
+                columns={[
+                  { key: 'id', label: 'ID' },
+                  { key: 'name', label: 'Name' },
+                  { key: 'clientUrls', label: 'Client URLs' },
+                  { key: 'peerUrls', label: 'Peer URLs' },
+                  { key: 'status', label: 'Status' },
+                ]}
+                rows={members.map((m) => ({
+                  id: m.id,
+                  name: m.name,
+                  clientUrls: (m.clientUrls ?? []).join(', ') || '—',
+                  peerUrls: (m.peerUrls ?? []).join(', ') || '—',
+                  status: m.status || '—',
+                }))}
+              />
+            </S.Box>
+            {clusterStatus && (
+              <CodeBlock code={JSON.stringify(clusterStatus, null, 2)} maxHeight={260} />
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'leases' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Active Leases (${leases.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadLeases()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>Lease ID</th>
-                <th>TTL (s)</th>
-                <th>Granted TTL</th>
-                <th>Attached Keys</th>
-                {!readOnly && extDriver.revokeLease && <th>Action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {leases.map((l) => (
-                <tr key={l.id}>
-                  <td className="ndb-mono"><strong>{l.id}</strong></td>
-                  <td className="ndb-mono">{l.ttlSeconds ?? '—'}</td>
-                  <td className="ndb-mono ndb-muted">{l.grantedTtlSeconds ?? '—'}</td>
-                  <td className="ndb-mono">{(l.keys ?? []).join(', ') || '—'}</td>
-                  {!readOnly && extDriver.revokeLease && (
-                    <td>
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          try {
-                            await extDriver.revokeLease!(l.id);
-                            onNotify('success', `Revoked lease ${l.id}`);
-                            await loadLeases();
-                          } catch (err) {
-                            onNotify('error', err instanceof Error ? err.message : String(err));
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        {'Revoke'}
-                      </button>
-                    </td>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Active Leases"
+              count={leases.length}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadLeases()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Stack direction="col">
+                <S.Stack
+                  direction="row"
+                  align="center"
+                  gap={8}
+                  layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                >
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 100 }}>
+                    {'Lease ID'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 80 }}>
+                    {'TTL (s)'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 95 }}>
+                    {'Granted TTL'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 3, minWidth: 120 }}>
+                    {'Attached Keys'}
+                  </S.Text>
+                  {canRevokeLease && (
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 80 }}>
+                      {'Action'}
+                    </S.Text>
                   )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                </S.Stack>
+                {leases.map((l) => (
+                  <S.Stack
+                    key={l.id}
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, border: 'bottom' }}
+                  >
+                    <S.Text variant="mono" size="xs" weight="semibold" truncate layout={{ flex: 2, minWidth: 100 }}>
+                      {l.id}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" layout={{ width: 80 }}>
+                      {l.ttlSeconds !== undefined ? String(l.ttlSeconds) : '—'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" tone="muted" layout={{ width: 95 }}>
+                      {l.grantedTtlSeconds !== undefined ? String(l.grantedTtlSeconds) : '—'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 3, minWidth: 120 }}>
+                      {(l.keys ?? []).join(', ') || '—'}
+                    </S.Text>
+                    {canRevokeLease && (
+                      <S.Box layout={{ width: 80 }}>
+                        <S.Button
+                          variant="destructive"
+                          size="xs"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await extDriver.revokeLease!(l.id);
+                              onNotify('success', `Revoked lease ${l.id}`);
+                              await loadLeases();
+                            } catch (err) {
+                              onNotify('error', err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {'Revoke'}
+                        </S.Button>
+                      </S.Box>
+                    )}
+                  </S.Stack>
+                ))}
+                {leases.length === 0 && (
+                  <S.Box layout={{ p: 16 }}>
+                    <S.Text variant="caption" tone="muted" size="sm">
+                      {'No active leases.'}
+                    </S.Text>
+                  </S.Box>
+                )}
+              </S.Stack>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'watch' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '6px' }}>
-            <strong>{'Prefix Watch / Poll'}</strong>
-            <input
-              type="text"
-              className="ndb-mono ndb-input-compact"
-              placeholder="/prefix/"
-              value={watchPrefix}
-              onChange={(e) => setWatchPrefix(e.currentTarget.value)}
-            />
-            <button
-              type="button"
-              className={`ndb-btn ndb-btn-xs ${watchRunning ? 'ndb-btn-danger' : 'ndb-btn-primary'}`}
-              onClick={() => {
-                if (!watchRunning) watchSnapRef.current = new Map();
-                setWatchRunning((v) => !v);
-              }}
-            >
-              {watchRunning ? 'Stop Watch' : 'Start Watch'}
-            </button>
-            <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setWatchEvents([])}>
-              {t('Clear')}
-            </button>
-          </div>
-          {watchEvents.length === 0 ? (
-            <p className="ndb-muted">
-              {watchRunning ? 'Polling prefix every 3s for PUT / MODIFY / DELETE changes...' : 'Start watch to track key changes.'}
-            </p>
-          ) : (
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Event</th>
-                  <th>Key</th>
-                  <th>Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {watchEvents.map((ev, i) => (
-                  <tr key={i}>
-                    <td className="ndb-mono ndb-muted">{new Date(ev.ts).toLocaleTimeString()}</td>
-                    <td>
-                      <span className={`ndb-tag ndb-mono ${ev.kind === 'DELETE' ? 'ndb-tag-danger' : 'ndb-tag-ok'}`}>
-                        {ev.kind}
-                      </span>
-                    </td>
-                    <td className="ndb-mono">{ev.key}</td>
-                    <td className="ndb-mono ndb-muted">{ev.value ?? '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <S.Stack direction="row" align="center" gap={8} wrap>
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Text variant="h3" size="sm" weight="semibold">
+                  {'Prefix Watch / Poll'}
+                </S.Text>
+                {watchRunning && <StatusDot tone="success" size={7} />}
+              </S.Stack>
+              <S.Input
+                size="xs"
+                placeholder="/prefix/"
+                value={watchPrefix}
+                onChange={setWatchPrefix}
+                layout={{ width: 220 }}
+              />
+              <S.Button
+                variant={watchRunning ? 'destructive' : 'primary'}
+                size="xs"
+                onClick={() => {
+                  if (!watchRunning) watchSnapRef.current = new Map();
+                  setWatchRunning((v) => !v);
+                }}
+              >
+                {watchRunning ? 'Stop Watch' : 'Start Watch'}
+              </S.Button>
+              <S.Button variant="ghost" size="xs" onClick={() => setWatchEvents([])}>
+                {t('Clear')}
+              </S.Button>
+            </S.Stack>
+
+            {watchEvents.length === 0 ? (
+              <EmptyBox
+                icon="eye"
+                title={
+                  watchRunning
+                    ? 'Polling prefix every 3s for PUT / MODIFY / DELETE changes...'
+                    : 'Start watch to track key changes.'
+                }
+              />
+            ) : (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col">
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                  >
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 90 }}>
+                      {'Time'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 80 }}>
+                      {'Event'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 120 }}>
+                      {'Key'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 3, minWidth: 120 }}>
+                      {'Value'}
+                    </S.Text>
+                  </S.Stack>
+                  {watchEvents.map((ev, i) => (
+                    <S.Stack
+                      key={`${ev.ts}-${ev.key}-${i}`}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 6, border: 'bottom' }}
+                    >
+                      <S.Text variant="mono" size="xs" tone="muted" layout={{ width: 90 }}>
+                        {new Date(ev.ts).toLocaleTimeString()}
+                      </S.Text>
+                      <S.Box layout={{ width: 80 }}>
+                        <S.Badge tone={ev.kind === 'DELETE' ? 'danger' : 'success'} variant="soft" size="xs">
+                          {ev.kind}
+                        </S.Badge>
+                      </S.Box>
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 2, minWidth: 120 }}>
+                        {ev.key}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 3, minWidth: 120 }}>
+                        {ev.value ?? '—'}
+                      </S.Text>
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.Box>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'rbac' && (
-        <div className="ndb-structure-scroll" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div className="ndb-inline-row">
-            <strong>{`etcd RBAC (${rbacData.users.length} users · ${rbacData.roles.length} roles)`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadRbac()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <div className="ndb-section-box">
-            <strong>{'Users'}</strong>
-            <div className="ndb-inline-row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-              {rbacData.users.map((u) => (
-                <span key={u} className="ndb-tag ndb-mono">
-                  {u}
-                  {!readOnly && extDriver.manageEtcdRbac && (
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                      onClick={async () => {
-                        await extDriver.manageEtcdRbac!('user_delete', u);
-                        await loadRbac();
-                      }}
-                    >
-                      {'x'}
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-            {!readOnly && extDriver.manageEtcdRbac && (
-              <div className="ndb-inline-row" style={{ marginTop: '8px', gap: '6px' }}>
-                <input type="text" className="ndb-mono ndb-input-compact" placeholder="username" value={rbacNewUser} onChange={(e) => setRbacNewUser(e.currentTarget.value)} />
-                <input type="password" className="ndb-mono ndb-input-compact" placeholder="password" value={rbacNewPass} onChange={(e) => setRbacNewPass(e.currentTarget.value)} />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                  disabled={busy || !rbacNewUser.trim()}
-                  onClick={async () => {
-                    await extDriver.manageEtcdRbac!('user_add', rbacNewUser.trim(), rbacNewPass);
-                    setRbacNewUser('');
-                    setRbacNewPass('');
-                    await loadRbac();
-                  }}
-                >
-                  {'Add User'}
-                </button>
-              </div>
-            )}
-          </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
+            <SectionHeader
+              title={`etcd RBAC (${rbacData.users.length} users · ${rbacData.roles.length} roles)`}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadRbac()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
 
-          <div className="ndb-section-box">
-            <strong>{'Roles'}</strong>
-            <div className="ndb-inline-row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-              {rbacData.roles.map((r) => (
-                <span key={r} className="ndb-tag ndb-mono">
-                  {r}
-                  {!readOnly && extDriver.manageEtcdRbac && (
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+            <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+              <S.Stack direction="col" gap={8}>
+                <S.Text variant="h3" size="sm" weight="semibold">
+                  {'Users'}
+                </S.Text>
+                <S.Stack direction="row" align="center" gap={6} wrap>
+                  {rbacData.users.map((u) => (
+                    <S.Stack
+                      key={u}
+                      direction="row"
+                      align="center"
+                      gap={4}
+                      layout={{ px: 8, py: 3, surface: 'subtle', border: 'all', radius: 'md' }}
+                    >
+                      <S.Text variant="mono" size="xs">
+                        {u}
+                      </S.Text>
+                      {!readOnly && extDriver.manageEtcdRbac && (
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
+                          title={`Delete user ${u}`}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await extDriver.manageEtcdRbac!('user_delete', u);
+                              await loadRbac();
+                            } catch (err) {
+                              onNotify('error', err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <Icon name="x" size={11} />
+                        </S.Button>
+                      )}
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+                {!readOnly && extDriver.manageEtcdRbac && (
+                  <S.Stack direction="row" align="center" gap={6} wrap>
+                    <S.Input
+                      size="xs"
+                      placeholder="username"
+                      value={rbacNewUser}
+                      onChange={setRbacNewUser}
+                      layout={{ width: 160 }}
+                    />
+                    <S.Input
+                      type="password"
+                      size="xs"
+                      placeholder="password"
+                      value={rbacNewPass}
+                      onChange={setRbacNewPass}
+                      layout={{ width: 160 }}
+                    />
+                    <S.Button
+                      variant="primary"
+                      size="xs"
+                      disabled={busy || !rbacNewUser.trim()}
                       onClick={async () => {
-                        await extDriver.manageEtcdRbac!('role_delete', r);
-                        await loadRbac();
+                        setBusy(true);
+                        try {
+                          await extDriver.manageEtcdRbac!('user_add', rbacNewUser.trim(), rbacNewPass);
+                          setRbacNewUser('');
+                          setRbacNewPass('');
+                          await loadRbac();
+                        } catch (err) {
+                          onNotify('error', err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setBusy(false);
+                        }
                       }}
                     >
-                      {'x'}
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-            {!readOnly && extDriver.manageEtcdRbac && (
-              <div className="ndb-inline-row" style={{ marginTop: '8px', gap: '6px' }}>
-                <input type="text" className="ndb-mono ndb-input-compact" placeholder="role name" value={rbacNewRole} onChange={(e) => setRbacNewRole(e.currentTarget.value)} />
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                  disabled={busy || !rbacNewRole.trim()}
-                  onClick={async () => {
-                    await extDriver.manageEtcdRbac!('role_add', rbacNewRole.trim());
-                    setRbacNewRole('');
-                    await loadRbac();
-                  }}
-                >
-                  {'Add Role'}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+                      {'Add User'}
+                    </S.Button>
+                  </S.Stack>
+                )}
+              </S.Stack>
+            </S.Box>
+
+            <S.Box surface="card" border="all" radius="md" layout={{ p: 12 }}>
+              <S.Stack direction="col" gap={8}>
+                <S.Text variant="h3" size="sm" weight="semibold">
+                  {'Roles'}
+                </S.Text>
+                <S.Stack direction="row" align="center" gap={6} wrap>
+                  {rbacData.roles.map((r) => (
+                    <S.Stack
+                      key={r}
+                      direction="row"
+                      align="center"
+                      gap={4}
+                      layout={{ px: 8, py: 3, surface: 'subtle', border: 'all', radius: 'md' }}
+                    >
+                      <S.Text variant="mono" size="xs">
+                        {r}
+                      </S.Text>
+                      {!readOnly && extDriver.manageEtcdRbac && (
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
+                          title={`Delete role ${r}`}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await extDriver.manageEtcdRbac!('role_delete', r);
+                              await loadRbac();
+                            } catch (err) {
+                              onNotify('error', err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <Icon name="x" size={11} />
+                        </S.Button>
+                      )}
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+                {!readOnly && extDriver.manageEtcdRbac && (
+                  <S.Stack direction="row" align="center" gap={6} wrap>
+                    <S.Input
+                      size="xs"
+                      placeholder="role name"
+                      value={rbacNewRole}
+                      onChange={setRbacNewRole}
+                      layout={{ width: 180 }}
+                    />
+                    <S.Button
+                      variant="primary"
+                      size="xs"
+                      disabled={busy || !rbacNewRole.trim()}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await extDriver.manageEtcdRbac!('role_add', rbacNewRole.trim());
+                          setRbacNewRole('');
+                          await loadRbac();
+                        } catch (err) {
+                          onNotify('error', err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      {'Add Role'}
+                    </S.Button>
+                  </S.Stack>
+                )}
+              </S.Stack>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'services' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Services (${services.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadServices()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>Service</th>
-                <th>Namespace / Group</th>
-                <th>Tags</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {services.map((s) => (
-                <tr key={`${s.group ?? ''}:${s.name}`}>
-                  <td className="ndb-mono"><strong>{s.name}</strong></td>
-                  <td className="ndb-mono ndb-muted">{[s.namespace, s.group].filter(Boolean).join(' / ') || '—'}</td>
-                  <td className="ndb-mono">{(s.tags ?? []).join(', ') || '—'}</td>
-                  <td className="ndb-mono">{s.status || 'active'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Services"
+              count={services.length}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadServices()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Table
+                compact
+                striped
+                columns={[
+                  { key: 'name', label: 'Service' },
+                  { key: 'scope', label: 'Namespace / Group' },
+                  { key: 'tags', label: 'Tags' },
+                  { key: 'status', label: 'Status' },
+                ]}
+                rows={services.map((s) => ({
+                  name: s.name,
+                  scope: [s.namespace, s.group].filter(Boolean).join(' / ') || '—',
+                  tags: (s.tags ?? []).join(', ') || '—',
+                  status: s.status || 'active',
+                }))}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'health' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Consul Health Checks (${healthChecks.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadHealthChecks()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>Check</th>
-                <th>Status</th>
-                <th>Service</th>
-                <th>Node</th>
-                <th>Output</th>
-              </tr>
-            </thead>
-            <tbody>
-              {healthChecks.map((c) => (
-                <tr key={`${c.node}:${c.checkId}`}>
-                  <td className="ndb-mono"><strong>{c.name}</strong></td>
-                  <td>
-                    <span className={`ndb-tag ndb-mono ${c.status === 'passing' ? 'ndb-tag-ok' : c.status === 'warning' ? 'ndb-tag-warn' : 'ndb-tag-danger'}`}>
-                      {c.status}
-                    </span>
-                  </td>
-                  <td className="ndb-mono">{c.serviceName || '—'}</td>
-                  <td className="ndb-mono">{c.node}</td>
-                  <td className="ndb-mono ndb-muted">{c.output || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Consul Health Checks"
+              count={healthChecks.length}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadHealthChecks()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Stack direction="col">
+                <S.Stack
+                  direction="row"
+                  align="center"
+                  gap={8}
+                  layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                >
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 100 }}>
+                    {'Check'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 90 }}>
+                    {'Status'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 90 }}>
+                    {'Service'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 90 }}>
+                    {'Node'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 3, minWidth: 120 }}>
+                    {'Output'}
+                  </S.Text>
+                </S.Stack>
+                {healthChecks.map((c) => (
+                  <S.Stack
+                    key={`${c.node}:${c.checkId}`}
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, border: 'bottom' }}
+                  >
+                    <S.Text variant="mono" size="xs" weight="semibold" truncate layout={{ flex: 2, minWidth: 100 }}>
+                      {c.name}
+                    </S.Text>
+                    <S.Box layout={{ width: 90 }}>
+                      <S.Badge
+                        tone={
+                          c.status === 'passing'
+                            ? 'success'
+                            : c.status === 'warning'
+                              ? 'warning'
+                              : 'danger'
+                        }
+                        variant="soft"
+                        size="xs"
+                      >
+                        {c.status}
+                      </S.Badge>
+                    </S.Box>
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 90 }}>
+                      {c.serviceName || '—'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 90 }}>
+                      {c.node}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 3, minWidth: 120 }}>
+                      {c.output || '—'}
+                    </S.Text>
+                  </S.Stack>
+                ))}
+                {healthChecks.length === 0 && (
+                  <S.Box layout={{ p: 16 }}>
+                    <S.Text variant="caption" tone="muted" size="sm">
+                      {'No health checks reported.'}
+                    </S.Text>
+                  </S.Box>
+                )}
+              </S.Stack>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'sessions' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Consul Sessions (${sessions.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadSessions()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Node</th>
-                <th>Behavior</th>
-                <th>TTL</th>
-                {!readOnly && extDriver.destroyConsulSession && <th>Action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {sessions.map((s) => (
-                <tr key={s.id}>
-                  <td className="ndb-mono">{s.id}</td>
-                  <td className="ndb-mono">{s.name || '—'}</td>
-                  <td className="ndb-mono">{s.node || '—'}</td>
-                  <td className="ndb-mono">{s.behavior || '—'}</td>
-                  <td className="ndb-mono">{s.ttl || '—'}</td>
-                  {!readOnly && extDriver.destroyConsulSession && (
-                    <td>
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                        disabled={busy}
-                        onClick={async () => {
-                          await extDriver.destroyConsulSession!(s.id);
-                          onNotify('success', `Destroyed session ${s.id}`);
-                          await loadSessions();
-                        }}
-                      >
-                        {'Destroy'}
-                      </button>
-                    </td>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Consul Sessions"
+              count={sessions.length}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadSessions()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Stack direction="col">
+                <S.Stack
+                  direction="row"
+                  align="center"
+                  gap={8}
+                  layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                >
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 110 }}>
+                    {'ID'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 90 }}>
+                    {'Name'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 90 }}>
+                    {'Node'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 90 }}>
+                    {'Behavior'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 70 }}>
+                    {'TTL'}
+                  </S.Text>
+                  {canDestroySession && (
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 80 }}>
+                      {'Action'}
+                    </S.Text>
                   )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                </S.Stack>
+                {sessions.map((s) => (
+                  <S.Stack
+                    key={s.id}
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, border: 'bottom' }}
+                  >
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 2, minWidth: 110 }}>
+                      {s.id}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 90 }}>
+                      {s.name || '—'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 90 }}>
+                      {s.node || '—'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" layout={{ width: 90 }}>
+                      {s.behavior || '—'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" layout={{ width: 70 }}>
+                      {s.ttl || '—'}
+                    </S.Text>
+                    {canDestroySession && (
+                      <S.Box layout={{ width: 80 }}>
+                        <S.Button
+                          variant="destructive"
+                          size="xs"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await extDriver.destroyConsulSession!(s.id);
+                              onNotify('success', `Destroyed session ${s.id}`);
+                              await loadSessions();
+                            } catch (err) {
+                              onNotify('error', err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {'Destroy'}
+                        </S.Button>
+                      </S.Box>
+                    )}
+                  </S.Stack>
+                ))}
+                {sessions.length === 0 && (
+                  <S.Box layout={{ p: 16 }}>
+                    <S.Text variant="caption" tone="muted" size="sm">
+                      {'No active sessions.'}
+                    </S.Text>
+                  </S.Box>
+                )}
+              </S.Stack>
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'acl' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{'Consul ACL & Cluster Overview'}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadAclOverview()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          {aclOverview?.note && <p className="ndb-text-amber">{aclOverview.note}</p>}
-          <pre className="ndb-code-pre ndb-mono">
-            {JSON.stringify({ clusterStatus, acl: aclOverview }, null, 2)}
-          </pre>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Consul ACL & Cluster Overview"
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadAclOverview()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            {aclOverview?.note && (
+              <StatusBanner tone="warning" message={aclOverview.note} />
+            )}
+            <CodeBlock
+              code={JSON.stringify({ clusterStatus, acl: aclOverview }, null, 2)}
+              maxHeight={420}
+            />
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'history' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>
-              {tab.selectedEntry
-                ? `Config History & Diff: ${tab.selectedEntry.key}`
-                : 'Select a config in Keys tab first to view history'}
-            </strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy || !tab.selectedEntry} onClick={() => void loadConfigHistory()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          {historyEntries.length > 0 && (
-            <table className="ndb-table" style={{ marginBottom: '10px' }}>
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Op</th>
-                  <th>Updated</th>
-                  <th>MD5</th>
-                  <th>Diff</th>
-                </tr>
-              </thead>
-              <tbody>
-                {historyEntries.map((h) => (
-                  <tr key={h.id}>
-                    <td className="ndb-mono">{h.id}</td>
-                    <td className="ndb-mono">{h.opType || '—'}</td>
-                    <td className="ndb-mono ndb-muted">{h.updatedAt || '—'}</td>
-                    <td className="ndb-mono ndb-muted">{h.md5 || '—'}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className={`ndb-btn ndb-btn-xs ${diffHistoryId === h.id ? 'ndb-btn-primary' : 'ndb-btn-ghost'}`}
-                        onClick={() => setDiffHistoryId(h.id)}
-                      >
-                        {'Compare'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {diffLines.length > 0 && (
-            <pre className="ndb-code-pre ndb-mono">
-              {diffLines
-                .map((l) => `${l.kind === 'add' ? '+' : l.kind === 'remove' ? '-' : ' '} ${l.text}`)
-                .join('\n')}
-            </pre>
-          )}
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title={
+                tab.selectedEntry
+                  ? `Config History & Diff: ${tab.selectedEntry.key}`
+                  : 'Select a config in Keys tab first to view history'
+              }
+              actions={
+                <S.Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={busy || !tab.selectedEntry}
+                  onClick={() => void loadConfigHistory()}
+                >
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            {historyEntries.length > 0 && (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col">
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                  >
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1, minWidth: 80 }}>
+                      {'ID'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 70 }}>
+                      {'Op'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 120 }}>
+                      {'Updated'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 120 }}>
+                      {'MD5'}
+                    </S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 88 }}>
+                      {'Diff'}
+                    </S.Text>
+                  </S.Stack>
+                  {historyEntries.map((h) => (
+                    <S.Stack
+                      key={h.id}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 7, border: 'bottom' }}
+                    >
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 1, minWidth: 80 }}>
+                        {h.id}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" layout={{ width: 70 }}>
+                        {h.opType || '—'}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 2, minWidth: 120 }}>
+                        {h.updatedAt || '—'}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" tone="muted" truncate layout={{ flex: 2, minWidth: 120 }}>
+                        {h.md5 || '—'}
+                      </S.Text>
+                      <S.Box layout={{ width: 88 }}>
+                        <S.Button
+                          variant={diffHistoryId === h.id ? 'primary' : 'ghost'}
+                          size="xs"
+                          onClick={() => setDiffHistoryId(h.id)}
+                        >
+                          {'Compare'}
+                        </S.Button>
+                      </S.Box>
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.Box>
+            )}
+            {diffLines.length > 0 && (
+              <CodeBlock
+                code={diffLines
+                  .map((l) => `${l.kind === 'add' ? '+' : l.kind === 'remove' ? '-' : ' '} ${l.text}`)
+                  .join('\n')}
+                maxHeight={340}
+              />
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'search_replace' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px', gap: '6px' }}>
-            <input
-              type="text"
-              className="ndb-mono ndb-input-compact"
-              placeholder="Find in config content..."
-              value={contentFind}
-              onChange={(e) => setContentFind(e.currentTarget.value)}
-            />
-            <input
-              type="text"
-              className="ndb-mono ndb-input-compact"
-              placeholder="Replace with..."
-              value={contentReplace}
-              onChange={(e) => setContentReplace(e.currentTarget.value)}
-            />
-            <span className="ndb-tag ndb-mono">{`${contentSearchMatches.length} matched`}</span>
-            {!readOnly && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                disabled={busy || !contentFind.trim() || contentSearchMatches.length === 0}
-                onClick={() => void handleNacosReplaceAll()}
-              >
-                {'Replace All'}
-              </button>
-            )}
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>Data ID</th>
-                <th>Group</th>
-                <th>Preview</th>
-              </tr>
-            </thead>
-            <tbody>
-              {contentSearchMatches.map((m) => (
-                <tr key={`${m.group ?? ''}:${m.key}`}>
-                  <td className="ndb-mono"><strong>{m.key}</strong></td>
-                  <td className="ndb-mono">{m.group || 'DEFAULT_GROUP'}</td>
-                  <td className="ndb-mono ndb-muted">{m.value.slice(0, 120)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <S.Stack direction="row" align="center" gap={6} wrap>
+              <S.Input
+                size="xs"
+                placeholder="Find in config content..."
+                value={contentFind}
+                onChange={setContentFind}
+                layout={{ width: 220 }}
+              />
+              <S.Input
+                size="xs"
+                placeholder="Replace with..."
+                value={contentReplace}
+                onChange={setContentReplace}
+                layout={{ width: 220 }}
+              />
+              <S.Badge tone="primary" variant="soft" size="xs">
+                {`${contentSearchMatches.length} matched`}
+              </S.Badge>
+              {!readOnly && (
+                <S.Button
+                  variant="primary"
+                  size="xs"
+                  disabled={busy || !contentFind.trim() || contentSearchMatches.length === 0}
+                  onClick={() => void handleNacosReplaceAll()}
+                >
+                  {'Replace All'}
+                </S.Button>
+              )}
+            </S.Stack>
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Table
+                compact
+                striped
+                columns={[
+                  { key: 'key', label: 'Data ID' },
+                  { key: 'group', label: 'Group' },
+                  { key: 'preview', label: 'Preview' },
+                ]}
+                rows={contentSearchMatches.map((m) => ({
+                  key: m.key,
+                  group: m.group || 'DEFAULT_GROUP',
+                  preview: m.value.slice(0, 120),
+                }))}
+              />
+            </S.Box>
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
       {subTab === 'namespaces' && (
-        <div className="ndb-structure-scroll">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Nacos Namespaces (${namespaces.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-xs" disabled={busy} onClick={() => void loadNamespaces()}>
-              {t('Refresh')}
-            </button>
-          </div>
-          <table className="ndb-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Configs</th>
-                {!readOnly && extDriver.deleteNamespace && <th>Action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {namespaces.map((ns) => (
-                <tr key={ns.id || 'public'}>
-                  <td className="ndb-mono">{ns.id || '(public)'}</td>
-                  <td className="ndb-mono"><strong>{ns.name}</strong></td>
-                  <td className="ndb-mono">{ns.count ?? '—'}</td>
-                  {!readOnly && extDriver.deleteNamespace && (
-                    <td>
-                      {ns.id && (
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                          disabled={busy}
-                          onClick={async () => {
-                            await extDriver.deleteNamespace!(ns.id);
-                            onNotify('success', `Deleted namespace ${ns.name}`);
-                            await loadNamespaces();
-                          }}
-                        >
-                          {'Delete'}
-                        </button>
-                      )}
-                    </td>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+            <SectionHeader
+              title="Nacos Namespaces"
+              count={namespaces.length}
+              actions={
+                <S.Button variant="secondary" size="xs" disabled={busy} onClick={() => void loadNamespaces()}>
+                  {t('Refresh')}
+                </S.Button>
+              }
+            />
+            <S.Box surface="card" border="all" radius="md" overflow="hidden">
+              <S.Stack direction="col">
+                <S.Stack
+                  direction="row"
+                  align="center"
+                  gap={8}
+                  layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                >
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 110 }}>
+                    {'ID'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2, minWidth: 110 }}>
+                    {'Name'}
+                  </S.Text>
+                  <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 80 }}>
+                    {'Configs'}
+                  </S.Text>
+                  {canDeleteNamespace && (
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 80 }}>
+                      {'Action'}
+                    </S.Text>
                   )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!readOnly && extDriver.createNamespace && (
-            <div className="ndb-inline-row" style={{ marginTop: '10px', gap: '6px' }}>
-              <input type="text" className="ndb-mono ndb-input-compact" placeholder="namespaceId" value={newNsId} onChange={(e) => setNewNsId(e.currentTarget.value)} />
-              <input type="text" className="ndb-mono ndb-input-compact" placeholder="display name" value={newNsName} onChange={(e) => setNewNsName(e.currentTarget.value)} />
-              <input type="text" className="ndb-mono ndb-input-compact" placeholder="description" value={newNsDesc} onChange={(e) => setNewNsDesc(e.currentTarget.value)} />
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-xs"
-                disabled={busy || !newNsName.trim()}
-                onClick={async () => {
-                  await extDriver.createNamespace!(newNsId.trim(), newNsName.trim(), newNsDesc.trim());
-                  setNewNsId('');
-                  setNewNsName('');
-                  setNewNsDesc('');
-                  onNotify('success', 'Created namespace');
-                  await loadNamespaces();
-                }}
-              >
-                {'Create Namespace'}
-              </button>
-            </div>
-          )}
-        </div>
+                </S.Stack>
+                {namespaces.map((ns) => (
+                  <S.Stack
+                    key={ns.id || 'public'}
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, border: 'bottom' }}
+                  >
+                    <S.Text variant="mono" size="xs" truncate layout={{ flex: 2, minWidth: 110 }}>
+                      {ns.id || '(public)'}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" weight="semibold" truncate layout={{ flex: 2, minWidth: 110 }}>
+                      {ns.name}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" layout={{ width: 80 }}>
+                      {ns.count !== undefined ? String(ns.count) : '—'}
+                    </S.Text>
+                    {canDeleteNamespace && (
+                      <S.Box layout={{ width: 80 }}>
+                        {ns.id && (
+                          <S.Button
+                            variant="destructive"
+                            size="xs"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                await extDriver.deleteNamespace!(ns.id);
+                                onNotify('success', `Deleted namespace ${ns.name}`);
+                                await loadNamespaces();
+                              } catch (err) {
+                                onNotify('error', err instanceof Error ? err.message : String(err));
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            {'Delete'}
+                          </S.Button>
+                        )}
+                      </S.Box>
+                    )}
+                  </S.Stack>
+                ))}
+              </S.Stack>
+            </S.Box>
+
+            {!readOnly && extDriver.createNamespace && (
+              <S.Stack direction="row" align="center" gap={6} wrap>
+                <S.Input
+                  size="xs"
+                  placeholder="namespaceId"
+                  value={newNsId}
+                  onChange={setNewNsId}
+                  layout={{ width: 150 }}
+                />
+                <S.Input
+                  size="xs"
+                  placeholder="display name"
+                  value={newNsName}
+                  onChange={setNewNsName}
+                  layout={{ width: 160 }}
+                />
+                <S.Input
+                  size="xs"
+                  placeholder="description"
+                  value={newNsDesc}
+                  onChange={setNewNsDesc}
+                  layout={{ flex: 1, minWidth: 160 }}
+                />
+                <S.Button
+                  variant="primary"
+                  size="xs"
+                  disabled={busy || !newNsName.trim()}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await extDriver.createNamespace!(newNsId.trim(), newNsName.trim(), newNsDesc.trim());
+                      setNewNsId('');
+                      setNewNsName('');
+                      setNewNsDesc('');
+                      onNotify('success', 'Created namespace');
+                      await loadNamespaces();
+                    } catch (err) {
+                      onNotify('error', err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  {'Create Namespace'}
+                </S.Button>
+              </S.Stack>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       )}
 
-      <div className="ndb-result-strip ndb-mono">
-        <span>{`${tab.entries.length} keys`}</span>
-        <span className="ndb-spacer" />
-        <span className="ndb-muted">{driver.serverVersion}</span>
-      </div>
-    </div>
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={10}
+        layout={{
+          px: 12,
+          py: 5,
+          flexShrink: 0,
+          surface: 'subtle',
+          border: 'top',
+        }}
+      >
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.entries.length} keys`}
+        </S.Text>
+        <Spacer />
+        <S.Text variant="mono" size="xs" tone="muted">
+          {driver.serverVersion ?? ''}
+        </S.Text>
+      </S.Stack>
+    </S.Stack>
   );
 }

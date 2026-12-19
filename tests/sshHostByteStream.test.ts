@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from './_semanticTestHelper';
 import type { PluginByteConnection, PluginContext, PluginNetworkClient } from '@netcatty/plugin-sdk';
 import {
   canonicalHostStreamEndpoint,
@@ -223,15 +223,15 @@ test('RedisWorkbench renders SSH host byte-stream controls when SSH host and fea
       connectViaHost: async () => { connectCalls++; throw new Error('must not auto-connect'); },
     },
   } as unknown as PluginContext;
-  const html = renderToStaticMarkup(React.createElement(RedisWorkbench, {
+  const tree = renderSemantic(React.createElement(RedisWorkbench, {
     context,
     declaredEndpoints: [],
     selectedHost: validSshHost,
   }));
   assert.equal(connectCalls, 0);
-  assert.match(html, /Connect Redis via SSH/);
-  assert.match(html, /tcp:\/\/127\.0\.0\.1:6379/);
-  assert.match(html, /Prod Jumpbox/);
+  assert.match(tree.text, /Connect Redis via SSH/);
+  assert.match(tree.text, /tcp:\/\/127\.0\.0\.1:6379/);
+  assert.match(tree.text, /Prod Jumpbox/);
 });
 
 test('Redis workbench controller connects over SSH host byte stream and cleans up on disconnect', async () => {
@@ -375,25 +375,25 @@ test('SshHostDatabasePanel renders unavailable notice when feature is disabled a
     enabledFeatures: new Set(['network.byte-streams']),
     network: { connectViaHost: async () => { called++; throw new Error('no'); } },
   } as unknown as PluginContext;
-  const disabledHtml = renderToStaticMarkup(React.createElement(SshHostDatabasePanel, {
+  const disabledTree = renderSemantic(React.createElement(SshHostDatabasePanel, {
     context: disabledCtx,
     selectedHost: validSshHost,
     t,
   }));
   assert.equal(called, 0);
-  assert.match(disabledHtml, /has not enabled network\.host-byte-streams/);
+  assert.match(disabledTree.text, /has not enabled network\.host-byte-streams/);
 
   const enabledCtx = {
     environment: { locale: 'zh-CN', theme: 'dark' },
     enabledFeatures: new Set(['network.byte-streams', 'network.host-byte-streams']),
     network: { connectViaHost: async () => { called++; throw new Error('no'); } },
   } as unknown as PluginContext;
-  const enabledHtml = renderToStaticMarkup(React.createElement(SshHostDatabasePanel, {
+  const enabledTree = renderSemantic(React.createElement(SshHostDatabasePanel, {
     context: enabledCtx,
     selectedHost: validSshHost,
     t: translator('zh-CN'),
   }));
   assert.equal(called, 0);
-  assert.match(enabledHtml, /通过 SSH 连接数据库/);
-  assert.match(enabledHtml, /type="password"/);
+  assert.match(enabledTree.text, /通过 SSH 连接数据库/);
+  assert.ok(enabledTree.findAll('Input').some((i) => i.props.type === 'password'));
 });

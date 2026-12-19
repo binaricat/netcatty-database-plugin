@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, Spacer } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import {serialPreview} from './schemaPreviewQueue';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
@@ -45,13 +47,55 @@ export function AddColumn({context,handleId,schema,onApplied,onClose,onBusyChang
  const zh=context.environment?.locale?.toLowerCase().startsWith('zh'),tr=(en:string,cn:string)=>zh?cn:en;
  const locked=state.busy==='apply'||state.done;
  const notices:Record<string,string>={cancelled:tr('Preview cancelled; no ALTER submitted.','预览已取消，未提交 ALTER。'),'review-ready':tr('Review the exact SQL, then confirm once.','请审阅完整 SQL，再确认一次。'),done:tr('Column added. Schema refreshed and prior query results invalidated.','列已添加，结构已刷新，旧查询结果已失效。'),refresh:tr('Column added, but refresh failed. Reopen the schema browser.','列已添加，但刷新失败。请重新打开结构浏览器。'),failed:tr('Operation failed. Prepare a new preview before retrying.','操作失败，请重新预览后再试。')};
- return <section className="create-table" aria-label={tr('Add SQLite column','添加 SQLite 列')}>
- <header className="results-heading create-table-header"><div className="create-table-intro"><h2>{tr('Add column','添加列')}</h2><p className="hint">{tr('Disposable SQLite only. One nullable column; existing rows receive NULL. No defaults or constraints.','仅临时 SQLite：添加一个可空列，原有行填 NULL。不含默认值或约束。')}</p></div><button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>{state.done?tr('Close','关闭'):tr('Cancel','取消')}</button></header>
- {!state.done && <><div className="create-table-column"><label className="create-table-column-name">{tr('Table','表')}<select aria-label={tr('Alter table','修改表')} disabled={locked} value={state.draft.table} onChange={e=>controller.edit({table:e.currentTarget.value})}>{schema.tables.filter(t=>t.kind==='table').map(t=><option key={t.name} value={t.name}>{t.name}</option>)}</select></label>
- <label className="create-table-column-name">{tr('Column name','列名')}<input aria-label={tr('Added column name','新增列名')} disabled={locked} maxLength={128} value={state.draft.name} onChange={e=>controller.edit({name:e.currentTarget.value})}/></label>
- <label className="create-table-column-type">{tr('Type','类型')}<select aria-label={tr('Added column type','新增列类型')} disabled={locked} value={state.draft.type} onChange={e=>controller.edit({type:e.currentTarget.value as AddColumnDraft['type']})}>{SQLITE_TABLE_TYPES.map(type=><option key={type} value={type}>{type}</option>)}</select></label></div>
- <div className="results-heading create-table-actions"><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.draft.name.trim()||!state.draft.table} onClick={()=>void controller.preview()}>{tr('Preview ALTER TABLE','预览 ALTER TABLE')}</button><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>{tr('Confirm add column','确认添加列')}</button></div></>}
- {!state.done && state.review && <section className="create-table-review"><p className="hint">{state.review?tr(`Schema revision ${state.review.schemaRevision}; edits invalidate this review.`,`结构版本 ${state.review.schemaRevision}；修改表单将使预览失效。`):tr('Preview does not change the table. Confirm only after reviewing SQL.','预览不会修改表，请审阅 SQL 后再确认。')}</p><SqlPreview label={tr('Reviewed ALTER TABLE SQL','待确认的 ALTER TABLE SQL')} sql={state.review.sql}/></section>}
- <p role="status" className="create-table-status">{state.notice?(notices[state.notice]??addColumnErrorText(state.notice,Boolean(zh))):''}</p>
- </section>;
+ const tableOptions=schema.tables.filter(t=>t.kind==='table').map(t=>({value:t.name,label:t.name}));
+ const typeOptions=SQLITE_TABLE_TYPES.map(type=>({value:type,label:type}));
+ const statusText=state.notice?(notices[state.notice]??addColumnErrorText(state.notice,Boolean(zh))):'';
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="row" align="start" gap={8}>
+    <S.Stack direction="col" gap={2} layout={{flex:1,minWidth:0}}>
+     <S.Text variant="h2" size="md" weight="semibold">{tr('Add column','添加列')}</S.Text>
+     <S.Text variant="caption" tone="muted" size="xs">{tr('Disposable SQLite only. One nullable column; existing rows receive NULL. No defaults or constraints.','仅临时 SQLite：添加一个可空列，原有行填 NULL。不含默认值或约束。')}</S.Text>
+    </S.Stack>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>
+     {state.done?tr('Close','关闭'):tr('Cancel','取消')}
+    </S.Button>
+   </S.Stack>
+   {!state.done && (
+    <S.Stack direction="col" gap={10}>
+     <S.Stack direction="row" align="end" gap={8} wrap>
+      <FormField label={tr('Table','表')} flex={1}>
+       <S.Select size="sm" disabled={locked} value={state.draft.table} options={tableOptions} onChange={value=>controller.edit({table:value})}/>
+      </FormField>
+      <FormField label={tr('Column name','列名')} flex={1}>
+       <S.Input size="sm" disabled={locked} value={state.draft.name} onChange={value=>controller.edit({name:value.slice(0,128)})}/>
+      </FormField>
+      <FormField label={tr('Type','类型')} width={140}>
+       <S.Select size="sm" disabled={locked} value={state.draft.type} options={typeOptions} onChange={value=>controller.edit({type:value as AddColumnDraft['type']})}/>
+      </FormField>
+     </S.Stack>
+     <S.Stack direction="row" align="center" gap={6}>
+      <S.Button variant="secondary" size="xs" disabled={locked||state.busy!=='idle'||!state.draft.name.trim()||!state.draft.table} onClick={()=>void controller.preview()}>
+       {tr('Preview ALTER TABLE','预览 ALTER TABLE')}
+      </S.Button>
+      <S.Button variant="primary" size="xs" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>
+       {tr('Confirm add column','确认添加列')}
+      </S.Button>
+     </S.Stack>
+    </S.Stack>
+   )}
+   {!state.done && state.review && (
+    <S.Card padding={10}>
+     <S.Stack direction="col" gap={8}>
+      <S.Text variant="caption" tone="muted" size="xs">
+       {tr(`Schema revision ${state.review.schemaRevision}; edits invalidate this review.`,`结构版本 ${state.review.schemaRevision}；修改表单将使预览失效。`)}
+      </S.Text>
+      <SqlPreview label={tr('Reviewed ALTER TABLE SQL','待确认的 ALTER TABLE SQL')} sql={state.review.sql}/>
+     </S.Stack>
+    </S.Card>
+   )}
+   {statusText ? <S.Text variant="caption" tone="muted" size="xs">{statusText}</S.Text> : null}
+  </S.Stack>
+ );
 }

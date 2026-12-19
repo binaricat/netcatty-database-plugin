@@ -4,11 +4,9 @@
  * Features: Users/Roles list, Grants viewer, Create/Alter/Lock/Drop/Grant-Revoke with Monaco SQL Preview.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  PluginCodeEditor,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import type { DatabaseUserSummary, RelationalDriver } from '../../drivers/types';
 import {
@@ -24,6 +22,7 @@ import {
   resolveUserAdminProfile,
   type UserPrivilegeScope,
 } from '../../sql/userAdmin';
+import { FormField, SectionHeader, Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import { engineToMonacoLanguage, isRelationalDriver } from '../sessionManager';
 import type { ActiveSession } from '../types';
 
@@ -300,377 +299,510 @@ export function UserAdminTab({
     );
   }, [users, filter]);
 
+  const scopeOptions = useMemo(
+    () => (profile ? profile.scopes.map((sc) => ({ value: sc, label: sc.toUpperCase() })) : []),
+    [profile],
+  );
+
   if (!profile) {
     return (
-      <div className="ndb-tab-pane" style={{ padding: 24 }}>
-        <div className="ndb-section-box" style={{ maxWidth: 540 }}>
-          <div className="ndb-inline-row" style={{ gap: 8, marginBottom: 8 }}>
-            <Icon name="shield" />
-            <strong>{t('User & Role Administration')}</strong>
-          </div>
-          <p className="ndb-muted">
-            {t('User and role administration is supported for PostgreSQL, MySQL, MariaDB, TiDB, OceanBase, and SQL Server.')}
-          </p>
-        </div>
-      </div>
+      <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background', p: 24 }}>
+        <S.Card padding={16} layout={{ maxWidth: 540 }}>
+          <S.Stack direction="col" gap={8}>
+            <S.Stack direction="row" align="center" gap={8}>
+              <Icon name="shield" size={16} />
+              <S.Text variant="h3" size="md" weight="semibold">
+                {t('User & Role Administration')}
+              </S.Text>
+            </S.Stack>
+            <S.Text variant="body" tone="muted" size="sm">
+              {t('User and role administration is supported for PostgreSQL, MySQL, MariaDB, TiDB, OceanBase, and SQL Server.')}
+            </S.Text>
+          </S.Stack>
+        </S.Card>
+      </S.Stack>
     );
   }
 
   return (
-    <div className="ndb-tab-pane">
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
       {/* Toolbar */}
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <strong style={{ fontSize: 13 }}>{t('Users & Roles')}</strong>
-        <span className="ndb-tag ndb-mono">{profile.dialect}</span>
-        {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-        <div className="ndb-spacer" />
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-primary ndb-btn-xs"
+      <Toolbar>
+        <S.Text variant="h3" size="sm" weight="semibold">
+          {t('Users & Roles')}
+        </S.Text>
+        <S.Badge tone="muted" variant="soft" size="xs">
+          {profile.dialect}
+        </S.Badge>
+        {readOnly && (
+          <S.Badge tone="warning" variant="soft" size="xs">
+            {t('Read-Only')}
+          </S.Badge>
+        )}
+        <Spacer />
+        <S.Button
+          variant="primary"
+          size="xs"
           disabled={readOnly}
           onClick={() => {
             setConfirmDropSql(null);
             setMode('create');
           }}
         >
-          <Icon name="plus" />
-          {t('New User / Role')}
-        </button>
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-secondary ndb-btn-xs"
+          {`+ ${t('New User / Role')}`}
+        </S.Button>
+        <S.Button
+          variant="secondary"
+          size="xs"
           disabled={loadingUsers}
           onClick={() => void loadUsers()}
         >
-          <Icon name={loadingUsers ? 'loader' : 'refresh'} />
+          <Icon name={loadingUsers ? 'loader' : 'refresh'} size={12} />
           {t('Refresh')}
-        </button>
-      </div>
+        </S.Button>
+      </Toolbar>
 
       {error && (
-        <div className="ndb-banner ndb-banner-error ndb-banner-inline" role="alert">
-          <Icon name="alert-circle" />
-          <span>{error}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="danger" icon="alert-circle" message={error} />
+        </S.Box>
       )}
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      <S.Stack direction="row" layout={{ flex: 1, minHeight: 0 }}>
         {/* Left Sidebar: Principal List */}
-        <aside
-          style={{
+        <S.Stack
+          direction="col"
+          layout={{
             width: 260,
             flexShrink: 0,
-            borderRight: '1px solid var(--plugin-hairline)',
-            display: 'flex',
-            flexDirection: 'column',
+            border: 'right',
+            surface: 'subtle',
             minHeight: 0,
           }}
         >
-          <div style={{ padding: 10, borderBottom: '1px solid var(--plugin-hairline)' }}>
-            <input
-              type="text"
-              className="ndb-input-sm"
-              style={{ width: '100%' }}
+          <S.Box border="bottom" layout={{ p: 10, flexShrink: 0 }}>
+            <S.Input
+              type="search"
+              size="xs"
               placeholder={t('Filter users / roles...')}
               value={filter}
-              onChange={(e) => setFilter(e.currentTarget.value)}
+              onChange={setFilter}
+              layout={{ width: '100%' }}
             />
-          </div>
-          <div style={{ flex: 1, overflowY: 'auto', padding: 6 }}>
-            {filteredUsers.map((u) => {
-              const k = userKey(u);
-              const active = k === selectedKey;
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => {
-                    setSelectedKey(k);
-                    setConfirmDropSql(null);
-                    if (mode === 'create') setMode('grants');
-                  }}
-                  style={{
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '8px 10px',
-                    border: 'none',
-                    borderRadius: 'var(--plugin-radius-sm)',
-                    background: active ? 'var(--plugin-surface-hover)' : 'transparent',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 3,
-                  }}
-                >
-                  <div className="ndb-inline-row" style={{ gap: 6 }}>
-                    <span className="ndb-mono ndb-truncate" style={{ fontWeight: active ? 600 : 500 }}>
-                      {k}
-                    </span>
-                    <div className="ndb-spacer" />
-                    {u.isSuperuser && <span className="ndb-tag ndb-tag-warn">SU</span>}
-                    {u.locked && <span className="ndb-tag ndb-tag-danger">LOCKED</span>}
-                  </div>
-                  <div className="ndb-muted ndb-mono" style={{ fontSize: 11 }}>
-                    {[
-                      u.canLogin === false ? 'NOLOGIN' : 'LOGIN',
-                      u.authPlugin || '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                </button>
-              );
-            })}
-            {filteredUsers.length === 0 && (
-              <div className="ndb-muted" style={{ padding: 16, textAlign: 'center', fontSize: 12 }}>
-                {loadingUsers ? t('Loading...') : t('No users found.')}
-              </div>
-            )}
-          </div>
-        </aside>
+          </S.Box>
+
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={4} layout={{ p: 6 }}>
+              {filteredUsers.map((u) => {
+                const k = userKey(u);
+                const active = k === selectedKey;
+                const meta = [
+                  u.canLogin === false ? 'NOLOGIN' : 'LOGIN',
+                  u.authPlugin || '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <S.Card
+                    key={k}
+                    padding={8}
+                    interactive
+                    selected={active}
+                    onClick={() => {
+                      setSelectedKey(k);
+                      setConfirmDropSql(null);
+                      if (mode === 'create') setMode('grants');
+                    }}
+                  >
+                    <S.Stack direction="col" gap={3}>
+                      <S.Stack direction="row" align="center" gap={6}>
+                        <S.Text
+                          variant="mono"
+                          size="xs"
+                          weight={active ? 'semibold' : 'medium'}
+                          truncate
+                          layout={{ flex: 1, minWidth: 0 }}
+                        >
+                          {k}
+                        </S.Text>
+                        {u.isSuperuser && (
+                          <S.Badge tone="warning" variant="soft" size="xs">
+                            SU
+                          </S.Badge>
+                        )}
+                        {u.locked && (
+                          <S.Badge tone="danger" variant="soft" size="xs">
+                            LOCKED
+                          </S.Badge>
+                        )}
+                      </S.Stack>
+                      <S.Text variant="mono" tone="muted" size="xs" truncate>
+                        {meta}
+                      </S.Text>
+                    </S.Stack>
+                  </S.Card>
+                );
+              })}
+
+              {filteredUsers.length === 0 && (
+                <S.Stack direction="row" align="center" justify="center" layout={{ p: 16 }}>
+                  <S.Text variant="caption" tone="muted" size="xs">
+                    {loadingUsers ? t('Loading...') : t('No users found.')}
+                  </S.Text>
+                </S.Stack>
+              )}
+            </S.Stack>
+          </S.ScrollArea>
+        </S.Stack>
 
         {/* Right Detail Panel */}
-        <section style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div className="ndb-toolbar ndb-sub-toolbar ndb-toolbar-wrap">
-            <div className="ndb-segmented">
-              <button type="button" className={mode === 'grants' ? 'is-active' : ''} onClick={() => { setConfirmDropSql(null); setMode('grants'); }}>
-                {t('Grants')}
-              </button>
-              <button type="button" className={mode === 'privileges' ? 'is-active' : ''} disabled={!selectedUser} onClick={() => { setConfirmDropSql(null); setMode('privileges'); }}>
-                {t('Grant / Revoke')}
-              </button>
-              <button type="button" className={mode === 'alter' ? 'is-active' : ''} disabled={!selectedUser} onClick={() => { setConfirmDropSql(null); setMode('alter'); }}>
-                {t('Edit / Lock')}
-              </button>
-              <button type="button" className={mode === 'create' ? 'is-active' : ''} onClick={() => { setConfirmDropSql(null); setMode('create'); }}>
-                {t('Create')}
-              </button>
-            </div>
-            <div className="ndb-spacer" />
+        <S.Stack direction="col" layout={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+          <Toolbar subtle={false}>
+            <S.Tabs
+              variant="pill"
+              value={mode}
+              items={[
+                { id: 'grants', label: t('Grants') },
+                { id: 'privileges', label: t('Grant / Revoke'), disabled: !selectedUser },
+                { id: 'alter', label: t('Edit / Lock'), disabled: !selectedUser },
+                { id: 'create', label: t('Create') },
+              ]}
+              onChange={(id) => {
+                setConfirmDropSql(null);
+                setMode(id as 'grants' | 'create' | 'alter' | 'privileges');
+              }}
+            />
+            <Spacer />
             {selectedUser && mode !== 'create' && (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-danger ndb-btn-xs"
+              <S.Button
+                variant="destructive"
+                size="xs"
                 disabled={readOnly}
                 onClick={() =>
                   setConfirmDropSql(buildDropUserSql(profile.dialect, selectedUser.name, selectedUser.host))
                 }
               >
                 {t('Drop User')}
-              </button>
+              </S.Button>
             )}
-          </div>
+          </Toolbar>
 
-          <div className="ndb-structure-scroll" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {/* GRANTS VIEW */}
-            {mode === 'grants' && selectedUser && (
-              <div className="ndb-section-box" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="ndb-inline-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <strong className="ndb-mono" style={{ fontSize: 14 }}>{userKey(selectedUser)}</strong>
-                  {selectedUser.isSuperuser && <span className="ndb-tag ndb-tag-warn">SUPERUSER</span>}
-                  {selectedUser.canCreateDb && <span className="ndb-tag">CREATEDB</span>}
-                  {selectedUser.canCreateRole && <span className="ndb-tag">CREATEROLE</span>}
-                  {selectedUser.locked && <span className="ndb-tag ndb-tag-danger">LOCKED</span>}
-                  {selectedUser.roles && selectedUser.roles.length > 0 && (
-                    <span className="ndb-muted ndb-mono" style={{ fontSize: 12 }}>
-                      {`Roles: ${selectedUser.roles.join(', ')}`}
-                    </span>
-                  )}
-                </div>
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+            <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+              {/* GRANTS VIEW */}
+              {mode === 'grants' && selectedUser && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={10}>
+                    <S.Stack direction="row" align="center" gap={8} wrap>
+                      <S.Text variant="mono" size="md" weight="semibold">
+                        {userKey(selectedUser)}
+                      </S.Text>
+                      {selectedUser.isSuperuser && (
+                        <S.Badge tone="warning" variant="soft" size="xs">
+                          SUPERUSER
+                        </S.Badge>
+                      )}
+                      {selectedUser.canCreateDb && (
+                        <S.Badge tone="muted" variant="soft" size="xs">
+                          CREATEDB
+                        </S.Badge>
+                      )}
+                      {selectedUser.canCreateRole && (
+                        <S.Badge tone="muted" variant="soft" size="xs">
+                          CREATEROLE
+                        </S.Badge>
+                      )}
+                      {selectedUser.locked && (
+                        <S.Badge tone="danger" variant="soft" size="xs">
+                          LOCKED
+                        </S.Badge>
+                      )}
+                      {selectedUser.roles && selectedUser.roles.length > 0 && (
+                        <S.Text variant="mono" tone="muted" size="xs">
+                          {`Roles: ${selectedUser.roles.join(', ')}`}
+                        </S.Text>
+                      )}
+                    </S.Stack>
 
-                {loadingGrants ? (
-                  <div className="ndb-muted">{t('Loading grants...')}</div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {grants.map((line, i) => (
-                      <div
-                        key={i}
-                        className="ndb-mono"
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: 'var(--plugin-radius-sm)',
-                          background: 'var(--plugin-surface-subtle)',
-                          fontSize: 12,
-                          wordBreak: 'break-all',
-                        }}
-                      >
-                        {line}
-                      </div>
-                    ))}
-                    {grants.length === 0 && (
-                      <div className="ndb-muted">{t('No explicit grants returned.')}</div>
+                    {loadingGrants ? (
+                      <S.Text variant="caption" tone="muted" size="sm">
+                        {t('Loading grants...')}
+                      </S.Text>
+                    ) : (
+                      <S.Stack direction="col" gap={6}>
+                        {grants.map((line, i) => (
+                          <S.Box
+                            key={i}
+                            surface="subtle"
+                            border="all"
+                            radius="sm"
+                            layout={{ px: 10, py: 6 }}
+                          >
+                            <S.Text variant="mono" size="xs" selectable>
+                              {line}
+                            </S.Text>
+                          </S.Box>
+                        ))}
+                        {grants.length === 0 && (
+                          <S.Text variant="caption" tone="muted" size="sm">
+                            {t('No explicit grants returned.')}
+                          </S.Text>
+                        )}
+                      </S.Stack>
                     )}
-                  </div>
-                )}
-              </div>
-            )}
+                  </S.Stack>
+                </S.Card>
+              )}
 
-            {/* CREATE FORM */}
-            {mode === 'create' && (
-              <div className="ndb-section-box" style={{ padding: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span className="ndb-field-label">{t('Username / Role')}</span>
-                  <input className="ndb-input-sm" value={newName} onChange={(e) => setNewName(e.currentTarget.value)} placeholder="app_reader" />
-                </label>
-                {profile.supportsHost && (
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span className="ndb-field-label">{t('Host')}</span>
-                    <input className="ndb-input-sm" value={newHost} onChange={(e) => setNewHost(e.currentTarget.value)} placeholder="%" />
-                  </label>
-                )}
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span className="ndb-field-label">{t('Password')}</span>
-                  <input type="password" className="ndb-input-sm" value={newPassword} onChange={(e) => setNewPassword(e.currentTarget.value)} placeholder="••••••••" />
-                </label>
-                {profile.supportsRoleAttributes && (
-                  <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gridColumn: '1 / -1', gap: 14 }}>
-                    <label className="ndb-checkbox-row"><input type="checkbox" checked={newCanLogin} onChange={(e) => setNewCanLogin(e.currentTarget.checked)} /><span>LOGIN</span></label>
-                    <label className="ndb-checkbox-row"><input type="checkbox" checked={newCreateDb} onChange={(e) => setNewCreateDb(e.currentTarget.checked)} /><span>CREATEDB</span></label>
-                    <label className="ndb-checkbox-row"><input type="checkbox" checked={newCreateRole} onChange={(e) => setNewCreateRole(e.currentTarget.checked)} /><span>CREATEROLE</span></label>
-                    <label className="ndb-checkbox-row"><input type="checkbox" checked={newSuperuser} onChange={(e) => setNewSuperuser(e.currentTarget.checked)} /><span>SUPERUSER</span></label>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* ALTER FORM */}
-            {mode === 'alter' && selectedUser && (
-              <div className="ndb-section-box" style={{ padding: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span className="ndb-field-label">{t('New Password (optional)')}</span>
-                  <input type="password" className="ndb-input-sm" value={alterPassword} onChange={(e) => setAlterPassword(e.currentTarget.value)} placeholder="Leave blank to keep" />
-                </label>
-                {profile.supportsHost && (
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span className="ndb-field-label">{t('Rename Host')}</span>
-                    <input className="ndb-input-sm" value={alterNewHost} onChange={(e) => setAlterNewHost(e.currentTarget.value)} />
-                  </label>
-                )}
-                {profile.supportsLock && (
-                  <label className="ndb-checkbox-row" style={{ alignSelf: 'end', paddingBottom: 4 }}>
-                    <input type="checkbox" checked={alterLocked} onChange={(e) => setAlterLocked(e.currentTarget.checked)} />
-                    <span>{t('Account Locked / Disabled')}</span>
-                  </label>
-                )}
-                {profile.supportsRoleAttributes && (
-                  <div className="ndb-inline-row" style={{ gridColumn: '1 / -1', gap: 14 }}>
-                    <label className="ndb-checkbox-row"><input type="checkbox" checked={alterCanLogin} onChange={(e) => setAlterCanLogin(e.currentTarget.checked)} /><span>LOGIN</span></label>
-                    <label className="ndb-checkbox-row"><input type="checkbox" checked={alterCreateDb} onChange={(e) => setAlterCreateDb(e.currentTarget.checked)} /><span>CREATEDB</span></label>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* GRANT / REVOKE FORM */}
-            {mode === 'privileges' && selectedUser && (
-              <div className="ndb-section-box" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="ndb-inline-row ndb-toolbar-wrap" style={{ gap: 8 }}>
-                  <div className="ndb-segmented">
-                    <button type="button" className={privAction === 'grant' ? 'is-active' : ''} onClick={() => setPrivAction('grant')}>GRANT</button>
-                    <button type="button" className={privAction === 'revoke' ? 'is-active' : ''} onClick={() => setPrivAction('revoke')}>REVOKE</button>
-                  </div>
-                  <select className="ndb-select-sm" value={privScope} onChange={(e) => setPrivScope(e.currentTarget.value as UserPrivilegeScope)}>
-                    {profile.scopes.map((sc) => (
-                      <option key={sc} value={sc}>{sc.toUpperCase()}</option>
-                    ))}
-                  </select>
-                  {privScope === 'database' && (
-                    <input className="ndb-input-sm" value={privDatabase} onChange={(e) => setPrivDatabase(e.currentTarget.value)} placeholder="Database (* for all)" />
-                  )}
-                  {(privScope === 'schema' || privScope === 'table') && profile.dialect !== 'mysql' && (
-                    <input className="ndb-input-sm" value={privSchema} onChange={(e) => setPrivSchema(e.currentTarget.value)} placeholder="Schema (e.g. public)" />
-                  )}
-                  {privScope === 'table' && profile.dialect === 'mysql' && (
-                    <input className="ndb-input-sm" value={privDatabase} onChange={(e) => setPrivDatabase(e.currentTarget.value)} placeholder="Database" />
-                  )}
-                  {privScope === 'table' && (
-                    <input className="ndb-input-sm" value={privTable} onChange={(e) => setPrivTable(e.currentTarget.value)} placeholder="Table (* for all)" />
-                  )}
-                  {privScope === 'role' && (
-                    <input className="ndb-input-sm" value={privRole} onChange={(e) => setPrivRole(e.currentTarget.value)} placeholder="Role name" />
-                  )}
-                  {privAction === 'grant' && (
-                    <label className="ndb-checkbox-row">
-                      <input type="checkbox" checked={privGrantOption} onChange={(e) => setPrivGrantOption(e.currentTarget.checked)} />
-                      <span>WITH GRANT / ADMIN OPTION</span>
-                    </label>
-                  )}
-                </div>
-
-                {availablePrivileges.length > 0 && (
-                  <div className="ndb-table-chips">
-                    {availablePrivileges.map((priv) => {
-                      const checked = privSelected.includes(priv);
-                      return (
-                        <label key={priv} className="ndb-table-chip">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setPrivSelected((cur) =>
-                                cur.includes(priv) ? cur.filter((p) => p !== priv) : [...cur, priv],
-                              )
-                            }
+              {/* CREATE FORM */}
+              {mode === 'create' && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={12}>
+                    <S.Grid columns={profile.supportsHost ? 3 : 2} gap={10}>
+                      <FormField label={t('Username / Role')}>
+                        <S.Input
+                          size="sm"
+                          value={newName}
+                          placeholder="app_reader"
+                          onChange={setNewName}
+                        />
+                      </FormField>
+                      {profile.supportsHost && (
+                        <FormField label={t('Host')}>
+                          <S.Input
+                            size="sm"
+                            value={newHost}
+                            placeholder="%"
+                            onChange={setNewHost}
                           />
-                          <span className="ndb-mono">{priv}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+                        </FormField>
+                      )}
+                      <FormField label={t('Password')}>
+                        <S.Input
+                          type="password"
+                          size="sm"
+                          value={newPassword}
+                          placeholder="••••••••"
+                          onChange={setNewPassword}
+                        />
+                      </FormField>
+                    </S.Grid>
 
-            {/* SQL Preview & Execute */}
-            {(mode !== 'grants' || confirmDropSql) && (
-              <div className="ndb-section-box" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="ndb-inline-row" style={{ gap: 8 }}>
-                  <strong style={{ fontSize: 12 }}>
-                    {confirmDropSql ? t('Confirm Drop User SQL') : t('SQL Preview')}
-                  </strong>
-                  <div className="ndb-spacer" />
-                  {confirmDropSql && (
-                    <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-xs" onClick={() => setConfirmDropSql(null)}>
-                      {t('Cancel')}
-                    </button>
-                  )}
-                  {onOpenSqlInQuery && previewSql && !previewSql.startsWith('--') && (
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                      onClick={() => onOpenSqlInQuery(previewSql, 'User Admin SQL')}
-                    >
-                      {t('Open in Query')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className={`ndb-btn ndb-btn-xs ${confirmDropSql ? 'ndb-btn-danger' : 'ndb-btn-primary'}`}
-                    disabled={executing || readOnly || !previewSql || previewSql.startsWith('--')}
-                    onClick={() => void executePreviewSql()}
-                  >
-                    <Icon name={executing ? 'loader' : 'play'} />
-                    {confirmDropSql ? t('Execute Drop') : t('Execute SQL')}
-                  </button>
-                </div>
-                <div style={{ height: 130, border: '1px solid var(--plugin-hairline)', borderRadius: 'var(--plugin-radius-sm)', overflow: 'hidden' }}>
-                  <PluginCodeEditor
-                    value={previewSql}
-                    language={monacoLang}
-                    readOnly
-                    lineNumbers="off"
-                    wordWrap="on"
-                    height={130}
-                    onShortcut={onShortcut}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
-    </div>
+                    {profile.supportsRoleAttributes && (
+                      <S.Stack direction="row" align="center" gap={14} wrap>
+                        <S.Checkbox checked={newCanLogin} label="LOGIN" onChange={setNewCanLogin} />
+                        <S.Checkbox checked={newCreateDb} label="CREATEDB" onChange={setNewCreateDb} />
+                        <S.Checkbox checked={newCreateRole} label="CREATEROLE" onChange={setNewCreateRole} />
+                        <S.Checkbox checked={newSuperuser} label="SUPERUSER" onChange={setNewSuperuser} />
+                      </S.Stack>
+                    )}
+                  </S.Stack>
+                </S.Card>
+              )}
+
+              {/* ALTER FORM */}
+              {mode === 'alter' && selectedUser && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={12}>
+                    <S.Grid columns={profile.supportsHost ? 2 : 1} gap={10}>
+                      <FormField label={t('New Password (optional)')}>
+                        <S.Input
+                          type="password"
+                          size="sm"
+                          value={alterPassword}
+                          placeholder="Leave blank to keep"
+                          onChange={setAlterPassword}
+                        />
+                      </FormField>
+                      {profile.supportsHost && (
+                        <FormField label={t('Rename Host')}>
+                          <S.Input
+                            size="sm"
+                            value={alterNewHost}
+                            onChange={setAlterNewHost}
+                          />
+                        </FormField>
+                      )}
+                    </S.Grid>
+
+                    <S.Stack direction="row" align="center" gap={14} wrap>
+                      {profile.supportsLock && (
+                        <S.Checkbox
+                          checked={alterLocked}
+                          label={t('Account Locked / Disabled')}
+                          onChange={setAlterLocked}
+                        />
+                      )}
+                      {profile.supportsRoleAttributes && (
+                        <>
+                          <S.Checkbox checked={alterCanLogin} label="LOGIN" onChange={setAlterCanLogin} />
+                          <S.Checkbox checked={alterCreateDb} label="CREATEDB" onChange={setAlterCreateDb} />
+                        </>
+                      )}
+                    </S.Stack>
+                  </S.Stack>
+                </S.Card>
+              )}
+
+              {/* GRANT / REVOKE FORM */}
+              {mode === 'privileges' && selectedUser && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={10}>
+                    <S.Stack direction="row" align="center" gap={8} wrap>
+                      <S.Tabs
+                        variant="pill"
+                        value={privAction}
+                        items={[
+                          { id: 'grant', label: 'GRANT' },
+                          { id: 'revoke', label: 'REVOKE' },
+                        ]}
+                        onChange={(id) => setPrivAction(id as 'grant' | 'revoke')}
+                      />
+                      <S.Select
+                        size="sm"
+                        value={privScope}
+                        options={scopeOptions}
+                        onChange={(val) => setPrivScope(val as UserPrivilegeScope)}
+                      />
+                      {privScope === 'database' && (
+                        <S.Input
+                          size="sm"
+                          value={privDatabase}
+                          placeholder="Database (* for all)"
+                          onChange={setPrivDatabase}
+                          layout={{ width: 170 }}
+                        />
+                      )}
+                      {(privScope === 'schema' || privScope === 'table') && profile.dialect !== 'mysql' && (
+                        <S.Input
+                          size="sm"
+                          value={privSchema}
+                          placeholder="Schema (e.g. public)"
+                          onChange={setPrivSchema}
+                          layout={{ width: 160 }}
+                        />
+                      )}
+                      {privScope === 'table' && profile.dialect === 'mysql' && (
+                        <S.Input
+                          size="sm"
+                          value={privDatabase}
+                          placeholder="Database"
+                          onChange={setPrivDatabase}
+                          layout={{ width: 160 }}
+                        />
+                      )}
+                      {privScope === 'table' && (
+                        <S.Input
+                          size="sm"
+                          value={privTable}
+                          placeholder="Table (* for all)"
+                          onChange={setPrivTable}
+                          layout={{ width: 160 }}
+                        />
+                      )}
+                      {privScope === 'role' && (
+                        <S.Input
+                          size="sm"
+                          value={privRole}
+                          placeholder="Role name"
+                          onChange={setPrivRole}
+                          layout={{ width: 170 }}
+                        />
+                      )}
+                      {privAction === 'grant' && (
+                        <S.Checkbox
+                          checked={privGrantOption}
+                          label="WITH GRANT / ADMIN OPTION"
+                          onChange={setPrivGrantOption}
+                        />
+                      )}
+                    </S.Stack>
+
+                    {availablePrivileges.length > 0 && (
+                      <S.Box surface="subtle" border="all" radius="md" layout={{ p: 10 }}>
+                        <S.Stack direction="row" align="center" gap={6} wrap>
+                          {availablePrivileges.map((priv) => {
+                            const checked = privSelected.includes(priv);
+                            return (
+                              <S.Box
+                                key={priv}
+                                surface={checked ? 'card' : 'transparent'}
+                                border="all"
+                                radius="sm"
+                                layout={{ px: 8, py: 4 }}
+                              >
+                                <S.Checkbox
+                                  checked={checked}
+                                  label={priv}
+                                  onChange={() =>
+                                    setPrivSelected((cur) =>
+                                      cur.includes(priv) ? cur.filter((p) => p !== priv) : [...cur, priv],
+                                    )
+                                  }
+                                />
+                              </S.Box>
+                            );
+                          })}
+                        </S.Stack>
+                      </S.Box>
+                    )}
+                  </S.Stack>
+                </S.Card>
+              )}
+
+              {/* SQL Preview & Execute */}
+              {(mode !== 'grants' || confirmDropSql) && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={8}>
+                    <SectionHeader
+                      title={confirmDropSql ? t('Confirm Drop User SQL') : t('SQL Preview')}
+                      actions={
+                        <>
+                          {confirmDropSql && (
+                            <S.Button variant="ghost" size="xs" onClick={() => setConfirmDropSql(null)}>
+                              {t('Cancel')}
+                            </S.Button>
+                          )}
+                          {onOpenSqlInQuery && previewSql && !previewSql.startsWith('--') && (
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => onOpenSqlInQuery(previewSql, 'User Admin SQL')}
+                            >
+                              {t('Open in Query')}
+                            </S.Button>
+                          )}
+                          <S.Button
+                            variant={confirmDropSql ? 'destructive' : 'primary'}
+                            size="xs"
+                            disabled={executing || readOnly || !previewSql || previewSql.startsWith('--')}
+                            onClick={() => void executePreviewSql()}
+                          >
+                            <Icon name={executing ? 'loader' : 'play'} size={12} />
+                            {confirmDropSql ? t('Execute Drop') : t('Execute SQL')}
+                          </S.Button>
+                        </>
+                      }
+                    />
+                    <S.Box border="all" radius="sm" overflow="hidden" layout={{ height: 130 }}>
+                      <S.CodeEditor
+                        value={previewSql}
+                        language={monacoLang}
+                        readOnly
+                        lineNumbers="off"
+                        wordWrap="on"
+                        height={130}
+                        onShortcut={onShortcut}
+                      />
+                    </S.Box>
+                  </S.Stack>
+                </S.Card>
+              )}
+            </S.Stack>
+          </S.ScrollArea>
+        </S.Stack>
+      </S.Stack>
+    </S.Stack>
   );
 }
 

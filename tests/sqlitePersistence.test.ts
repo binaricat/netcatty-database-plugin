@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from './_semanticTestHelper';
 import type { JsonValue, PluginContext } from '@netcatty/plugin-sdk';
 import { makeDefaultConnection } from '../src/ui/sessionManager';
 import { WorkbenchStorage } from '../src/ui/storage';
@@ -72,7 +72,7 @@ test('Sub-issue A: TableDataTab closed Distinct Values popover does not eagerly 
     dirty: false,
     loading: false,
   };
-  const html = renderToStaticMarkup(
+  const rendered = renderSemantic(
     React.createElement(TableDataTab, {
       tab,
       session,
@@ -91,8 +91,10 @@ test('Sub-issue A: TableDataTab closed Distinct Values popover does not eagerly 
       onOpenContextMenu() {},
     }),
   );
-  // While the Distinct Values popover is closed, no distinct-value buttons should be mounted in the Remote DOM tree.
-  assert.equal(html.includes('ndb-menu-item'), false);
+  // While the Distinct Values popover is closed, no distinct-value buttons should be mounted in the semantic tree.
+  const distinctPopovers = rendered.findAll('Popover').filter((p) => p.props.open === true);
+  assert.equal(distinctPopovers.length, 0);
+  assert.equal(rendered.text.includes('ada@example.com'), false);
 });
 
 test('Sub-issue B: WorkbenchStorage preserves durable sqliteFileBindingToken while stripping ephemeral handleId and keeping export clean', async () => {

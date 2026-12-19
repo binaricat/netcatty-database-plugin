@@ -1,19 +1,17 @@
 /**
- * Redis Specialist Workbench Tab (v0.3.0):
+ * Redis Specialist Workbench Tab (SDK v2 Semantic):
  * - Sub-tabs: Keys | Server Info (sectioned dashboard + searchable raw INFO) | Pub/Sub (live publish + subscribe)
+ *   plus Slowlog, Clients, Live Monitor
  * - DB 0..15 switcher, MATCH filter, SCAN Load More cursor pagination, Tree (:) vs Flat toggle
  * - Structured CRUD + inline editing for all 6 Redis data types:
- *   String (Monaco), Hash (inline value edit), List (inline LSET edit), Set, ZSet (inline score edit), Stream
- * - Interactive CLI Console with Up/Down command history
+ *   String (Monaco + Codecs), Hash (inline value edit), List (inline LSET edit), Set, ZSet (inline score edit), Stream (+ Consumer Groups)
+ * - Interactive CLI Console with command history navigation
  * - Read-Only Safe Mode enforcement
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  PluginCodeEditor,
-  PluginSplitPane,
-  type PluginWorkbenchShortcut,
-} from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import {
   decodeRedisValueCodec,
@@ -37,6 +35,13 @@ import type {
   RedisSubscription,
 } from '../../drivers/types';
 import { formatBytes, formatTtl } from '../i18n';
+import {
+  EmptyBox,
+  SectionHeader,
+  Spacer,
+  StatusDot,
+  Toolbar,
+} from '../semanticKit';
 import type { RedisWorkbenchTabState } from '../types';
 
 type ExtendedRedisDriver = RedisDriver & {
@@ -74,6 +79,17 @@ const TYPE_LABEL: Record<RedisKeyType, string> = {
   stream: 'STREAM',
   none: 'NONE',
   unknown: 'KEY',
+};
+
+const TYPE_TONE: Record<RedisKeyType, 'default' | 'muted' | 'primary' | 'success' | 'warning' | 'danger'> = {
+  string: 'primary',
+  hash: 'success',
+  list: 'warning',
+  set: 'default',
+  zset: 'danger',
+  stream: 'primary',
+  none: 'muted',
+  unknown: 'muted',
 };
 
 function isJsonLike(val: string): boolean {
@@ -340,8 +356,7 @@ export function RedisWorkbenchTab({
     }
   };
 
-  const handleValueContentSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleValueContentSearch = async () => {
     const q = valueSearchQuery.trim();
     if (!q) {
       setValueSearchHits(null);
@@ -381,8 +396,7 @@ export function RedisWorkbenchTab({
     }
   };
 
-  const handleCreateKey = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreateKey = async () => {
     const k = newKeyName.trim();
     if (!k) return;
     await runMutation(async () => {
@@ -414,8 +428,7 @@ export function RedisWorkbenchTab({
     }, `Created key ${k}`);
   };
 
-  const handleCliSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCliSubmit = async () => {
     const cmd = tab.cliInput.trim();
     if (!cmd) return;
     const nextCmdHist = [...(tab.cliCommandHistory ?? []).filter((c) => c !== cmd).slice(-49), cmd];
@@ -441,16 +454,14 @@ export function RedisWorkbenchTab({
     }
   };
 
-  const handleCliKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleCliHistoryNav = (dir: 'prev' | 'next') => {
     const hist = tab.cliCommandHistory ?? [];
     if (hist.length === 0) return;
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
+    if (dir === 'prev') {
       const nextIdx = cliHistIdx < 0 ? hist.length - 1 : Math.max(0, cliHistIdx - 1);
       setCliHistIdx(nextIdx);
       onUpdateTab({ cliInput: hist[nextIdx] });
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
+    } else {
       if (cliHistIdx < 0) return;
       const nextIdx = cliHistIdx + 1;
       if (nextIdx >= hist.length) {
@@ -497,8 +508,7 @@ export function RedisWorkbenchTab({
     }
   };
 
-  const handlePublish = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePublish = async () => {
     const channel = tab.pubsubChannel.split(',')[0]?.trim();
     if (!channel) return;
     await runMutation(async () => {
@@ -508,28 +518,80 @@ export function RedisWorkbenchTab({
     }, `Published to ${channel}`);
   };
 
+  const handleAddHashField = () => {
+    if (!detail || !hashField.trim()) return;
+    void runMutation(async () => {
+      await driver.setHashField(detail.key, hashField.trim(), hashVal);
+      setHashField('');
+      setHashVal('');
+      await onSelectKey(detail.key);
+    }, 'Saved hash field');
+  };
+
+  const handlePushList = (side: 'left' | 'right') => {
+    if (!detail || !listVal) return;
+    void runMutation(async () => {
+      await driver.pushList(detail.key, listVal, side);
+      setListVal('');
+      await onSelectKey(detail.key);
+    }, side === 'left' ? 'Prepended to list' : 'Appended to list');
+  };
+
+  const handleAddSetMember = () => {
+    if (!detail || !setMember) return;
+    void runMutation(async () => {
+      await driver.addSetMembers(detail.key, setMember);
+      setSetMember('');
+      await onSelectKey(detail.key);
+    }, 'Added member');
+  };
+
+  const handleAddZSetMember = () => {
+    if (!detail || !zsetMember) return;
+    void runMutation(async () => {
+      await driver.addZSetMember(detail.key, Number(zsetScore) || 0, zsetMember);
+      setZsetMember('');
+      await onSelectKey(detail.key);
+    }, 'Updated sorted set');
+  };
+
+  const handleAddStreamEntry = () => {
+    if (!detail || !streamField.trim()) return;
+    void runMutation(async () => {
+      await driver.addStreamEntry(detail.key, { [streamField.trim()]: streamVal });
+      setStreamVal('');
+      await onSelectKey(detail.key);
+    }, 'Appended stream entry');
+  };
+
   const renderTreeNode = (node: RedisNamespaceNode, depth = 0): React.ReactNode => {
     if (node.isLeaf && node.key) {
       return renderKeyRow(node.key, node.name, depth);
     }
     const open = expandedFolders[node.fullPath] ?? depth === 0;
     return (
-      <div key={`ns:${node.fullPath}`}>
-        <button
-          type="button"
-          className="ndb-tree-row ndb-tree-folder"
-          style={{ paddingLeft: `${8 + depth * 14}px` }}
+      <S.Stack key={`ns:${node.fullPath}`} direction="col" gap={1}>
+        <S.Button
+          variant="ghost"
+          size="xs"
+          layout={{ width: '100%', pl: 8 + depth * 14, pr: 6 }}
           onClick={() =>
             setExpandedFolders((prev) => ({ ...prev, [node.fullPath]: !open }))
           }
         >
-          <Icon name={open ? 'chevron-down' : 'chevron-right'} />
-          <Icon name="folder" />
-          <span className="ndb-truncate">{node.name}</span>
-          <span className="ndb-count-pill ndb-mono">{node.keyCount}</span>
-        </button>
+          <S.Stack direction="row" align="center" gap={5} layout={{ width: '100%', minWidth: 0 }}>
+            <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+            <Icon name="folder" size={13} />
+            <S.Text variant="body" size="xs" truncate layout={{ flex: 1 }}>
+              {node.name}
+            </S.Text>
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {String(node.keyCount)}
+            </S.Badge>
+          </S.Stack>
+        </S.Button>
         {open && node.children.map((ch) => renderTreeNode(ch, depth + 1))}
-      </div>
+      </S.Stack>
     );
   };
 
@@ -537,24 +599,31 @@ export function RedisWorkbenchTab({
     const active = tab.selectedKey === entry.key;
     const checked = selectedKeys.includes(entry.key);
     return (
-      <div
+      <S.Stack
         key={entry.key}
-        className={`ndb-redis-key-row ${active ? 'is-active' : ''}`}
-        style={{ paddingLeft: `${8 + depth * 14}px`, display: 'flex', alignItems: 'center', gap: '4px' }}
-        title={entry.key}
+        direction="row"
+        align="center"
+        gap={4}
+        layout={{
+          pl: 8 + depth * 14,
+          pr: 4,
+          py: 1,
+          surface: active ? 'primary-soft' : 'transparent',
+          radius: 'sm',
+        }}
       >
         {!readOnly && (
-          <input
-            type="checkbox"
-            aria-label={`Select ${entry.key}`}
+          <S.Checkbox
             checked={checked}
             onChange={() => toggleKeySelection(entry.key)}
           />
         )}
-        <button
-          type="button"
-          className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-flex-1"
-          style={{ justifyContent: 'flex-start', padding: '0 4px', minHeight: '22px', gap: '6px' }}
+        <S.Button
+          variant="ghost"
+          size="xs"
+          active={active}
+          title={entry.key}
+          layout={{ flex: 1, minWidth: 0 }}
           onClick={() => {
             setStringDraft(null);
             setValueCodec('raw');
@@ -566,13 +635,21 @@ export function RedisWorkbenchTab({
             void onSelectKey(entry.key);
           }}
         >
-          <span className={`ndb-rtype ndb-rtype-${entry.type}`}>{TYPE_LABEL[entry.type] ?? 'KEY'}</span>
-          <span className="ndb-truncate ndb-mono">{displayLabel ?? entry.key}</span>
-          {entry.ttlMs !== -1 && (
-            <span className="ndb-ttl-pill ndb-mono">{formatTtl(entry.ttlMs)}</span>
-          )}
-        </button>
-      </div>
+          <S.Stack direction="row" align="center" gap={6} layout={{ width: '100%', minWidth: 0 }}>
+            <S.Badge tone={TYPE_TONE[entry.type] ?? 'muted'} variant="soft" size="xs">
+              {TYPE_LABEL[entry.type] ?? 'KEY'}
+            </S.Badge>
+            <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>
+              {displayLabel ?? entry.key}
+            </S.Text>
+            {entry.ttlMs !== -1 && (
+              <S.Badge tone="muted" variant="outline" size="xs">
+                {formatTtl(entry.ttlMs)}
+              </S.Badge>
+            )}
+          </S.Stack>
+        </S.Button>
+      </S.Stack>
     );
   };
 
@@ -596,251 +673,295 @@ export function RedisWorkbenchTab({
     return monitorLogs.filter((m) => m.line.toLowerCase().includes(q));
   }, [monitorLogs, monitorFilter]);
 
+  const dbOptions = useMemo(
+    () =>
+      Array.from({ length: 16 }, (_, i) => {
+        const cnt = keyspaceCounts.get(i);
+        return {
+          value: String(i),
+          label: cnt !== undefined ? `DB ${i} (${cnt})` : `DB ${i}`,
+        };
+      }),
+    [keyspaceCounts],
+  );
+
+  const separatorOptions = useMemo(
+    () => [
+      { value: ':', label: 'Sep :' },
+      { value: '/', label: 'Sep /' },
+      { value: '.', label: 'Sep .' },
+      { value: '__custom__', label: 'Custom...' },
+    ],
+    [],
+  );
+
+  const keyTypeOptions = useMemo(
+    () => [
+      { value: 'string', label: 'STRING' },
+      { value: 'hash', label: 'HASH' },
+      { value: 'list', label: 'LIST' },
+      { value: 'set', label: 'SET' },
+      { value: 'zset', label: 'ZSET' },
+      { value: 'stream', label: 'STREAM' },
+    ],
+    [],
+  );
+
   return (
-    <div className="ndb-tab-pane">
-      {/* Top Bar */}
-      <div className="ndb-redis-toolbar">
-        <div className="ndb-redis-toolbar-nav">
-          <div className="ndb-segmented">
-            <button
-              type="button"
-              className={activeSubTab === 'keys' ? 'is-active' : ''}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'keys' });
-              }}
-            >
-              {t('Keys')}
-            </button>
-            <button
-              type="button"
-              className={activeSubTab === 'info' ? 'is-active' : ''}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'info' });
-              }}
-            >
-              {t('Server Info')}
-            </button>
-            <button
-              type="button"
-              className={activeSubTab === 'pubsub' ? 'is-active' : ''}
-              onClick={() => {
-                setExtraSubTab(null);
-                onUpdateTab({ activeSubTab: 'pubsub' });
-              }}
-            >
-              {t('Pub/Sub')}
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
+      {/* Top Toolbar */}
+      <Toolbar wrap px={10} py={6} gap={8}>
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={2}
+          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+        >
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'keys'}
+            onClick={() => {
+              setExtraSubTab(null);
+              onUpdateTab({ activeSubTab: 'keys' });
+            }}
+          >
+            {t('Keys')}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'info'}
+            onClick={() => {
+              setExtraSubTab(null);
+              onUpdateTab({ activeSubTab: 'info' });
+            }}
+          >
+            {t('Server Info')}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={activeSubTab === 'pubsub'}
+            onClick={() => {
+              setExtraSubTab(null);
+              onUpdateTab({ activeSubTab: 'pubsub' });
+            }}
+          >
+            <S.Stack direction="row" align="center" gap={4}>
+              <S.Text variant="body" size="xs">{t('Pub/Sub')}</S.Text>
               {tab.pubsubSubscribed.length > 0 && (
-                <span className="ndb-count-pill ndb-mono">{tab.pubsubSubscribed.length}</span>
+                <S.Badge tone="success" variant="soft" size="xs">
+                  {String(tab.pubsubSubscribed.length)}
+                </S.Badge>
               )}
-            </button>
-            {driver.getSlowlog && (
-              <button
-                type="button"
-                className={activeSubTab === 'slowlog' ? 'is-active' : ''}
-                onClick={() => {
-                  setExtraSubTab('slowlog');
-                  void loadSlowlog();
-                }}
-              >
-                {'Slowlog'}
-              </button>
-            )}
-            {driver.listClients && (
-              <button
-                type="button"
-                className={activeSubTab === 'clients' ? 'is-active' : ''}
-                onClick={() => {
-                  setExtraSubTab('clients');
-                  void loadClients();
-                }}
-              >
-                {'Clients'}
-              </button>
-            )}
-            {extDriver.startMonitor && (
-              <button
-                type="button"
-                className={activeSubTab === 'monitor' ? 'is-active' : ''}
-                onClick={() => {
-                  setExtraSubTab('monitor');
-                  void loadCommandStats();
-                }}
-              >
-                {'Monitor'}
-                {monitorRunning && <span className="ndb-online-dot" />}
-              </button>
-            )}
-          </div>
-
-        </div>
-
-        <div className="ndb-redis-toolbar-controls">
-          {activeSubTab === 'keys' && (
-            <div className="ndb-redis-toolbar-filters">
-              <div className="ndb-redis-toolbar-query">
-                <select
-                  aria-label="Redis database"
-                  className="ndb-mono ndb-select-sm"
-                  value={tab.db}
-                  onChange={(e) => {
-                    setSelectedKeys([]);
-                    setValueSearchHits(null);
-                    void onScan({ db: Number(e.currentTarget.value) });
-                  }}
-                >
-                  {Array.from({ length: 16 }, (_, i) => {
-                    const cnt = keyspaceCounts.get(i);
-                    return (
-                      <option key={i} value={i}>
-                        {cnt !== undefined ? `DB ${i} (${cnt})` : `DB ${i}`}
-                      </option>
-                    );
-                  })}
-                </select>
-
-                <form
-                  className="ndb-redis-toolbar-match"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void onScan({ match: tab.matchPattern });
-                  }}
-                >
-                  <input
-                    type="text"
-                    className="ndb-mono ndb-input-compact"
-                    aria-label="MATCH"
-                    placeholder="MATCH *"
-                    value={tab.matchPattern}
-                    onChange={(e) => onUpdateTab({ matchPattern: e.currentTarget.value })}
-                  />
-                  <button type="submit" className="ndb-btn ndb-btn-secondary ndb-btn-sm" disabled={tab.loading}>
-                    <Icon name="search" />
-                    Scan
-                  </button>
-                </form>
-              </div>
-
-              <div className="ndb-redis-toolbar-view">
-                <div className="ndb-segmented">
-                  <button
-                    type="button"
-                    className={tab.viewMode === 'tree' ? 'is-active' : ''}
-                    onClick={() => onUpdateTab({ viewMode: 'tree' })}
-                  >
-                    {t('Tree')}
-                  </button>
-                  <button
-                    type="button"
-                    className={tab.viewMode === 'flat' ? 'is-active' : ''}
-                    onClick={() => onUpdateTab({ viewMode: 'flat' })}
-                  >
-                    {t('Flat')}
-                  </button>
-                </div>
-
-                {tab.viewMode === 'tree' && (
-                  <div className="ndb-redis-toolbar-separator">
-                    <select
-                      aria-label="Key separator"
-                      className="ndb-mono ndb-select-sm"
-                      value={customSepMode ? '__custom__' : keySeparator}
-                      onChange={(e) => {
-                        const val = e.currentTarget.value;
-                        if (val === '__custom__') {
-                          setCustomSepMode(true);
-                        } else {
-                          setCustomSepMode(false);
-                          setKeySeparator(val);
-                        }
-                      }}
-                    >
-                      <option value=":">Sep :</option>
-                      <option value="/">Sep /</option>
-                      <option value=".">Sep .</option>
-                      <option value="__custom__">Custom...</option>
-                    </select>
-                    {customSepMode && (
-                      <input
-                        type="text"
-                        className="ndb-mono ndb-input-xs"
-                        aria-label="Custom key separator"
-                        placeholder="sep"
-                        value={keySeparator}
-                        onChange={(e) => setKeySeparator(e.currentTarget.value)}
-                      />
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="ndb-redis-toolbar-actions">
-            {readOnly && <span className="ndb-tag ndb-tag-warn">{t('Read-Only')}</span>}
-            {activeSubTab === 'keys' && !readOnly && (
-              <>
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                  onClick={() => setShowNewKey((v) => !v)}
-                >
-                  <Icon name="plus" />
-                  {t('New Key')}
-                </button>
-                <button
-                  type="button"
-                  className={`ndb-btn ndb-btn-sm ${showBatchPanel ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-                  onClick={() => {
-                    setShowBatchPanel((v) => !v);
-                    setConfirmFlushDb(false);
-                    setConfirmBatchPattern(false);
-                  }}
-                >
-                  {'Batch / Flush'}
-                  {selectedKeys.length > 0 && (
-                    <span className="ndb-count-pill ndb-mono">{selectedKeys.length}</span>
-                  )}
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className={`ndb-btn ndb-btn-sm ${tab.showCli ? 'ndb-btn-secondary' : 'ndb-btn-ghost'}`}
-              onClick={() => onUpdateTab({ showCli: !tab.showCli })}
-            >
-              <Icon name="file-code" />
-              {t('CLI Console')}
-            </button>
-            <button
-              type="button"
-              className="ndb-icon-btn"
-              aria-label={t('Refresh')}
-              title={t('Refresh')}
-              disabled={tab.loading}
+            </S.Stack>
+          </S.Button>
+          {driver.getSlowlog && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              active={activeSubTab === 'slowlog'}
               onClick={() => {
-                if (activeSubTab === 'slowlog') void loadSlowlog();
-                else if (activeSubTab === 'clients') void loadClients();
-                else if (activeSubTab === 'monitor') void loadCommandStats();
-                else void onScan();
+                setExtraSubTab('slowlog');
+                void loadSlowlog();
               }}
             >
-              <Icon name={tab.loading ? 'loader' : 'refresh'} />
-            </button>
-          </div>
-        </div>
-      </div>
+              Slowlog
+            </S.Button>
+          )}
+          {driver.listClients && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              active={activeSubTab === 'clients'}
+              onClick={() => {
+                setExtraSubTab('clients');
+                void loadClients();
+              }}
+            >
+              Clients
+            </S.Button>
+          )}
+          {extDriver.startMonitor && (
+            <S.Button
+              variant="ghost"
+              size="xs"
+              active={activeSubTab === 'monitor'}
+              onClick={() => {
+                setExtraSubTab('monitor');
+                void loadCommandStats();
+              }}
+            >
+              <S.Stack direction="row" align="center" gap={5}>
+                <S.Text variant="body" size="xs">Monitor</S.Text>
+                {monitorRunning && <StatusDot tone="success" size={6} />}
+              </S.Stack>
+            </S.Button>
+          )}
+        </S.Stack>
+
+        {activeSubTab === 'keys' && (
+          <S.Stack direction="row" align="center" gap={6} wrap>
+            <S.Select
+              size="xs"
+              value={String(tab.db)}
+              options={dbOptions}
+              layout={{ width: 108 }}
+              onChange={(val) => {
+                setSelectedKeys([]);
+                setValueSearchHits(null);
+                void onScan({ db: Number(val) });
+              }}
+            />
+            <S.Input
+              size="xs"
+              type="search"
+              placeholder="MATCH *"
+              value={tab.matchPattern}
+              layout={{ width: 150 }}
+              onChange={(val) => onUpdateTab({ matchPattern: val })}
+              onSubmit={(val) => void onScan({ match: val })}
+            />
+            <S.Button
+              variant="secondary"
+              size="xs"
+              disabled={tab.loading}
+              onClick={() => void onScan({ match: tab.matchPattern })}
+            >
+              <Icon name="search" size={12} />
+              Scan
+            </S.Button>
+
+            <S.Stack
+              direction="row"
+              align="center"
+              gap={2}
+              layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+            >
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.viewMode === 'tree'}
+                onClick={() => onUpdateTab({ viewMode: 'tree' })}
+              >
+                {t('Tree')}
+              </S.Button>
+              <S.Button
+                variant="ghost"
+                size="xs"
+                active={tab.viewMode === 'flat'}
+                onClick={() => onUpdateTab({ viewMode: 'flat' })}
+              >
+                {t('Flat')}
+              </S.Button>
+            </S.Stack>
+
+            {tab.viewMode === 'tree' && (
+              <S.Stack direction="row" align="center" gap={4}>
+                <S.Select
+                  size="xs"
+                  value={customSepMode ? '__custom__' : keySeparator}
+                  options={separatorOptions}
+                  layout={{ width: 92 }}
+                  onChange={(val) => {
+                    if (val === '__custom__') {
+                      setCustomSepMode(true);
+                    } else {
+                      setCustomSepMode(false);
+                      setKeySeparator(val);
+                    }
+                  }}
+                />
+                {customSepMode && (
+                  <S.Input
+                    size="xs"
+                    placeholder="sep"
+                    value={keySeparator}
+                    layout={{ width: 52 }}
+                    onChange={(val) => setKeySeparator(val)}
+                  />
+                )}
+              </S.Stack>
+            )}
+          </S.Stack>
+        )}
+
+        <Spacer />
+
+        <S.Stack direction="row" align="center" gap={6}>
+          {readOnly && (
+            <S.Badge tone="warning" variant="soft" size="xs">
+              {t('Read-Only')}
+            </S.Badge>
+          )}
+          {activeSubTab === 'keys' && !readOnly && (
+            <>
+              <S.Button
+                variant="primary"
+                size="xs"
+                onClick={() => setShowNewKey((v) => !v)}
+              >
+                {`+ ${t('New Key')}`}
+              </S.Button>
+              <S.Button
+                variant={showBatchPanel ? 'secondary' : 'ghost'}
+                size="xs"
+                active={showBatchPanel}
+                onClick={() => {
+                  setShowBatchPanel((v) => !v);
+                  setConfirmFlushDb(false);
+                  setConfirmBatchPattern(false);
+                }}
+              >
+                <S.Stack direction="row" align="center" gap={4}>
+                  <S.Text variant="body" size="xs">Batch / Flush</S.Text>
+                  {selectedKeys.length > 0 && (
+                    <S.Badge tone="primary" variant="soft" size="xs">
+                      {String(selectedKeys.length)}
+                    </S.Badge>
+                  )}
+                </S.Stack>
+              </S.Button>
+            </>
+          )}
+          <S.Button
+            variant={tab.showCli ? 'secondary' : 'ghost'}
+            size="xs"
+            active={tab.showCli}
+            onClick={() => onUpdateTab({ showCli: !tab.showCli })}
+          >
+            <Icon name="file-code" size={12} />
+            {t('CLI Console')}
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            title={t('Refresh')}
+            disabled={tab.loading}
+            onClick={() => {
+              if (activeSubTab === 'slowlog') void loadSlowlog();
+              else if (activeSubTab === 'clients') void loadClients();
+              else if (activeSubTab === 'monitor') void loadCommandStats();
+              else void onScan();
+            }}
+          >
+            <Icon name={tab.loading ? 'loader' : 'refresh'} size={13} />
+          </S.Button>
+        </S.Stack>
+      </Toolbar>
 
       {/* Batch Delete / FLUSHDB Bar */}
       {showBatchPanel && activeSubTab === 'keys' && !readOnly && (
-        <div className="ndb-newkey-bar">
+        <Toolbar wrap px={10} py={6} gap={8} subtle>
           {selectedKeys.length > 0 && (
-            <>
-              <span className="ndb-tag ndb-mono">{`${selectedKeys.length} selected`}</span>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-danger ndb-btn-xs"
+            <S.Stack direction="row" align="center" gap={6}>
+              <S.Badge tone="primary" variant="soft" size="xs">
+                {`${selectedKeys.length} selected`}
+              </S.Badge>
+              <S.Button
+                variant="destructive"
+                size="xs"
                 disabled={busy}
                 onClick={() =>
                   void runMutation(async () => {
@@ -855,43 +976,43 @@ export function RedisWorkbenchTab({
                 }
               >
                 {`Delete Selected (${selectedKeys.length})`}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+              </S.Button>
+              <S.Button
+                variant="ghost"
+                size="xs"
                 onClick={() => setSelectedKeys([])}
               >
-                {'Clear Selection'}
-              </button>
-            </>
+                Clear Selection
+              </S.Button>
+            </S.Stack>
           )}
 
           {driver.batchDeleteByPattern && (
-            <div className="ndb-inline-row">
-              <input
-                type="text"
-                className="ndb-mono ndb-input-compact"
+            <S.Stack direction="row" align="center" gap={6}>
+              <S.Input
+                size="xs"
                 placeholder="Delete pattern (e.g. cache:*)"
                 value={batchPattern}
-                onChange={(e) => {
-                  setBatchPattern(e.currentTarget.value);
+                layout={{ width: 210 }}
+                onChange={(val) => {
+                  setBatchPattern(val);
                   setConfirmBatchPattern(false);
                 }}
               />
               {!confirmBatchPattern ? (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-secondary ndb-btn-xs ndb-text-danger"
+                <S.Button
+                  variant="outline"
+                  size="xs"
                   disabled={busy || !batchPattern.trim()}
                   onClick={() => setConfirmBatchPattern(true)}
                 >
-                  {'Delete Pattern'}
-                </button>
+                  Delete Pattern
+                </S.Button>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-danger ndb-btn-xs"
+                  <S.Button
+                    variant="destructive"
+                    size="xs"
                     disabled={busy}
                     onClick={() =>
                       void runMutation(async () => {
@@ -902,40 +1023,42 @@ export function RedisWorkbenchTab({
                         onUpdateTab({ selectedKey: null, keyDetail: null });
                         await onScan();
                         onNotify('info', `Deleted ${deleted} matching key(s)`);
-                      }, `Batch deleted pattern`)
+                      }, 'Batch deleted pattern')
                     }
                   >
                     {`Confirm DEL ${batchPattern.trim()}`}
-                  </button>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                  </S.Button>
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
                     onClick={() => setConfirmBatchPattern(false)}
                   >
                     {t('Cancel')}
-                  </button>
+                  </S.Button>
                 </>
               )}
-            </div>
+            </S.Stack>
           )}
 
-          <div className="ndb-spacer" />
+          <Spacer />
 
           {driver.flushDb && (
             !confirmFlushDb ? (
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+              <S.Button
+                variant="ghost"
+                size="xs"
                 disabled={busy}
                 onClick={() => setConfirmFlushDb(true)}
               >
-                {`FLUSHDB (db${tab.db})`}
-              </button>
+                <S.Text variant="body" size="xs" tone="danger">
+                  {`FLUSHDB (db${tab.db})`}
+                </S.Text>
+              </S.Button>
             ) : (
-              <div className="ndb-inline-row">
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-danger ndb-btn-xs"
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Button
+                  variant="destructive"
+                  size="xs"
                   disabled={busy}
                   onClick={() =>
                     void runMutation(async () => {
@@ -948,374 +1071,469 @@ export function RedisWorkbenchTab({
                   }
                 >
                   {`Confirm FLUSHDB db${tab.db}`}
-                </button>
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                </S.Button>
+                <S.Button
+                  variant="ghost"
+                  size="xs"
                   onClick={() => setConfirmFlushDb(false)}
                 >
                   {t('Cancel')}
-                </button>
-              </div>
+                </S.Button>
+              </S.Stack>
             )
           )}
-        </div>
+        </Toolbar>
       )}
 
       {/* Inline New Key Form */}
       {showNewKey && activeSubTab === 'keys' && !readOnly && (
-        <form className="ndb-newkey-bar" onSubmit={(e) => void handleCreateKey(e)}>
-          <select
-            className="ndb-mono ndb-select-sm"
+        <Toolbar wrap px={10} py={6} gap={6} subtle>
+          <S.Select
+            size="xs"
             value={newKeyType}
-            onChange={(e) => setNewKeyType(e.currentTarget.value as typeof newKeyType)}
-          >
-            <option value="string">STRING</option>
-            <option value="hash">HASH</option>
-            <option value="list">LIST</option>
-            <option value="set">SET</option>
-            <option value="zset">ZSET</option>
-            <option value="stream">STREAM</option>
-          </select>
-          <input
-            type="text"
-            className="ndb-mono"
+            options={keyTypeOptions}
+            layout={{ width: 96 }}
+            onChange={(val) => setNewKeyType(val as typeof newKeyType)}
+          />
+          <S.Input
+            size="xs"
             placeholder="namespace:key"
             value={newKeyName}
-            onChange={(e) => setNewKeyName(e.currentTarget.value)}
+            layout={{ width: 170 }}
+            onChange={(val) => setNewKeyName(val)}
+            onSubmit={() => void handleCreateKey()}
           />
           {(newKeyType === 'hash' || newKeyType === 'stream') && (
-            <input
-              type="text"
-              className="ndb-mono"
+            <S.Input
+              size="xs"
               placeholder="field"
               value={newKeyField}
-              onChange={(e) => setNewKeyField(e.currentTarget.value)}
+              layout={{ width: 110 }}
+              onChange={(val) => setNewKeyField(val)}
+              onSubmit={() => void handleCreateKey()}
             />
           )}
           {newKeyType === 'zset' && (
-            <input
+            <S.Input
+              size="xs"
               type="number"
-              className="ndb-mono ndb-input-xs"
               placeholder="score"
               value={newKeyScore}
-              onChange={(e) => setNewKeyScore(e.currentTarget.value)}
+              layout={{ width: 76 }}
+              onChange={(val) => setNewKeyScore(val)}
+              onSubmit={() => void handleCreateKey()}
             />
           )}
-          <input
-            type="text"
-            className="ndb-mono"
+          <S.Input
+            size="xs"
             placeholder="value"
             value={newKeyValue}
-            onChange={(e) => setNewKeyValue(e.currentTarget.value)}
+            layout={{ flex: 1, minWidth: 140 }}
+            onChange={(val) => setNewKeyValue(val)}
+            onSubmit={() => void handleCreateKey()}
           />
-          <input
+          <S.Input
+            size="xs"
             type="number"
-            className="ndb-mono ndb-input-xs"
             placeholder="TTL (s)"
             value={newKeyTtl}
-            onChange={(e) => setNewKeyTtl(e.currentTarget.value)}
+            layout={{ width: 82 }}
+            onChange={(val) => setNewKeyTtl(val)}
+            onSubmit={() => void handleCreateKey()}
           />
-          <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !newKeyName.trim()}>
+          <S.Button
+            variant="primary"
+            size="xs"
+            disabled={busy || !newKeyName.trim()}
+            onClick={() => void handleCreateKey()}
+          >
             {t('Create')}
-          </button>
-          <button type="button" className="ndb-btn ndb-btn-ghost ndb-btn-sm" onClick={() => setShowNewKey(false)}>
+          </S.Button>
+          <S.Button
+            variant="ghost"
+            size="xs"
+            onClick={() => setShowNewKey(false)}
+          >
             {t('Cancel')}
-          </button>
-        </form>
+          </S.Button>
+        </Toolbar>
       )}
 
       {/* Main Content Area by Sub-tab */}
       {activeSubTab === 'info' ? (
-        <div className="ndb-structure-scroll ndb-redis-dashboard">
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
           {!tab.info ? (
-            <div className="ndb-empty-center">
-              <p>{t('Loading...')}</p>
-            </div>
+            <EmptyBox icon="loader" title={t('Loading...')} />
           ) : (
-            <>
-              <div className="ndb-info-cards-grid">
+            <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+              <S.Grid columns={3} gap={10}>
                 {infoSections.map((sec) => (
-                  <div key={sec.id} className="ndb-info-card">
-                    <h4 className="ndb-info-card-title">{sec.title}</h4>
-                    <div className="ndb-info-metrics">
-                      {sec.metrics.map((m) => (
-                        <div key={m.key} className="ndb-info-metric-row">
-                          <span className="ndb-muted">{m.label}</span>
-                          <strong className="ndb-mono">{m.value}</strong>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <S.Card key={sec.id} padding={12}>
+                    <S.Stack direction="col" gap={8}>
+                      <S.Text variant="h3" size="sm" weight="semibold">
+                        {sec.title}
+                      </S.Text>
+                      <S.Stack direction="col" gap={4}>
+                        {sec.metrics.map((m) => (
+                          <S.Stack
+                            key={m.key}
+                            direction="row"
+                            align="center"
+                            justify="between"
+                            gap={8}
+                          >
+                            <S.Text variant="caption" tone="muted" size="xs" truncate>
+                              {m.label}
+                            </S.Text>
+                            <S.Text variant="mono" size="xs" weight="semibold" selectable>
+                              {m.value}
+                            </S.Text>
+                          </S.Stack>
+                        ))}
+                      </S.Stack>
+                    </S.Stack>
+                  </S.Card>
                 ))}
-              </div>
+              </S.Grid>
 
-              <div className="ndb-section-box">
-                <div className="ndb-inline-row">
-                  <strong>Raw INFO</strong>
-                  <div className="ndb-spacer" />
-                  <div className="ndb-compact-search">
-                    <Icon name="search" />
-                    <input
-                      type="text"
-                      placeholder={t('Filter INFO keys...')}
-                      value={tab.infoFilter || ''}
-                      onChange={(e) => onUpdateTab({ infoFilter: e.currentTarget.value })}
-                    />
-                  </div>
-                </div>
-                <table className="ndb-table">
-                  <thead>
-                    <tr>
-                      <th>Section</th>
-                      <th>Key</th>
-                      <th>Value</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredRawInfo.slice(0, 200).map(([sec, k, v]) => (
-                      <tr key={`${sec}:${k}`}>
-                        <td className="ndb-mono ndb-muted">{sec}</td>
-                        <td className="ndb-mono"><strong>{k}</strong></td>
-                        <td className="ndb-mono">{v}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
-      ) : activeSubTab === 'pubsub' ? (
-        <div className="ndb-structure-scroll ndb-pubsub-pane">
-          <div className="ndb-pubsub-controls">
-            <div className="ndb-section-box">
-              <strong>{t('Subscribe')}</strong>
-              <div className="ndb-inline-row">
-                <input
-                  type="text"
-                  className="ndb-mono ndb-flex-1"
-                  placeholder="channel1, channel2"
-                  value={tab.pubsubChannel}
-                  onChange={(e) => onUpdateTab({ pubsubChannel: e.currentTarget.value })}
-                />
-                <button
-                  type="button"
-                  className={`ndb-btn ndb-btn-sm ${tab.pubsubSubscribed.length > 0 ? 'ndb-btn-danger' : 'ndb-btn-primary'}`}
-                  disabled={busy || (!tab.pubsubSubscribed.length && !tab.pubsubChannel.trim())}
-                  onClick={() => void handleToggleSubscribe()}
-                >
-                  {tab.pubsubSubscribed.length > 0 ? t('Unsubscribe') : t('Subscribe')}
-                </button>
-              </div>
-              {tab.pubsubSubscribed.length > 0 && (
-                <div className="ndb-inline-row">
-                  <span className="ndb-tag ndb-tag-ok">{t('Subscribed')}</span>
-                  {tab.pubsubSubscribed.map((ch) => (
-                    <span key={ch} className="ndb-tag ndb-mono">{ch}</span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {!readOnly && (
-              <form className="ndb-section-box" onSubmit={(e) => void handlePublish(e)}>
-                <strong>{t('Publish')}</strong>
-                <div className="ndb-inline-row">
-                  <input
-                    type="text"
-                    className="ndb-mono ndb-flex-1"
-                    placeholder={`${t('Message')}...`}
-                    value={tab.pubsubMessage}
-                    onChange={(e) => onUpdateTab({ pubsubMessage: e.currentTarget.value })}
-                  />
-                  <button
-                    type="submit"
-                    className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                    disabled={busy || !tab.pubsubChannel.trim() || !tab.pubsubMessage}
-                  >
-                    {t('Publish')}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-
-          <div className="ndb-section-box ndb-pubsub-feed">
-            <div className="ndb-inline-row">
-              <strong>{`${t('Messages')} (${tab.pubsubLog.length})`}</strong>
-              <div className="ndb-spacer" />
-              {tab.pubsubLog.length > 0 && (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                  onClick={() => onUpdateTab({ pubsubLog: [] })}
-                >
-                  {t('Clear')}
-                </button>
-              )}
-            </div>
-            {tab.pubsubLog.length === 0 ? (
-              <p className="ndb-tree-empty">{t('No messages received yet')}</p>
-            ) : (
-              <div className="ndb-pubsub-log-list ndb-mono">
-                {tab.pubsubLog.map((m, idx) => (
-                  <div key={idx} className="ndb-pubsub-log-row">
-                    <span className="ndb-muted">{new Date(m.timestamp).toLocaleTimeString()}</span>
-                    <span className="ndb-tag">{m.channel}</span>
-                    <span>{m.message}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      ) : activeSubTab === 'slowlog' ? (
-        <div className="ndb-structure-scroll ndb-redis-dashboard">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Slowlog (${slowlogEntries.length})`}</strong>
-            <div className="ndb-spacer" />
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-              disabled={slowlogLoading}
-              onClick={() => void loadSlowlog()}
-            >
-              <Icon name={slowlogLoading ? 'loader' : 'refresh'} />
-              {t('Refresh')}
-            </button>
-            {!readOnly && driver.resetSlowlog && (
-              !confirmSlowlogReset ? (
-                <button
-                  type="button"
-                  className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
-                  onClick={() => setConfirmSlowlogReset(true)}
-                >
-                  {'SLOWLOG RESET'}
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-danger ndb-btn-xs"
-                    disabled={busy}
-                    onClick={() =>
-                      void runMutation(async () => {
-                        await driver.resetSlowlog!();
-                        setConfirmSlowlogReset(false);
-                        await loadSlowlog();
-                      }, 'Reset Redis slowlog')
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={10}>
+                  <SectionHeader
+                    title="Raw INFO"
+                    count={filteredRawInfo.length}
+                    actions={
+                      <S.Input
+                        size="xs"
+                        type="search"
+                        placeholder={t('Filter INFO keys...')}
+                        value={tab.infoFilter || ''}
+                        layout={{ width: 220 }}
+                        onChange={(val) => onUpdateTab({ infoFilter: val })}
+                      />
                     }
-                  >
-                    {'Confirm Reset'}
-                  </button>
-                  <button
-                    type="button"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                    onClick={() => setConfirmSlowlogReset(false)}
-                  >
-                    {t('Cancel')}
-                  </button>
-                </>
-              )
-            )}
-          </div>
-          {slowlogEntries.length === 0 ? (
-            <div className="ndb-empty-center">
-              <p className="ndb-muted">{slowlogLoading ? t('Loading...') : 'No slowlog entries recorded.'}</p>
-            </div>
-          ) : (
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Time</th>
-                  <th>Duration</th>
-                  <th>Command</th>
-                  <th>Client</th>
-                </tr>
-              </thead>
-              <tbody>
-                {slowlogEntries.map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="ndb-mono">{entry.id}</td>
-                    <td className="ndb-mono ndb-muted">
-                      {entry.timestamp ? new Date(entry.timestamp * 1000).toLocaleString() : '—'}
-                    </td>
-                    <td className="ndb-mono">
-                      {entry.durationUs >= 1000
-                        ? `${(entry.durationUs / 1000).toFixed(2)} ms`
-                        : `${entry.durationUs} us`}
-                    </td>
-                    <td className="ndb-mono">{entry.command.join(' ')}</td>
-                    <td className="ndb-mono ndb-muted">
-                      {[entry.clientAddr, entry.clientName].filter(Boolean).join(' ') || '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                  />
+                  <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                    <S.Table
+                      compact
+                      striped
+                      columns={[
+                        { key: 'section', label: 'Section' },
+                        { key: 'key', label: 'Key' },
+                        { key: 'value', label: 'Value' },
+                      ]}
+                      rows={filteredRawInfo.slice(0, 200).map(([sec, k, v]) => ({
+                        section: sec,
+                        key: k,
+                        value: v,
+                      }))}
+                    />
+                  </S.Box>
+                </S.Stack>
+              </S.Card>
+            </S.Stack>
           )}
-        </div>
-      ) : activeSubTab === 'clients' ? (
-        <div className="ndb-structure-scroll ndb-redis-dashboard">
-          <div className="ndb-inline-row" style={{ marginBottom: '8px' }}>
-            <strong>{`Connected Clients (${filteredClients.length})`}</strong>
-            <div className="ndb-spacer" />
-            <div className="ndb-compact-search">
-              <Icon name="search" />
-              <input
-                type="text"
-                placeholder="Filter addr, name, cmd..."
-                value={clientsFilter}
-                onChange={(e) => setClientsFilter(e.currentTarget.value)}
+        </S.ScrollArea>
+      ) : activeSubTab === 'pubsub' ? (
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+            <S.Grid columns={readOnly ? 1 : 2} gap={10}>
+              <S.Card padding={12}>
+                <S.Stack direction="col" gap={8}>
+                  <S.Text variant="h3" size="sm" weight="semibold">
+                    {t('Subscribe')}
+                  </S.Text>
+                  <S.Stack direction="row" align="center" gap={6}>
+                    <S.Input
+                      size="xs"
+                      placeholder="channel1, channel2"
+                      value={tab.pubsubChannel}
+                      layout={{ flex: 1 }}
+                      onChange={(val) => onUpdateTab({ pubsubChannel: val })}
+                      onSubmit={() => void handleToggleSubscribe()}
+                    />
+                    <S.Button
+                      variant={tab.pubsubSubscribed.length > 0 ? 'destructive' : 'primary'}
+                      size="xs"
+                      disabled={busy || (!tab.pubsubSubscribed.length && !tab.pubsubChannel.trim())}
+                      onClick={() => void handleToggleSubscribe()}
+                    >
+                      {tab.pubsubSubscribed.length > 0 ? t('Unsubscribe') : t('Subscribe')}
+                    </S.Button>
+                  </S.Stack>
+                  {tab.pubsubSubscribed.length > 0 && (
+                    <S.Stack direction="row" align="center" gap={6} wrap>
+                      <S.Badge tone="success" variant="soft" size="xs">
+                        {t('Subscribed')}
+                      </S.Badge>
+                      {tab.pubsubSubscribed.map((ch) => (
+                        <S.Badge key={ch} tone="muted" variant="outline" size="xs">
+                          {ch}
+                        </S.Badge>
+                      ))}
+                    </S.Stack>
+                  )}
+                </S.Stack>
+              </S.Card>
+
+              {!readOnly && (
+                <S.Card padding={12}>
+                  <S.Stack direction="col" gap={8}>
+                    <S.Text variant="h3" size="sm" weight="semibold">
+                      {t('Publish')}
+                    </S.Text>
+                    <S.Stack direction="row" align="center" gap={6}>
+                      <S.Input
+                        size="xs"
+                        placeholder={`${t('Message')}...`}
+                        value={tab.pubsubMessage}
+                        layout={{ flex: 1 }}
+                        onChange={(val) => onUpdateTab({ pubsubMessage: val })}
+                        onSubmit={() => void handlePublish()}
+                      />
+                      <S.Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={busy || !tab.pubsubChannel.trim() || !tab.pubsubMessage}
+                        onClick={() => void handlePublish()}
+                      >
+                        {t('Publish')}
+                      </S.Button>
+                    </S.Stack>
+                  </S.Stack>
+                </S.Card>
+              )}
+            </S.Grid>
+
+            <S.Card padding={12}>
+              <S.Stack direction="col" gap={8}>
+                <SectionHeader
+                  title={t('Messages')}
+                  count={tab.pubsubLog.length}
+                  actions={
+                    tab.pubsubLog.length > 0 ? (
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => onUpdateTab({ pubsubLog: [] })}
+                      >
+                        {t('Clear')}
+                      </S.Button>
+                    ) : undefined
+                  }
+                />
+                {tab.pubsubLog.length === 0 ? (
+                  <S.Text variant="caption" tone="muted" size="sm">
+                    {t('No messages received yet')}
+                  </S.Text>
+                ) : (
+                  <S.Box surface="subtle" border="all" radius="md" layout={{ p: 8 }}>
+                    <S.Stack direction="col" gap={4}>
+                      {tab.pubsubLog.map((m, idx) => (
+                        <S.Stack key={idx} direction="row" align="center" gap={8}>
+                          <S.Text variant="mono" size="xs" tone="muted">
+                            {new Date(m.timestamp).toLocaleTimeString()}
+                          </S.Text>
+                          <S.Badge tone="primary" variant="soft" size="xs">
+                            {m.channel}
+                          </S.Badge>
+                          <S.Text variant="mono" size="xs" selectable layout={{ flex: 1 }}>
+                            {m.message}
+                          </S.Text>
+                        </S.Stack>
+                      ))}
+                    </S.Stack>
+                  </S.Box>
+                )}
+              </S.Stack>
+            </S.Card>
+          </S.Stack>
+        </S.ScrollArea>
+      ) : activeSubTab === 'slowlog' ? (
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+            <SectionHeader
+              title="Slowlog"
+              count={slowlogEntries.length}
+              actions={
+                <>
+                  <S.Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={slowlogLoading}
+                    onClick={() => void loadSlowlog()}
+                  >
+                    <Icon name={slowlogLoading ? 'loader' : 'refresh'} size={12} />
+                    {t('Refresh')}
+                  </S.Button>
+                  {!readOnly && driver.resetSlowlog && (
+                    !confirmSlowlogReset ? (
+                      <S.Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setConfirmSlowlogReset(true)}
+                      >
+                        <S.Text variant="body" size="xs" tone="danger">
+                          SLOWLOG RESET
+                        </S.Text>
+                      </S.Button>
+                    ) : (
+                      <>
+                        <S.Button
+                          variant="destructive"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() =>
+                            void runMutation(async () => {
+                              await driver.resetSlowlog!();
+                              setConfirmSlowlogReset(false);
+                              await loadSlowlog();
+                            }, 'Reset Redis slowlog')
+                          }
+                        >
+                          Confirm Reset
+                        </S.Button>
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => setConfirmSlowlogReset(false)}
+                        >
+                          {t('Cancel')}
+                        </S.Button>
+                      </>
+                    )
+                  )}
+                </>
+              }
+            />
+            {slowlogEntries.length === 0 ? (
+              <EmptyBox
+                icon="history"
+                title={slowlogLoading ? t('Loading...') : 'No slowlog entries recorded.'}
               />
-            </div>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-              disabled={clientsLoading}
-              onClick={() => void loadClients()}
-            >
-              <Icon name={clientsLoading ? 'loader' : 'refresh'} />
-              {t('Refresh')}
-            </button>
-          </div>
-          {filteredClients.length === 0 ? (
-            <div className="ndb-empty-center">
-              <p className="ndb-muted">{clientsLoading ? t('Loading...') : 'No connected clients.'}</p>
-            </div>
-          ) : (
-            <table className="ndb-table">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Address</th>
-                  <th>Name</th>
-                  <th>DB</th>
-                  <th>Age / Idle</th>
-                  <th>Flags</th>
-                  <th>Last Cmd</th>
-                  {!readOnly && driver.killClient && <th>Action</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {filteredClients.map((client) => (
-                  <tr key={client.id || client.addr}>
-                    <td className="ndb-mono">{client.id}</td>
-                    <td className="ndb-mono">{client.addr}</td>
-                    <td className="ndb-mono">{client.name || '—'}</td>
-                    <td className="ndb-mono">{client.db ?? '—'}</td>
-                    <td className="ndb-mono ndb-muted">{`${client.ageSec ?? 0}s / ${client.idleSec ?? 0}s`}</td>
-                    <td className="ndb-mono">{client.flags || '—'}</td>
-                    <td className="ndb-mono">{client.cmd || '—'}</td>
-                    {!readOnly && driver.killClient && (
-                      <td>
+            ) : (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Table
+                  compact
+                  striped
+                  columns={[
+                    { key: 'id', label: 'ID' },
+                    { key: 'time', label: 'Time' },
+                    { key: 'duration', label: 'Duration' },
+                    { key: 'command', label: 'Command' },
+                    { key: 'client', label: 'Client' },
+                  ]}
+                  rows={slowlogEntries.map((entry) => ({
+                    id: String(entry.id),
+                    time: entry.timestamp ? new Date(entry.timestamp * 1000).toLocaleString() : '—',
+                    duration:
+                      entry.durationUs >= 1000
+                        ? `${(entry.durationUs / 1000).toFixed(2)} ms`
+                        : `${entry.durationUs} us`,
+                    command: entry.command.join(' '),
+                    client: [entry.clientAddr, entry.clientName].filter(Boolean).join(' ') || '—',
+                  }))}
+                />
+              </S.Box>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
+      ) : activeSubTab === 'clients' ? (
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={10} layout={{ p: 14 }}>
+            <SectionHeader
+              title="Connected Clients"
+              count={filteredClients.length}
+              actions={
+                <>
+                  <S.Input
+                    size="xs"
+                    type="search"
+                    placeholder="Filter addr, name, cmd..."
+                    value={clientsFilter}
+                    layout={{ width: 200 }}
+                    onChange={(val) => setClientsFilter(val)}
+                  />
+                  <S.Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={clientsLoading}
+                    onClick={() => void loadClients()}
+                  >
+                    <Icon name={clientsLoading ? 'loader' : 'refresh'} size={12} />
+                    {t('Refresh')}
+                  </S.Button>
+                </>
+              }
+            />
+            {filteredClients.length === 0 ? (
+              <EmptyBox
+                icon="server"
+                title={clientsLoading ? t('Loading...') : 'No connected clients.'}
+              />
+            ) : readOnly || !driver.killClient ? (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Table
+                  compact
+                  striped
+                  columns={[
+                    { key: 'id', label: 'ID' },
+                    { key: 'addr', label: 'Address' },
+                    { key: 'name', label: 'Name' },
+                    { key: 'db', label: 'DB' },
+                    { key: 'ageIdle', label: 'Age / Idle' },
+                    { key: 'flags', label: 'Flags' },
+                    { key: 'cmd', label: 'Last Cmd' },
+                  ]}
+                  rows={filteredClients.map((client) => ({
+                    id: client.id,
+                    addr: client.addr,
+                    name: client.name || '—',
+                    db: client.db ?? '—',
+                    ageIdle: `${client.ageSec ?? 0}s / ${client.idleSec ?? 0}s`,
+                    flags: client.flags || '—',
+                    cmd: client.cmd || '—',
+                  }))}
+                />
+              </S.Box>
+            ) : (
+              <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                <S.Stack direction="col" gap={0}>
+                  <S.Stack
+                    direction="row"
+                    align="center"
+                    gap={8}
+                    layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                  >
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 64 }}>ID</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Address</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Name</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 42 }}>DB</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 96 }}>Age / Idle</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 64 }}>Flags</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Last Cmd</S.Text>
+                    <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 130 }}>Action</S.Text>
+                  </S.Stack>
+                  {filteredClients.map((client) => (
+                    <S.Stack
+                      key={client.id || client.addr}
+                      direction="row"
+                      align="center"
+                      gap={8}
+                      layout={{ px: 10, py: 6, border: 'bottom' }}
+                    >
+                      <S.Text variant="mono" size="xs" truncate layout={{ width: 64 }}>{client.id}</S.Text>
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 2 }}>{client.addr}</S.Text>
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>{client.name || '—'}</S.Text>
+                      <S.Text variant="mono" size="xs" layout={{ width: 42 }}>{String(client.db ?? '—')}</S.Text>
+                      <S.Text variant="mono" size="xs" tone="muted" layout={{ width: 96 }}>{`${client.ageSec ?? 0}s / ${client.idleSec ?? 0}s`}</S.Text>
+                      <S.Text variant="mono" size="xs" truncate layout={{ width: 64 }}>{client.flags || '—'}</S.Text>
+                      <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>{client.cmd || '—'}</S.Text>
+                      <S.Stack direction="row" align="center" gap={4} layout={{ width: 130 }}>
                         {confirmKillClientId === client.id ? (
-                          <div className="ndb-inline-row">
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-danger ndb-btn-xs"
+                          <>
+                            <S.Button
+                              variant="destructive"
+                              size="xs"
                               disabled={busy}
                               onClick={() =>
                                 void runMutation(async () => {
@@ -1325,394 +1543,470 @@ export function RedisWorkbenchTab({
                                 }, `Killed client ${client.id}`)
                               }
                             >
-                              {'Confirm Kill'}
-                            </button>
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                              Confirm
+                            </S.Button>
+                            <S.Button
+                              variant="ghost"
+                              size="xs"
                               onClick={() => setConfirmKillClientId(null)}
                             >
                               {t('Cancel')}
-                            </button>
-                          </div>
+                            </S.Button>
+                          </>
                         ) : (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
                             disabled={!client.id}
                             onClick={() => setConfirmKillClientId(client.id)}
                           >
-                            {'Kill'}
-                          </button>
+                            <S.Text variant="body" size="xs" tone="danger">Kill</S.Text>
+                          </S.Button>
                         )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+                      </S.Stack>
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              </S.Box>
+            )}
+          </S.Stack>
+        </S.ScrollArea>
       ) : activeSubTab === 'monitor' ? (
-        <div className="ndb-structure-scroll ndb-pubsub-pane">
-          <div className="ndb-section-box">
-            <div className="ndb-inline-row">
-              <strong>{'Live MONITOR & Command Activity'}</strong>
-              <span className={`ndb-tag ${monitorRunning ? 'ndb-tag-ok' : ''}`}>
-                {monitorRunning ? 'Streaming' : 'Stopped'}
-              </span>
-              <div className="ndb-spacer" />
-              <div className="ndb-compact-search">
-                <Icon name="search" />
-                <input
-                  type="text"
-                  placeholder="Filter commands..."
-                  value={monitorFilter}
-                  onChange={(e) => setMonitorFilter(e.currentTarget.value)}
-                />
-              </div>
-              <button
-                type="button"
-                className={`ndb-btn ndb-btn-sm ${monitorRunning ? 'ndb-btn-danger' : 'ndb-btn-primary'}`}
-                disabled={busy}
-                onClick={() => void handleToggleMonitor()}
-              >
-                <Icon name={monitorRunning ? 'square' : 'play'} />
-                {monitorRunning ? 'Stop MONITOR' : 'Start MONITOR'}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                onClick={() => setMonitorLogs([])}
-              >
-                {t('Clear')}
-              </button>
-            </div>
-            {commandStats.length > 0 && (
-              <div className="ndb-inline-row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-                {commandStats.slice(0, 12).map((st) => (
-                  <span key={st.command} className="ndb-tag ndb-mono">
-                    {`${st.command}: ${st.calls} (${st.usecPerCall.toFixed(1)}us)`}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="ndb-section-box ndb-pubsub-feed">
-            {filteredMonitorLogs.length === 0 ? (
-              <p className="ndb-tree-empty">
-                {monitorRunning ? 'Listening for Redis commands...' : 'Click Start MONITOR to stream live commands.'}
-              </p>
-            ) : (
-              <div className="ndb-pubsub-log-list ndb-mono">
-                {filteredMonitorLogs.map((m, idx) => (
-                  <div key={idx} className="ndb-pubsub-log-row">
-                    <span className="ndb-muted">{new Date(m.ts).toLocaleTimeString()}</span>
-                    <span>{m.line}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+        <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+          <S.Stack direction="col" gap={12} layout={{ p: 14 }}>
+            <S.Card padding={12}>
+              <S.Stack direction="col" gap={8}>
+                <S.Stack direction="row" align="center" gap={8} wrap>
+                  <S.Text variant="h3" size="sm" weight="semibold">
+                    Live MONITOR & Command Activity
+                  </S.Text>
+                  <S.Badge tone={monitorRunning ? 'success' : 'muted'} variant="soft" size="xs">
+                    {monitorRunning ? 'Streaming' : 'Stopped'}
+                  </S.Badge>
+                  <Spacer />
+                  <S.Input
+                    size="xs"
+                    type="search"
+                    placeholder="Filter commands..."
+                    value={monitorFilter}
+                    layout={{ width: 190 }}
+                    onChange={(val) => setMonitorFilter(val)}
+                  />
+                  <S.Button
+                    variant={monitorRunning ? 'destructive' : 'primary'}
+                    size="xs"
+                    disabled={busy}
+                    onClick={() => void handleToggleMonitor()}
+                  >
+                    <Icon name={monitorRunning ? 'square' : 'play'} size={12} />
+                    {monitorRunning ? 'Stop MONITOR' : 'Start MONITOR'}
+                  </S.Button>
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setMonitorLogs([])}
+                  >
+                    {t('Clear')}
+                  </S.Button>
+                </S.Stack>
+                {commandStats.length > 0 && (
+                  <S.Stack direction="row" align="center" gap={6} wrap>
+                    {commandStats.slice(0, 12).map((st) => (
+                      <S.Badge key={st.command} tone="muted" variant="outline" size="xs">
+                        {`${st.command}: ${st.calls} (${st.usecPerCall.toFixed(1)}us)`}
+                      </S.Badge>
+                    ))}
+                  </S.Stack>
+                )}
+              </S.Stack>
+            </S.Card>
+
+            <S.Card padding={12}>
+              {filteredMonitorLogs.length === 0 ? (
+                <S.Text variant="caption" tone="muted" size="sm">
+                  {monitorRunning
+                    ? 'Listening for Redis commands...'
+                    : 'Click Start MONITOR to stream live commands.'}
+                </S.Text>
+              ) : (
+                <S.Stack direction="col" gap={4}>
+                  {filteredMonitorLogs.map((m, idx) => (
+                    <S.Stack key={idx} direction="row" align="center" gap={8}>
+                      <S.Text variant="mono" size="xs" tone="muted">
+                        {new Date(m.ts).toLocaleTimeString()}
+                      </S.Text>
+                      <S.Text variant="mono" size="xs" selectable layout={{ flex: 1 }}>
+                        {m.line}
+                      </S.Text>
+                    </S.Stack>
+                  ))}
+                </S.Stack>
+              )}
+            </S.Card>
+          </S.Stack>
+        </S.ScrollArea>
       ) : (
         /* Keys Sub-tab: Left = Tree/Flat + Value Search + Load More, Right = Structured Value Editor */
-        <div className="ndb-split-host">
-          <PluginSplitPane direction="horizontal" initialSize={300} minSize={200} maxSize={520}>
-            <div className="ndb-redis-keys-pane">
-              {extDriver.searchKeyValues && (
-                <form
-                  className="ndb-inline-row"
-                  style={{ padding: '4px 6px', gap: '4px' }}
-                  onSubmit={(e) => void handleValueContentSearch(e)}
+        <S.SplitPane
+          direction="horizontal"
+          initialSize={300}
+          minSize={200}
+          maxSize={520}
+          layout={{ flex: 1, minHeight: 0 }}
+        >
+          {/* Left Pane: Keys List */}
+          <S.Stack direction="col" layout={{ height: '100%', minHeight: 0, surface: 'subtle', border: 'right' }}>
+            {extDriver.searchKeyValues && (
+              <S.Stack
+                direction="row"
+                align="center"
+                gap={4}
+                layout={{ p: 6, border: 'bottom', flexShrink: 0 }}
+              >
+                <S.Input
+                  size="xs"
+                  type="search"
+                  placeholder="Search value content..."
+                  value={valueSearchQuery}
+                  layout={{ flex: 1 }}
+                  onChange={(val) => {
+                    setValueSearchQuery(val);
+                    if (!val.trim()) setValueSearchHits(null);
+                  }}
+                  onSubmit={() => void handleValueContentSearch()}
+                />
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={valueSearchLoading || !valueSearchQuery.trim()}
+                  onClick={() => void handleValueContentSearch()}
                 >
-                  <input
-                    type="text"
-                    className="ndb-mono ndb-flex-1"
-                    placeholder="Search value content..."
-                    value={valueSearchQuery}
-                    onChange={(e) => {
-                      setValueSearchQuery(e.currentTarget.value);
-                      if (!e.currentTarget.value.trim()) setValueSearchHits(null);
+                  <Icon name={valueSearchLoading ? 'loader' : 'search'} size={12} />
+                </S.Button>
+                {valueSearchHits !== null && (
+                  <S.Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setValueSearchQuery('');
+                      setValueSearchHits(null);
                     }}
-                  />
-                  <button
-                    type="submit"
-                    className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                    disabled={valueSearchLoading || !valueSearchQuery.trim()}
                   >
-                    <Icon name={valueSearchLoading ? 'loader' : 'search'} />
-                  </button>
-                  {valueSearchHits !== null && (
-                    <button
-                      type="button"
-                      className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                      onClick={() => {
-                        setValueSearchQuery('');
-                        setValueSearchHits(null);
-                      }}
-                    >
-                      <Icon name="x" />
-                    </button>
-                  )}
-                </form>
-              )}
-              {valueSearchHits !== null && (
-                <div style={{ padding: '0 6px 6px' }}>
-                  <div className="ndb-muted ndb-mono" style={{ fontSize: '11px', marginBottom: '4px' }}>
-                    {`Value matches: ${valueSearchHits.length}`}
-                  </div>
-                  {valueSearchHits.map((hit) => (
-                    <button
-                      key={`hit:${hit.key}`}
-                      type="button"
-                      className="ndb-redis-key-row"
-                      style={{ flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}
-                      onClick={() => void onSelectKey(hit.key)}
-                    >
-                      <span className="ndb-mono ndb-truncate">{hit.key}</span>
-                      <span className="ndb-muted ndb-mono ndb-truncate" style={{ fontSize: '11px' }}>
-                        {hit.snippet}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {tab.keys.length === 0 ? (
-                <div className="ndb-empty-center">
-                  <Icon name="key" />
-                  <p>{tab.loading ? t('Loading...') : 'No keys matched'}</p>
-                </div>
-              ) : (
-                <>
-                  {tab.viewMode === 'tree'
-                    ? treeNodes.map((n) => renderTreeNode(n, 0))
-                    : tab.keys.map((k) => renderKeyRow(k))}
-                  {tab.cursor && tab.cursor !== '0' && (
-                    <div className="ndb-redis-load-more">
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-secondary ndb-btn-sm ndb-btn-full"
-                        disabled={tab.loading}
-                        onClick={() => void onScan({ append: true })}
-                      >
-                        <Icon name={tab.loading ? 'loader' : 'refresh'} />
-                        {`${t('Load More')} (cursor ${tab.cursor})`}
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+                    <Icon name="x" size={12} />
+                  </S.Button>
+                )}
+              </S.Stack>
+            )}
 
-            <div className="ndb-redis-detail-pane">
-              {!detail ? (
-                <div className="ndb-empty-center">
-                  <Icon name="key" />
-                  <p>{t('Select a key from the left to inspect or edit')}</p>
-                </div>
-              ) : (
-                <div className="ndb-redis-editor">
-                  {/* Key Header + TTL + Rename + Delete */}
-                  <div className="ndb-redis-key-header">
-                    <span className={`ndb-rtype ndb-rtype-${detail.type}`}>{TYPE_LABEL[detail.type]}</span>
-                    <input
-                      type="text"
-                      className="ndb-mono ndb-redis-key-title"
-                      readOnly={readOnly}
-                      value={renameDraft || detail.key}
-                      onChange={(e) => setRenameDraft(e.currentTarget.value)}
-                    />
-                    {!readOnly && renameDraft && renameDraft !== detail.key && (
-                      <button
-                        type="button"
-                        className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                        disabled={busy}
+            <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+              <S.Stack direction="col" gap={2} layout={{ p: 4 }}>
+                {valueSearchHits !== null && (
+                  <S.Stack
+                    direction="col"
+                    gap={4}
+                    layout={{ p: 6, my: 2, surface: 'card', border: 'all', radius: 'md' }}
+                  >
+                    <S.Text variant="mono" size="xs" tone="muted">
+                      {`Value matches: ${valueSearchHits.length}`}
+                    </S.Text>
+                    {valueSearchHits.map((hit) => (
+                      <S.Card
+                        key={`hit:${hit.key}`}
+                        interactive
+                        padding={6}
+                        onClick={() => void onSelectKey(hit.key)}
+                      >
+                        <S.Stack direction="col" gap={2}>
+                          <S.Text variant="mono" size="xs" weight="semibold" truncate>
+                            {hit.key}
+                          </S.Text>
+                          <S.Text variant="mono" size="xs" tone="muted" truncate>
+                            {hit.snippet}
+                          </S.Text>
+                        </S.Stack>
+                      </S.Card>
+                    ))}
+                  </S.Stack>
+                )}
+
+                {tab.keys.length === 0 ? (
+                  <EmptyBox
+                    icon="key"
+                    title={tab.loading ? t('Loading...') : 'No keys matched'}
+                  />
+                ) : (
+                  <>
+                    {tab.viewMode === 'tree'
+                      ? treeNodes.map((n) => renderTreeNode(n, 0))
+                      : tab.keys.map((k) => renderKeyRow(k))}
+                    {tab.cursor && tab.cursor !== '0' && (
+                      <S.Box layout={{ p: 6 }}>
+                        <S.Button
+                          variant="secondary"
+                          size="xs"
+                          layout={{ width: '100%' }}
+                          disabled={tab.loading}
+                          onClick={() => void onScan({ append: true })}
+                        >
+                          <Icon name={tab.loading ? 'loader' : 'refresh'} size={12} />
+                          {`${t('Load More')} (cursor ${tab.cursor})`}
+                        </S.Button>
+                      </S.Box>
+                    )}
+                  </>
+                )}
+              </S.Stack>
+            </S.ScrollArea>
+          </S.Stack>
+
+          {/* Right Pane: Key Detail & Type-Specific Editor */}
+          <S.Stack direction="col" layout={{ height: '100%', minHeight: 0, surface: 'background' }}>
+            {!detail ? (
+              <EmptyBox
+                icon="key"
+                title={t('Select a key from the left to inspect or edit')}
+              />
+            ) : (
+              <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                {/* Key Header + TTL + Rename + Delete */}
+                <Toolbar wrap px={10} py={6} gap={6}>
+                  <S.Badge tone={TYPE_TONE[detail.type] ?? 'muted'} variant="soft" size="xs">
+                    {TYPE_LABEL[detail.type]}
+                  </S.Badge>
+                  <S.Input
+                    size="xs"
+                    readOnly={readOnly}
+                    value={renameDraft || detail.key}
+                    layout={{ flex: 1, minWidth: 160 }}
+                    onChange={(val) => setRenameDraft(val)}
+                  />
+                  {!readOnly && renameDraft && renameDraft !== detail.key && (
+                    <S.Button
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() =>
+                        void runMutation(async () => {
+                          await driver.renameKey(detail.key, renameDraft.trim());
+                          await onScan();
+                          await onSelectKey(renameDraft.trim());
+                        }, `Renamed to ${renameDraft.trim()}`)
+                      }
+                    >
+                      {t('Rename')}
+                    </S.Button>
+                  )}
+
+                  <S.Badge tone="muted" variant="outline" size="xs">
+                    {`TTL: ${formatTtl(detail.ttlMs)}`}
+                  </S.Badge>
+                  {detail.size !== undefined && (
+                    <S.Badge tone="muted" variant="outline" size="xs">
+                      {formatBytes(detail.size)}
+                    </S.Badge>
+                  )}
+
+                  {!readOnly && (
+                    <>
+                      <S.Input
+                        size="xs"
+                        type="number"
+                        placeholder="TTL (s)"
+                        value={ttlDraft}
+                        layout={{ width: 82 }}
+                        onChange={(val) => setTtlDraft(val)}
+                      />
+                      <S.Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={busy || !ttlDraft.trim()}
                         onClick={() =>
                           void runMutation(async () => {
-                            await driver.renameKey(detail.key, renameDraft.trim());
-                            await onScan();
-                            await onSelectKey(renameDraft.trim());
-                          }, `Renamed to ${renameDraft.trim()}`)
+                            await driver.setTtl(detail.key, Number(ttlDraft));
+                            setTtlDraft('');
+                            await onSelectKey(detail.key);
+                          }, 'Updated TTL')
                         }
                       >
-                        {t('Rename')}
-                      </button>
-                    )}
-
-                    <span className="ndb-tag ndb-mono">{`TTL: ${formatTtl(detail.ttlMs)}`}</span>
-                    {detail.size !== undefined && (
-                      <span className="ndb-tag ndb-mono">{formatBytes(detail.size)}</span>
-                    )}
-
-                    {!readOnly && (
-                      <>
-                        <input
-                          type="number"
-                          className="ndb-mono ndb-input-xs"
-                          placeholder="TTL (s)"
-                          value={ttlDraft}
-                          onChange={(e) => setTtlDraft(e.currentTarget.value)}
-                        />
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-secondary ndb-btn-xs"
-                          disabled={busy || !ttlDraft.trim()}
-                          onClick={() =>
-                            void runMutation(async () => {
-                              await driver.setTtl(detail.key, Number(ttlDraft));
-                              setTtlDraft('');
-                              await onSelectKey(detail.key);
-                            }, 'Updated TTL')
-                          }
-                        >
-                          Set TTL
-                        </button>
-                        {detail.ttlMs > 0 && (
-                          <button
-                            type="button"
-                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                            disabled={busy}
-                            onClick={() =>
-                              void runMutation(async () => {
-                                await driver.persistKey(detail.key);
-                                await onSelectKey(detail.key);
-                              }, 'Persisted key')
-                            }
-                          >
-                            Persist
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="ndb-btn ndb-btn-danger ndb-btn-xs"
+                        Set TTL
+                      </S.Button>
+                      {detail.ttlMs > 0 && (
+                        <S.Button
+                          variant="ghost"
+                          size="xs"
                           disabled={busy}
                           onClick={() =>
                             void runMutation(async () => {
-                              await driver.deleteKeys(detail.key);
-                              onUpdateTab({ selectedKey: null, keyDetail: null });
-                              await onScan();
-                            }, `Deleted ${detail.key}`)
+                              await driver.persistKey(detail.key);
+                              await onSelectKey(detail.key);
+                            }, 'Persisted key')
                           }
                         >
-                          {t('Delete')}
-                        </button>
-                      </>
-                    )}
-                  </div>
+                          Persist
+                        </S.Button>
+                      )}
+                      <S.Button
+                        variant="destructive"
+                        size="xs"
+                        disabled={busy}
+                        onClick={() =>
+                          void runMutation(async () => {
+                            await driver.deleteKeys(detail.key);
+                            onUpdateTab({ selectedKey: null, keyDetail: null });
+                            await onScan();
+                          }, `Deleted ${detail.key}`)
+                        }
+                      >
+                        {t('Delete')}
+                      </S.Button>
+                    </>
+                  )}
+                </Toolbar>
 
-                  {/* Type-specific CRUD Editor */}
-                  <div className="ndb-redis-value-body">
-                    {detail.type === 'string' && (
-                      <div className="ndb-redis-string-wrap">
-                        <div className="ndb-inline-row" style={{ padding: '4px 8px', gap: '6px' }}>
-                          <span className="ndb-muted">Codec</span>
-                          <div className="ndb-segmented">
-                            {(['raw', 'json', 'hex', 'base64', 'gzip'] as RedisValueCodec[]).map((c) => (
-                              <button
-                                key={c}
-                                type="button"
-                                className={valueCodec === c ? 'is-active' : ''}
-                                onClick={() => setValueCodec(c)}
-                              >
-                                {c.toUpperCase()}
-                              </button>
-                            ))}
-                          </div>
-                          {codecPreview.error && (
-                            <span className="ndb-text-amber ndb-mono" style={{ fontSize: '11px' }}>
-                              {codecPreview.error}
-                            </span>
-                          )}
-                        </div>
-                        <div className="ndb-editor-host">
-                          <PluginCodeEditor
-                            value={valueCodec === 'raw' ? activeStringValue : codecPreview.text}
-                            language={
-                              valueCodec === 'json' || (valueCodec === 'raw' && isJsonLike(activeStringValue))
-                                ? 'json'
-                                : 'plaintext'
-                            }
-                            readOnly={readOnly || valueCodec !== 'raw'}
-                            wordWrap="on"
-                            onChange={({ value }) => {
-                              if (valueCodec === 'raw') setStringDraft(value);
-                            }}
-                            onShortcut={onShortcut}
-                          />
-                        </div>
-                        <div className="ndb-redis-value-footer">
-                          {valueCodec === 'raw' && isJsonLike(activeStringValue) && !readOnly && (
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-ghost ndb-btn-sm"
-                              onClick={() => {
-                                try {
-                                  setStringDraft(JSON.stringify(JSON.parse(activeStringValue), null, 2));
-                                } catch {
-                                  // ignore invalid json
-                                }
-                              }}
+                {/* Type-specific CRUD Editor */}
+                <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                  {detail.type === 'string' && (
+                    <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+                      <Toolbar px={10} py={5} gap={8} subtle>
+                        <S.Text variant="caption" tone="muted" size="xs">
+                          Codec
+                        </S.Text>
+                        <S.Stack
+                          direction="row"
+                          align="center"
+                          gap={2}
+                          layout={{ p: 2, surface: 'muted', border: 'all', radius: 'md' }}
+                        >
+                          {(['raw', 'json', 'hex', 'base64', 'gzip'] as RedisValueCodec[]).map((c) => (
+                            <S.Button
+                              key={c}
+                              variant="ghost"
+                              size="xs"
+                              active={valueCodec === c}
+                              onClick={() => setValueCodec(c)}
                             >
-                              Prettify JSON
-                            </button>
-                          )}
-                          <div className="ndb-spacer" />
-                          {!readOnly && valueCodec === 'raw' && (
-                            <button
-                              type="button"
-                              className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                              disabled={busy || stringDraft === null}
-                              onClick={() =>
-                                void runMutation(async () => {
-                                  await driver.setString(detail.key, activeStringValue);
-                                  setStringDraft(null);
-                                  await onSelectKey(detail.key);
-                                }, 'Saved string value')
+                              {c.toUpperCase()}
+                            </S.Button>
+                          ))}
+                        </S.Stack>
+                        {codecPreview.error && (
+                          <S.Text variant="mono" size="xs" tone="warning">
+                            {codecPreview.error}
+                          </S.Text>
+                        )}
+                      </Toolbar>
+
+                      <S.Box layout={{ flex: 1, minHeight: 0 }}>
+                        <S.CodeEditor
+                          value={valueCodec === 'raw' ? activeStringValue : codecPreview.text}
+                          language={
+                            valueCodec === 'json' || (valueCodec === 'raw' && isJsonLike(activeStringValue))
+                              ? 'json'
+                              : 'plaintext'
+                          }
+                          readOnly={readOnly || valueCodec !== 'raw'}
+                          wordWrap="on"
+                          layout={{ flex: 1, height: '100%' }}
+                          onChange={({ value }) => {
+                            if (valueCodec === 'raw') setStringDraft(value);
+                          }}
+                          onShortcut={onShortcut}
+                        />
+                      </S.Box>
+
+                      <S.Stack
+                        direction="row"
+                        align="center"
+                        gap={8}
+                        layout={{ px: 10, py: 6, surface: 'subtle', border: 'top', flexShrink: 0 }}
+                      >
+                        {valueCodec === 'raw' && isJsonLike(activeStringValue) && !readOnly && (
+                          <S.Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              try {
+                                setStringDraft(JSON.stringify(JSON.parse(activeStringValue), null, 2));
+                              } catch {
+                                // ignore invalid json
                               }
-                            >
-                              {t('Save')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                            }}
+                          >
+                            Prettify JSON
+                          </S.Button>
+                        )}
+                        <Spacer />
+                        {!readOnly && valueCodec === 'raw' && (
+                          <S.Button
+                            variant="primary"
+                            size="xs"
+                            disabled={busy || stringDraft === null}
+                            onClick={() =>
+                              void runMutation(async () => {
+                                await driver.setString(detail.key, activeStringValue);
+                                setStringDraft(null);
+                                await onSelectKey(detail.key);
+                              }, 'Saved string value')
+                            }
+                          >
+                            {t('Save')}
+                          </S.Button>
+                        )}
+                      </S.Stack>
+                    </S.Stack>
+                  )}
 
-                    {detail.type === 'hash' && (
-                      <div className="ndb-structure-scroll">
-                        <table className="ndb-table">
-                          <thead>
-                            <tr>
-                              <th>Field</th>
-                              <th>Value</th>
-                              {!readOnly && <th>Action</th>}
-                            </tr>
-                          </thead>
-                          <tbody>
+                  {detail.type === 'hash' && (
+                    <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                      <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                          <S.Stack direction="col" gap={0}>
+                            <S.Stack
+                              direction="row"
+                              align="center"
+                              gap={8}
+                              layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                            >
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Field</S.Text>
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 2 }}>Value</S.Text>
+                              {!readOnly && (
+                                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 120 }}>Action</S.Text>
+                              )}
+                            </S.Stack>
                             {Object.entries((detail.value as Record<string, string>) ?? {}).map(([f, v]) => {
                               const isEd = editingHashField === f;
                               return (
-                                <tr key={f}>
-                                  <td className="ndb-mono"><strong>{f}</strong></td>
-                                  <td className="ndb-mono">
+                                <S.Stack
+                                  key={f}
+                                  direction="row"
+                                  align="center"
+                                  gap={8}
+                                  layout={{ px: 10, py: 6, border: 'bottom' }}
+                                >
+                                  <S.Text variant="mono" size="xs" weight="semibold" selectable layout={{ flex: 1 }}>
+                                    {f}
+                                  </S.Text>
+                                  <S.Box layout={{ flex: 2, minWidth: 0 }}>
                                     {isEd ? (
-                                      <input
-                                        type="text"
-                                        className="ndb-mono ndb-input-compact"
+                                      <S.Input
+                                        size="xs"
                                         value={editingHashVal}
-                                        onChange={(e) => setEditingHashVal(e.currentTarget.value)}
+                                        layout={{ width: '100%' }}
+                                        onChange={(val) => setEditingHashVal(val)}
                                       />
                                     ) : (
-                                      v
+                                      <S.Text variant="mono" size="xs" selectable>
+                                        {v}
+                                      </S.Text>
                                     )}
-                                  </td>
+                                  </S.Box>
                                   {!readOnly && (
-                                    <td className="ndb-cell-actions">
+                                    <S.Stack direction="row" align="center" gap={4} layout={{ width: 120 }}>
                                       {isEd ? (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-primary ndb-btn-xs"
+                                          <S.Button
+                                            variant="primary"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() =>
                                               void runMutation(async () => {
@@ -1723,20 +2017,20 @@ export function RedisWorkbenchTab({
                                             }
                                           >
                                             {t('Save')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                                          </S.Button>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             onClick={() => setEditingHashField(null)}
                                           >
                                             {t('Cancel')}
-                                          </button>
+                                          </S.Button>
                                         </>
                                       ) : (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() => {
                                               setEditingHashField(f);
@@ -1744,10 +2038,10 @@ export function RedisWorkbenchTab({
                                             }}
                                           >
                                             {t('Edit')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                                          </S.Button>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() =>
                                               void runMutation(async () => {
@@ -1756,78 +2050,101 @@ export function RedisWorkbenchTab({
                                               }, `Removed field ${f}`)
                                             }
                                           >
-                                            {t('Delete')}
-                                          </button>
+                                            <S.Text variant="body" size="xs" tone="danger">{t('Delete')}</S.Text>
+                                          </S.Button>
                                         </>
                                       )}
-                                    </td>
+                                    </S.Stack>
                                   )}
-                                </tr>
+                                </S.Stack>
                               );
                             })}
-                          </tbody>
-                        </table>
-                        {!readOnly && (
-                          <form
-                            className="ndb-add-row-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!hashField.trim()) return;
-                              void runMutation(async () => {
-                                await driver.setHashField(detail.key, hashField.trim(), hashVal);
-                                setHashField('');
-                                setHashVal('');
-                                await onSelectKey(detail.key);
-                              }, 'Saved hash field');
-                            }}
-                          >
-                            <div className="ndb-add-row-inputs">
-                              <input type="text" className="ndb-mono" placeholder="field" value={hashField} onChange={(e) => setHashField(e.currentTarget.value)} />
-                              <input type="text" className="ndb-mono" placeholder="value" value={hashVal} onChange={(e) => setHashVal(e.currentTarget.value)} />
-                              <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !hashField.trim()}>
-                                HSET
-                              </button>
-                            </div>
-                          </form>
-                        )}
-                      </div>
-                    )}
+                          </S.Stack>
+                        </S.Box>
 
-                    {detail.type === 'list' && (
-                      <div className="ndb-structure-scroll">
-                        <table className="ndb-table">
-                          <thead>
-                            <tr>
-                              <th>#</th>
-                              <th>Element</th>
-                              {!readOnly && <th>Action</th>}
-                            </tr>
-                          </thead>
-                          <tbody>
+                        {!readOnly && (
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                            <S.Input
+                              size="xs"
+                              placeholder="field"
+                              value={hashField}
+                              layout={{ flex: 1 }}
+                              onChange={(val) => setHashField(val)}
+                              onSubmit={handleAddHashField}
+                            />
+                            <S.Input
+                              size="xs"
+                              placeholder="value"
+                              value={hashVal}
+                              layout={{ flex: 2 }}
+                              onChange={(val) => setHashVal(val)}
+                              onSubmit={handleAddHashField}
+                            />
+                            <S.Button
+                              variant="primary"
+                              size="xs"
+                              disabled={busy || !hashField.trim()}
+                              onClick={handleAddHashField}
+                            >
+                              HSET
+                            </S.Button>
+                          </S.Stack>
+                        )}
+                      </S.Stack>
+                    </S.ScrollArea>
+                  )}
+
+                  {detail.type === 'list' && (
+                    <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                      <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                          <S.Stack direction="col" gap={0}>
+                            <S.Stack
+                              direction="row"
+                              align="center"
+                              gap={8}
+                              layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                            >
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 48 }}>#</S.Text>
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Element</S.Text>
+                              {!readOnly && (
+                                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 120 }}>Action</S.Text>
+                              )}
+                            </S.Stack>
                             {((detail.value as string[]) ?? []).map((item, idx) => {
                               const isEd = editingListIdx === idx;
                               return (
-                                <tr key={`${idx}:${item}`}>
-                                  <td className="ndb-mono ndb-muted">{idx}</td>
-                                  <td className="ndb-mono">
+                                <S.Stack
+                                  key={`${idx}:${item}`}
+                                  direction="row"
+                                  align="center"
+                                  gap={8}
+                                  layout={{ px: 10, py: 6, border: 'bottom' }}
+                                >
+                                  <S.Text variant="mono" size="xs" tone="muted" layout={{ width: 48 }}>
+                                    {String(idx)}
+                                  </S.Text>
+                                  <S.Box layout={{ flex: 1, minWidth: 0 }}>
                                     {isEd ? (
-                                      <input
-                                        type="text"
-                                        className="ndb-mono ndb-input-compact"
+                                      <S.Input
+                                        size="xs"
                                         value={editingListVal}
-                                        onChange={(e) => setEditingListVal(e.currentTarget.value)}
+                                        layout={{ width: '100%' }}
+                                        onChange={(val) => setEditingListVal(val)}
                                       />
                                     ) : (
-                                      item
+                                      <S.Text variant="mono" size="xs" selectable>
+                                        {item}
+                                      </S.Text>
                                     )}
-                                  </td>
+                                  </S.Box>
                                   {!readOnly && (
-                                    <td className="ndb-cell-actions">
+                                    <S.Stack direction="row" align="center" gap={4} layout={{ width: 120 }}>
                                       {isEd ? (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-primary ndb-btn-xs"
+                                          <S.Button
+                                            variant="primary"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() =>
                                               void runMutation(async () => {
@@ -1838,20 +2155,20 @@ export function RedisWorkbenchTab({
                                             }
                                           >
                                             LSET
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                                          </S.Button>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             onClick={() => setEditingListIdx(null)}
                                           >
                                             {t('Cancel')}
-                                          </button>
+                                          </S.Button>
                                         </>
                                       ) : (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() => {
                                               setEditingListIdx(idx);
@@ -1859,10 +2176,10 @@ export function RedisWorkbenchTab({
                                             }}
                                           >
                                             {t('Edit')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                                          </S.Button>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() =>
                                               void runMutation(async () => {
@@ -1871,73 +2188,82 @@ export function RedisWorkbenchTab({
                                               }, 'Removed element')
                                             }
                                           >
-                                            LREM
-                                          </button>
+                                            <S.Text variant="body" size="xs" tone="danger">LREM</S.Text>
+                                          </S.Button>
                                         </>
                                       )}
-                                    </td>
+                                    </S.Stack>
                                   )}
-                                </tr>
+                                </S.Stack>
                               );
                             })}
-                          </tbody>
-                        </table>
-                        {!readOnly && (
-                          <form
-                            className="ndb-add-row-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!listVal) return;
-                              void runMutation(async () => {
-                                await driver.pushList(detail.key, listVal, 'right');
-                                setListVal('');
-                                await onSelectKey(detail.key);
-                              }, 'Appended to list');
-                            }}
-                          >
-                            <div className="ndb-add-row-inputs">
-                              <input type="text" className="ndb-mono" placeholder="new element" value={listVal} onChange={(e) => setListVal(e.currentTarget.value)} />
-                              <button
-                                type="button"
-                                className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                                disabled={busy || !listVal}
-                                onClick={() =>
-                                  void runMutation(async () => {
-                                    await driver.pushList(detail.key, listVal, 'left');
-                                    setListVal('');
-                                    await onSelectKey(detail.key);
-                                  }, 'Prepended to list')
-                                }
-                              >
-                                LPUSH
-                              </button>
-                              <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !listVal}>
-                                RPUSH
-                              </button>
-                            </div>
-                          </form>
-                        )}
-                      </div>
-                    )}
+                          </S.Stack>
+                        </S.Box>
 
-                    {detail.type === 'set' && (
-                      <div className="ndb-structure-scroll">
-                        <table className="ndb-table">
-                          <thead>
-                            <tr>
-                              <th>Member</th>
-                              {!readOnly && <th>Action</th>}
-                            </tr>
-                          </thead>
-                          <tbody>
+                        {!readOnly && (
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                            <S.Input
+                              size="xs"
+                              placeholder="new element"
+                              value={listVal}
+                              layout={{ flex: 1 }}
+                              onChange={(val) => setListVal(val)}
+                              onSubmit={() => handlePushList('right')}
+                            />
+                            <S.Button
+                              variant="secondary"
+                              size="xs"
+                              disabled={busy || !listVal}
+                              onClick={() => handlePushList('left')}
+                            >
+                              LPUSH
+                            </S.Button>
+                            <S.Button
+                              variant="primary"
+                              size="xs"
+                              disabled={busy || !listVal}
+                              onClick={() => handlePushList('right')}
+                            >
+                              RPUSH
+                            </S.Button>
+                          </S.Stack>
+                        )}
+                      </S.Stack>
+                    </S.ScrollArea>
+                  )}
+
+                  {detail.type === 'set' && (
+                    <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                      <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                          <S.Stack direction="col" gap={0}>
+                            <S.Stack
+                              direction="row"
+                              align="center"
+                              gap={8}
+                              layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                            >
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Member</S.Text>
+                              {!readOnly && (
+                                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 72 }}>Action</S.Text>
+                              )}
+                            </S.Stack>
                             {((detail.value as string[]) ?? []).map((member) => (
-                              <tr key={member}>
-                                <td className="ndb-mono">{member}</td>
+                              <S.Stack
+                                key={member}
+                                direction="row"
+                                align="center"
+                                gap={8}
+                                layout={{ px: 10, py: 6, border: 'bottom' }}
+                              >
+                                <S.Text variant="mono" size="xs" selectable layout={{ flex: 1 }}>
+                                  {member}
+                                </S.Text>
                                 {!readOnly && (
-                                  <td>
-                                    <button
-                                      type="button"
-                                      className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                                  <S.Box layout={{ width: 72 }}>
+                                    <S.Button
+                                      variant="ghost"
+                                      size="xs"
                                       disabled={busy}
                                       onClick={() =>
                                         void runMutation(async () => {
@@ -1946,73 +2272,91 @@ export function RedisWorkbenchTab({
                                         }, 'Removed member')
                                       }
                                     >
-                                      SREM
-                                    </button>
-                                  </td>
+                                      <S.Text variant="body" size="xs" tone="danger">SREM</S.Text>
+                                    </S.Button>
+                                  </S.Box>
                                 )}
-                              </tr>
+                              </S.Stack>
                             ))}
-                          </tbody>
-                        </table>
-                        {!readOnly && (
-                          <form
-                            className="ndb-add-row-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!setMember) return;
-                              void runMutation(async () => {
-                                await driver.addSetMembers(detail.key, setMember);
-                                setSetMember('');
-                                await onSelectKey(detail.key);
-                              }, 'Added member');
-                            }}
-                          >
-                            <div className="ndb-add-row-inputs">
-                              <input type="text" className="ndb-mono" placeholder="member" value={setMember} onChange={(e) => setSetMember(e.currentTarget.value)} />
-                              <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !setMember}>
-                                SADD
-                              </button>
-                            </div>
-                          </form>
-                        )}
-                      </div>
-                    )}
+                          </S.Stack>
+                        </S.Box>
 
-                    {detail.type === 'zset' && (
-                      <div className="ndb-structure-scroll">
-                        <table className="ndb-table">
-                          <thead>
-                            <tr>
-                              <th>Score</th>
-                              <th>Member</th>
-                              {!readOnly && <th>Action</th>}
-                            </tr>
-                          </thead>
-                          <tbody>
+                        {!readOnly && (
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                            <S.Input
+                              size="xs"
+                              placeholder="member"
+                              value={setMember}
+                              layout={{ flex: 1 }}
+                              onChange={(val) => setSetMember(val)}
+                              onSubmit={handleAddSetMember}
+                            />
+                            <S.Button
+                              variant="primary"
+                              size="xs"
+                              disabled={busy || !setMember}
+                              onClick={handleAddSetMember}
+                            >
+                              SADD
+                            </S.Button>
+                          </S.Stack>
+                        )}
+                      </S.Stack>
+                    </S.ScrollArea>
+                  )}
+
+                  {detail.type === 'zset' && (
+                    <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                      <S.Stack direction="col" gap={10} layout={{ p: 12 }}>
+                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                          <S.Stack direction="col" gap={0}>
+                            <S.Stack
+                              direction="row"
+                              align="center"
+                              gap={8}
+                              layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                            >
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 100 }}>Score</S.Text>
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Member</S.Text>
+                              {!readOnly && (
+                                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 120 }}>Action</S.Text>
+                              )}
+                            </S.Stack>
                             {((detail.value as Array<{ member: string; score: number }>) ?? []).map((entry) => {
                               const isEd = editingZsetMember === entry.member;
                               return (
-                                <tr key={entry.member}>
-                                  <td className="ndb-mono">
+                                <S.Stack
+                                  key={entry.member}
+                                  direction="row"
+                                  align="center"
+                                  gap={8}
+                                  layout={{ px: 10, py: 6, border: 'bottom' }}
+                                >
+                                  <S.Box layout={{ width: 100 }}>
                                     {isEd ? (
-                                      <input
+                                      <S.Input
+                                        size="xs"
                                         type="number"
-                                        className="ndb-mono ndb-input-xs"
                                         value={editingZsetScore}
-                                        onChange={(e) => setEditingZsetScore(e.currentTarget.value)}
+                                        layout={{ width: '100%' }}
+                                        onChange={(val) => setEditingZsetScore(val)}
                                       />
                                     ) : (
-                                      entry.score
+                                      <S.Text variant="mono" size="xs">
+                                        {String(entry.score)}
+                                      </S.Text>
                                     )}
-                                  </td>
-                                  <td className="ndb-mono">{entry.member}</td>
+                                  </S.Box>
+                                  <S.Text variant="mono" size="xs" selectable layout={{ flex: 1 }}>
+                                    {entry.member}
+                                  </S.Text>
                                   {!readOnly && (
-                                    <td className="ndb-cell-actions">
+                                    <S.Stack direction="row" align="center" gap={4} layout={{ width: 120 }}>
                                       {isEd ? (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-primary ndb-btn-xs"
+                                          <S.Button
+                                            variant="primary"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() =>
                                               void runMutation(async () => {
@@ -2023,20 +2367,20 @@ export function RedisWorkbenchTab({
                                             }
                                           >
                                             {t('Save')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                                          </S.Button>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             onClick={() => setEditingZsetMember(null)}
                                           >
                                             {t('Cancel')}
-                                          </button>
+                                          </S.Button>
                                         </>
                                       ) : (
                                         <>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() => {
                                               setEditingZsetMember(entry.member);
@@ -2044,10 +2388,10 @@ export function RedisWorkbenchTab({
                                             }}
                                           >
                                             {t('Edit')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                                          </S.Button>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
                                             disabled={busy}
                                             onClick={() =>
                                               void runMutation(async () => {
@@ -2056,62 +2400,87 @@ export function RedisWorkbenchTab({
                                               }, 'Removed member')
                                             }
                                           >
-                                            ZREM
-                                          </button>
+                                            <S.Text variant="body" size="xs" tone="danger">ZREM</S.Text>
+                                          </S.Button>
                                         </>
                                       )}
-                                    </td>
+                                    </S.Stack>
                                   )}
-                                </tr>
+                                </S.Stack>
                               );
                             })}
-                          </tbody>
-                        </table>
-                        {!readOnly && (
-                          <form
-                            className="ndb-add-row-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!zsetMember) return;
-                              void runMutation(async () => {
-                                await driver.addZSetMember(detail.key, Number(zsetScore) || 0, zsetMember);
-                                setZsetMember('');
-                                await onSelectKey(detail.key);
-                              }, 'Updated sorted set');
-                            }}
-                          >
-                            <div className="ndb-add-row-inputs">
-                              <input type="number" className="ndb-mono ndb-input-xs" placeholder="score" value={zsetScore} onChange={(e) => setZsetScore(e.currentTarget.value)} />
-                              <input type="text" className="ndb-mono" placeholder="member" value={zsetMember} onChange={(e) => setZsetMember(e.currentTarget.value)} />
-                              <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !zsetMember}>
-                                ZADD
-                              </button>
-                            </div>
-                          </form>
-                        )}
-                      </div>
-                    )}
+                          </S.Stack>
+                        </S.Box>
 
-                    {detail.type === 'stream' && (
-                      <div className="ndb-structure-scroll">
-                        <table className="ndb-table">
-                          <thead>
-                            <tr>
-                              <th>Stream ID</th>
-                              <th>Fields</th>
-                              {!readOnly && <th>Action</th>}
-                            </tr>
-                          </thead>
-                          <tbody>
+                        {!readOnly && (
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                            <S.Input
+                              size="xs"
+                              type="number"
+                              placeholder="score"
+                              value={zsetScore}
+                              layout={{ width: 88 }}
+                              onChange={(val) => setZsetScore(val)}
+                              onSubmit={handleAddZSetMember}
+                            />
+                            <S.Input
+                              size="xs"
+                              placeholder="member"
+                              value={zsetMember}
+                              layout={{ flex: 1 }}
+                              onChange={(val) => setZsetMember(val)}
+                              onSubmit={handleAddZSetMember}
+                            />
+                            <S.Button
+                              variant="primary"
+                              size="xs"
+                              disabled={busy || !zsetMember}
+                              onClick={handleAddZSetMember}
+                            >
+                              ZADD
+                            </S.Button>
+                          </S.Stack>
+                        )}
+                      </S.Stack>
+                    </S.ScrollArea>
+                  )}
+
+                  {detail.type === 'stream' && (
+                    <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0 }}>
+                      <S.Stack direction="col" gap={12} layout={{ p: 12 }}>
+                        <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                          <S.Stack direction="col" gap={0}>
+                            <S.Stack
+                              direction="row"
+                              align="center"
+                              gap={8}
+                              layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                            >
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 150 }}>Stream ID</S.Text>
+                              <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Fields</S.Text>
+                              {!readOnly && (
+                                <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 72 }}>Action</S.Text>
+                              )}
+                            </S.Stack>
                             {((detail.value as RedisStreamEntry[]) ?? []).map((entry) => (
-                              <tr key={entry.id}>
-                                <td className="ndb-mono"><strong>{entry.id}</strong></td>
-                                <td className="ndb-mono">{JSON.stringify(entry.fields)}</td>
+                              <S.Stack
+                                key={entry.id}
+                                direction="row"
+                                align="center"
+                                gap={8}
+                                layout={{ px: 10, py: 6, border: 'bottom' }}
+                              >
+                                <S.Text variant="mono" size="xs" weight="semibold" selectable layout={{ width: 150 }}>
+                                  {entry.id}
+                                </S.Text>
+                                <S.Text variant="mono" size="xs" selectable layout={{ flex: 1 }}>
+                                  {JSON.stringify(entry.fields)}
+                                </S.Text>
                                 {!readOnly && (
-                                  <td>
-                                    <button
-                                      type="button"
-                                      className="ndb-btn ndb-btn-ghost ndb-btn-xs ndb-text-danger"
+                                  <S.Box layout={{ width: 72 }}>
+                                    <S.Button
+                                      variant="ghost"
+                                      size="xs"
                                       disabled={busy}
                                       onClick={() =>
                                         void runMutation(async () => {
@@ -2120,189 +2489,278 @@ export function RedisWorkbenchTab({
                                         }, 'Deleted stream entry')
                                       }
                                     >
-                                      XDEL
-                                    </button>
-                                  </td>
+                                      <S.Text variant="body" size="xs" tone="danger">XDEL</S.Text>
+                                    </S.Button>
+                                  </S.Box>
                                 )}
-                              </tr>
+                              </S.Stack>
                             ))}
-                          </tbody>
-                        </table>
+                          </S.Stack>
+                        </S.Box>
+
                         {!readOnly && (
-                          <form
-                            className="ndb-add-row-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              if (!streamField.trim()) return;
-                              void runMutation(async () => {
-                                await driver.addStreamEntry(detail.key, { [streamField.trim()]: streamVal });
-                                setStreamVal('');
-                                await onSelectKey(detail.key);
-                              }, 'Appended stream entry');
-                            }}
-                          >
-                            <div className="ndb-add-row-inputs">
-                              <input type="text" className="ndb-mono" placeholder="field" value={streamField} onChange={(e) => setStreamField(e.currentTarget.value)} />
-                              <input type="text" className="ndb-mono" placeholder="value" value={streamVal} onChange={(e) => setStreamVal(e.currentTarget.value)} />
-                              <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-sm" disabled={busy || !streamField.trim()}>
-                                XADD *
-                              </button>
-                            </div>
-                          </form>
+                          <S.Stack direction="row" align="center" gap={6} layout={{ p: 8, surface: 'subtle', border: 'all', radius: 'md' }}>
+                            <S.Input
+                              size="xs"
+                              placeholder="field"
+                              value={streamField}
+                              layout={{ flex: 1 }}
+                              onChange={(val) => setStreamField(val)}
+                              onSubmit={handleAddStreamEntry}
+                            />
+                            <S.Input
+                              size="xs"
+                              placeholder="value"
+                              value={streamVal}
+                              layout={{ flex: 2 }}
+                              onChange={(val) => setStreamVal(val)}
+                              onSubmit={handleAddStreamEntry}
+                            />
+                            <S.Button
+                              variant="primary"
+                              size="xs"
+                              disabled={busy || !streamField.trim()}
+                              onClick={handleAddStreamEntry}
+                            >
+                              XADD *
+                            </S.Button>
+                          </S.Stack>
                         )}
 
                         {driver.getStreamGroups && (
-                          <div className="ndb-section-box" style={{ marginTop: '12px' }}>
-                            <div className="ndb-inline-row" style={{ marginBottom: '6px' }}>
-                              <strong>{`Consumer Groups (${streamGroups.length})`}</strong>
-                              {streamGroupsLoading && <Icon name="loader" />}
-                            </div>
-                            {streamGroups.length === 0 ? (
-                              <p className="ndb-muted">No consumer groups configured for this stream.</p>
-                            ) : (
-                              <table className="ndb-table">
-                                <thead>
-                                  <tr>
-                                    <th>Group</th>
-                                    <th>Consumers</th>
-                                    <th>Pending</th>
-                                    <th>Last Delivered ID</th>
-                                    <th>Lag</th>
-                                    <th>Inspect</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {streamGroups.map((g) => (
-                                    <tr key={g.name}>
-                                      <td className="ndb-mono"><strong>{g.name}</strong></td>
-                                      <td className="ndb-mono">{g.consumers}</td>
-                                      <td className="ndb-mono">{g.pending}</td>
-                                      <td className="ndb-mono">{g.lastDeliveredId}</td>
-                                      <td className="ndb-mono">{g.lag ?? '—'}</td>
-                                      <td>
-                                        <button
-                                          type="button"
-                                          className="ndb-btn ndb-btn-ghost ndb-btn-xs"
-                                          onClick={() => void handleInspectStreamGroup(detail.key, g.name)}
-                                        >
-                                          {'Consumers & Pending'}
-                                        </button>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            )}
+                          <S.Card padding={12}>
+                            <S.Stack direction="col" gap={10}>
+                              <S.Stack direction="row" align="center" gap={6}>
+                                <S.Text variant="h3" size="sm" weight="semibold">
+                                  {`Consumer Groups (${streamGroups.length})`}
+                                </S.Text>
+                                {streamGroupsLoading && <Icon name="loader" size={13} />}
+                              </S.Stack>
 
-                            {selectedStreamGroup && (
-                              <div style={{ marginTop: '10px' }}>
-                                <strong className="ndb-mono">{`Group: ${selectedStreamGroup}`}</strong>
-                                <div style={{ marginTop: '6px' }}>
-                                  <span className="ndb-muted">{`Consumers (${streamConsumers.length})`}</span>
-                                  {streamConsumers.length > 0 && (
-                                    <table className="ndb-table">
-                                      <thead>
-                                        <tr>
-                                          <th>Consumer</th>
-                                          <th>Pending</th>
-                                          <th>Idle (ms)</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {streamConsumers.map((c) => (
-                                          <tr key={c.name}>
-                                            <td className="ndb-mono">{c.name}</td>
-                                            <td className="ndb-mono">{c.pending}</td>
-                                            <td className="ndb-mono">{c.idleMs}</td>
-                                          </tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  )}
-                                </div>
-                                <div style={{ marginTop: '6px' }}>
-                                  <span className="ndb-muted">{`Pending Entries (${streamPending.length})`}</span>
-                                  {streamPending.length > 0 && (
-                                    <table className="ndb-table">
-                                      <thead>
-                                        <tr>
-                                          <th>Entry ID</th>
-                                          <th>Consumer</th>
-                                          <th>Idle (ms)</th>
-                                          <th>Deliveries</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody>
-                                        {streamPending.map((p) => (
-                                          <tr key={p.id}>
-                                            <td className="ndb-mono">{p.id}</td>
-                                            <td className="ndb-mono">{p.consumer}</td>
-                                            <td className="ndb-mono">{p.idleMs}</td>
-                                            <td className="ndb-mono">{p.deliveryCount}</td>
-                                          </tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </div>
+                              {streamGroups.length === 0 ? (
+                                <S.Text variant="caption" tone="muted" size="sm">
+                                  No consumer groups configured for this stream.
+                                </S.Text>
+                              ) : (
+                                <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                                  <S.Stack direction="col" gap={0}>
+                                    <S.Stack
+                                      direction="row"
+                                      align="center"
+                                      gap={8}
+                                      layout={{ px: 10, py: 7, surface: 'subtle', border: 'bottom' }}
+                                    >
+                                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Group</S.Text>
+                                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 76 }}>Consumers</S.Text>
+                                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 64 }}>Pending</S.Text>
+                                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ flex: 1 }}>Last Delivered ID</S.Text>
+                                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 56 }}>Lag</S.Text>
+                                      <S.Text variant="caption" tone="muted" weight="semibold" size="xs" layout={{ width: 136 }}>Inspect</S.Text>
+                                    </S.Stack>
+                                    {streamGroups.map((g) => (
+                                      <S.Stack
+                                        key={g.name}
+                                        direction="row"
+                                        align="center"
+                                        gap={8}
+                                        layout={{ px: 10, py: 6, border: 'bottom' }}
+                                      >
+                                        <S.Text variant="mono" size="xs" weight="semibold" truncate layout={{ flex: 1 }}>{g.name}</S.Text>
+                                        <S.Text variant="mono" size="xs" layout={{ width: 76 }}>{String(g.consumers)}</S.Text>
+                                        <S.Text variant="mono" size="xs" layout={{ width: 64 }}>{String(g.pending)}</S.Text>
+                                        <S.Text variant="mono" size="xs" truncate layout={{ flex: 1 }}>{g.lastDeliveredId}</S.Text>
+                                        <S.Text variant="mono" size="xs" layout={{ width: 56 }}>{String(g.lag ?? '—')}</S.Text>
+                                        <S.Box layout={{ width: 136 }}>
+                                          <S.Button
+                                            variant="ghost"
+                                            size="xs"
+                                            active={selectedStreamGroup === g.name}
+                                            onClick={() => void handleInspectStreamGroup(detail.key, g.name)}
+                                          >
+                                            Consumers & Pending
+                                          </S.Button>
+                                        </S.Box>
+                                      </S.Stack>
+                                    ))}
+                                  </S.Stack>
+                                </S.Box>
+                              )}
+
+                              {selectedStreamGroup && (
+                                <S.Stack direction="col" gap={8} layout={{ pt: 4 }}>
+                                  <S.Text variant="mono" size="sm" weight="semibold">
+                                    {`Group: ${selectedStreamGroup}`}
+                                  </S.Text>
+
+                                  <S.Stack direction="col" gap={4}>
+                                    <S.Text variant="caption" tone="muted" size="xs">
+                                      {`Consumers (${streamConsumers.length})`}
+                                    </S.Text>
+                                    {streamConsumers.length > 0 && (
+                                      <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                                        <S.Table
+                                          compact
+                                          striped
+                                          columns={[
+                                            { key: 'name', label: 'Consumer' },
+                                            { key: 'pending', label: 'Pending' },
+                                            { key: 'idleMs', label: 'Idle (ms)' },
+                                          ]}
+                                          rows={streamConsumers.map((c) => ({
+                                            name: c.name,
+                                            pending: c.pending,
+                                            idleMs: c.idleMs,
+                                          }))}
+                                        />
+                                      </S.Box>
+                                    )}
+                                  </S.Stack>
+
+                                  <S.Stack direction="col" gap={4}>
+                                    <S.Text variant="caption" tone="muted" size="xs">
+                                      {`Pending Entries (${streamPending.length})`}
+                                    </S.Text>
+                                    {streamPending.length > 0 && (
+                                      <S.Box surface="card" border="all" radius="md" overflow="hidden">
+                                        <S.Table
+                                          compact
+                                          striped
+                                          columns={[
+                                            { key: 'id', label: 'Entry ID' },
+                                            { key: 'consumer', label: 'Consumer' },
+                                            { key: 'idleMs', label: 'Idle (ms)' },
+                                            { key: 'deliveryCount', label: 'Deliveries' },
+                                          ]}
+                                          rows={streamPending.map((p) => ({
+                                            id: p.id,
+                                            consumer: p.consumer,
+                                            idleMs: p.idleMs,
+                                            deliveryCount: p.deliveryCount,
+                                          }))}
+                                        />
+                                      </S.Box>
+                                    )}
+                                  </S.Stack>
+                                </S.Stack>
+                              )}
+                            </S.Stack>
+                          </S.Card>
                         )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </PluginSplitPane>
-        </div>
+                      </S.Stack>
+                    </S.ScrollArea>
+                  )}
+                </S.Stack>
+              </S.Stack>
+            )}
+          </S.Stack>
+        </S.SplitPane>
       )}
 
-      {/* Collapsible Interactive Redis CLI Console with Up/Down history */}
+      {/* Collapsible Interactive Redis CLI Console */}
       {tab.showCli && (
-        <div className="ndb-redis-cli">
-          <div className="ndb-redis-cli-head">
-            <strong className="ndb-mono">{`redis:${tab.db}> CLI`}</strong>
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-ghost ndb-btn-xs"
+        <S.Stack
+          direction="col"
+          layout={{
+            height: 210,
+            flexShrink: 0,
+            surface: 'card',
+            border: 'top',
+          }}
+        >
+          <S.Stack
+            direction="row"
+            align="center"
+            gap={6}
+            layout={{ px: 10, py: 5, surface: 'subtle', border: 'bottom', flexShrink: 0 }}
+          >
+            <S.Text variant="mono" size="xs" weight="semibold">
+              {`redis:${tab.db}> CLI`}
+            </S.Text>
+            <Spacer />
+            <S.Button
+              variant="ghost"
+              size="xs"
               onClick={() => onUpdateTab({ cliHistory: [] })}
             >
               {t('Clear')}
-            </button>
-            <button
-              type="button"
-              className="ndb-icon-btn"
+            </S.Button>
+            <S.Button
+              variant="ghost"
+              size="xs"
+              title={t('Close')}
               onClick={() => onUpdateTab({ showCli: false })}
             >
-              <Icon name="x" />
-            </button>
-          </div>
-          <div className="ndb-redis-cli-log ndb-mono">
-            {tab.cliHistory.map((item, i) => (
-              <div key={i} className="ndb-cli-entry">
-                <div className="ndb-cli-cmd">{`> ${item.command}${item.args.length ? ' ' + item.args.join(' ') : ''}`}</div>
-                <pre className={item.isError ? 'ndb-cli-err' : 'ndb-cli-out'}>{item.formatted}</pre>
-              </div>
-            ))}
-          </div>
-          <form className="ndb-redis-cli-input" onSubmit={(e) => void handleCliSubmit(e)}>
-            <span className="ndb-mono ndb-primary-text">{`db${tab.db}>`}</span>
-            <input
-              type="text"
-              className="ndb-mono"
-              placeholder="PING, GET mykey, INFO server, KEYS * (↑/↓ history)"
+              <Icon name="x" size={12} />
+            </S.Button>
+          </S.Stack>
+
+          <S.ScrollArea axis="y" layout={{ flex: 1, minHeight: 0, p: 8 }}>
+            <S.Stack direction="col" gap={6}>
+              {tab.cliHistory.map((item, i) => (
+                <S.Stack key={i} direction="col" gap={2}>
+                  <S.Text variant="mono" size="xs" tone="primary" weight="semibold">
+                    {`> ${item.command}${item.args.length ? ' ' + item.args.join(' ') : ''}`}
+                  </S.Text>
+                  <S.Text
+                    variant="mono"
+                    size="xs"
+                    tone={item.isError ? 'danger' : 'default'}
+                    selectable
+                  >
+                    {item.formatted}
+                  </S.Text>
+                </S.Stack>
+              ))}
+            </S.Stack>
+          </S.ScrollArea>
+
+          <S.Stack
+            direction="row"
+            align="center"
+            gap={6}
+            layout={{ px: 10, py: 6, surface: 'subtle', border: 'top', flexShrink: 0 }}
+          >
+            <S.Text variant="mono" size="xs" tone="primary" weight="semibold">
+              {`db${tab.db}>`}
+            </S.Text>
+            <S.Input
+              size="xs"
+              placeholder="PING, GET mykey, INFO server, KEYS *"
               value={tab.cliInput}
-              onKeyDown={handleCliKeyDown}
-              onChange={(e) => onUpdateTab({ cliInput: e.currentTarget.value })}
+              layout={{ flex: 1 }}
+              onChange={(val) => onUpdateTab({ cliInput: val })}
+              onSubmit={() => void handleCliSubmit()}
             />
-            <button type="submit" className="ndb-btn ndb-btn-primary ndb-btn-xs">
+            {(tab.cliCommandHistory?.length ?? 0) > 0 && (
+              <>
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  title="Previous command"
+                  onClick={() => handleCliHistoryNav('prev')}
+                >
+                  ↑
+                </S.Button>
+                <S.Button
+                  variant="ghost"
+                  size="xs"
+                  title="Next command"
+                  onClick={() => handleCliHistoryNav('next')}
+                >
+                  ↓
+                </S.Button>
+              </>
+            )}
+            <S.Button
+              variant="primary"
+              size="xs"
+              onClick={() => void handleCliSubmit()}
+            >
               {t('Run')}
-            </button>
-          </form>
-        </div>
+            </S.Button>
+          </S.Stack>
+        </S.Stack>
       )}
-    </div>
+    </S.Stack>
   );
 }

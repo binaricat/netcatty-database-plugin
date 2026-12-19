@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import {renderToStaticMarkup} from 'react-dom/server';
+import {renderSemantic} from './_semanticTestHelper';
 import type {PluginContext} from '@netcatty/plugin-sdk';
 import {createRedisWorkbenchController} from '../src/useRedisWorkbench';
 import {RedisWorkbench,redisDisplay,redisTextParts} from '../src/RedisWorkbench';
@@ -12,7 +12,7 @@ const bulk=(text:string):RedisValue=>({type:'bulk',value:bytes(text)});
 function fake(){let closed=false,closes=0;const commands:(readonly(string|Uint8Array)[])[]=[];return {get closes(){return closes;},commands,session:{get isClosed(){return closed;},close:async()=>{closes++;closed=true;},request:async(args:readonly(string|Uint8Array)[]):Promise<RedisValue>=>{commands.push(args);switch(args[0]){case'INFO':return bulk('# Server\r\nredis_version:7.2.0\r\n');case'SCAN':return {type:'array',value:[bulk('0'),{type:'array',value:[{type:'bulk',value:new Uint8Array([255,0])}]}]};case'TYPE':return {type:'simple',value:bytes('string')};case'TTL':case'PTTL':return {type:'integer',value:-1};case'GET':return bulk('value');default:throw Error('unexpected');}}}};}
 test('rendering empty declarations never contacts network and does not imply host lack of support',()=>{
  let calls=0;const context={environment:{locale:'en',theme:'light'},network:{connect:async()=>{calls++;throw Error('must not connect');}}} as unknown as PluginContext;
- const html=renderToStaticMarkup(React.createElement(RedisWorkbench,{context,declaredEndpoints:[]}));assert.equal(calls,0);assert.match(html,/No Redis TLS endpoint is declared/);assert.doesNotMatch(html,/Connect Redis|type="password"|Scan keys/);assert.doesNotMatch(html,/127\.0\.0\.1|localhost/);
+ const tree=renderSemantic(React.createElement(RedisWorkbench,{context,declaredEndpoints:[]}));assert.equal(calls,0);assert.match(tree.text,/No Redis TLS endpoint is declared/);assert.doesNotMatch(tree.markup,/Connect Redis|"type":"password"|Scan keys/);assert.doesNotMatch(tree.text,/127\.0\.0\.1|localhost/);
 });
 test('controller admits only declared endpoint and performs no automatic browser queries after connect',async()=>{
  const f=fake();let calls=0;const vm=createRedisWorkbenchController({connect:async options=>{calls++;assert.equal(options.endpoint,endpoint);return f.session;}},[endpoint]);
@@ -42,14 +42,14 @@ test('binary/long value display does not mutate data or omit fragments',()=>{
 });
 
 test('configured UI masks credentials and host feature absence is distinct from missing endpoint',()=>{
- const enabled={environment:{locale:'en',theme:'light'},enabledFeatures:new Set(['network.byte-streams']),network:{}} as unknown as PluginContext;const html=renderToStaticMarkup(React.createElement(RedisWorkbench,{context:enabled,declaredEndpoints:[endpoint]}));assert.match(html,/type="password"/);assert.match(html,/disabled=""[^>]*>Connect Redis/);
- const disabled={environment:{locale:'en',theme:'light'},enabledFeatures:new Set(),network:{}} as unknown as PluginContext;const unavailable=renderToStaticMarkup(React.createElement(RedisWorkbench,{context:disabled,declaredEndpoints:[endpoint]}));assert.match(unavailable,/has not enabled the network.byte-streams/);assert.doesNotMatch(unavailable,/type="password"|Connect Redis/);
+ const enabled={environment:{locale:'en',theme:'light'},enabledFeatures:new Set(['network.byte-streams']),network:{}} as unknown as PluginContext;const tree=renderSemantic(React.createElement(RedisWorkbench,{context:enabled,declaredEndpoints:[endpoint]}));assert.ok(tree.findAll('Input').some((i)=>i.props.type==='password'));assert.match(tree.markup,/"disabled":true[^\]]*\]Connect Redis/);
+ const disabled={environment:{locale:'en',theme:'light'},enabledFeatures:new Set(),network:{}} as unknown as PluginContext;const unavailable=renderSemantic(React.createElement(RedisWorkbench,{context:disabled,declaredEndpoints:[endpoint]}));assert.match(unavailable.text,/has not enabled the network.byte-streams/);assert.doesNotMatch(unavailable.markup,/"type":"password"|Connect Redis/);
 });
 
 test('Chinese empty endpoint state follows host locale without exposing credential fields',()=>{
  const context={environment:{locale:'zh-CN',theme:'dark'},enabledFeatures:new Set(['network.byte-streams']),network:{}} as unknown as PluginContext;
- const html=renderToStaticMarkup(React.createElement(RedisWorkbench,{context,declaredEndpoints:[]}));
- assert.match(html,/未连接/);assert.match(html,/配置 Redis TLS 端点/);assert.doesNotMatch(html,/type="password"/);
+ const tree=renderSemantic(React.createElement(RedisWorkbench,{context,declaredEndpoints:[]}));
+ assert.match(tree.text,/未连接/);assert.match(tree.text,/配置 Redis TLS 端点/);assert.doesNotMatch(tree.markup,/"type":"password"/);
 });
 test('controller retains complete COUNT-hint oversized pages and preserves them on independent 1001-item failure',async()=>{
  const f=fake();let tooLarge=false;
