@@ -707,11 +707,18 @@ export class MqHttpDriver implements MqBrokerDriver {
       this.config?.org || 'public',
       'default',
     );
-    await this.requestJson(
+    const result = await this.requestJson<{
+      messagePublishResults?: Array<{ messageId?: string; errorCode?: number; errorMsg?: string }>;
+    }>(
       `/topics/persistent/${encodeURIComponent(tenant)}/${encodeURIComponent(namespace)}/${encodeURIComponent(target)}`,
       'POST',
-      { payload, key: options?.routingKey },
+      { messages: [{ payload, key: options?.routingKey }] },
     );
+    // A successful HTTP response can still contain a failed publish.
+    const ack = result?.messagePublishResults?.[0];
+    if (!ack?.messageId || ack.errorCode || ack.errorMsg) {
+      throw new Error(ack?.errorMsg || `Pulsar publish failed: ${ack?.errorCode ?? 'missing acknowledgment'}`);
+    }
     return { routed: true };
   }
 

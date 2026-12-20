@@ -336,6 +336,7 @@ export class PostgresDriver implements RelationalDriver {
     if (!transport) throw new Error('PostgreSQL driver requires a ByteStreamTransport');
     const started = performance.now();
     this.config = config;
+    this._serverVersion = '';
     this.transport = transport;
     const host = config.host ?? '127.0.0.1';
     const port = config.port ?? 5432;
@@ -811,16 +812,17 @@ export class PostgresDriver implements RelationalDriver {
   }
 
   async listTables(db?: string, schema = 'public'): Promise<TableSummary[]> {
+    // KWDB exposes pg_class, but not PostgreSQL's relation statistics functions.
+    const stats = this.engine === 'kwdb'
+      ? 'NULLIF(GREATEST(c.reltuples::bigint, 0), 0) AS row_est, NULL AS size_bytes'
+      : `GREATEST(CASE WHEN c.reltuples > 0 THEN c.reltuples::bigint
+                       ELSE COALESCE(pg_catalog.pg_stat_get_live_tuples(c.oid), 0)
+                  END, 0) AS row_est,
+         pg_catalog.pg_total_relation_size(c.oid) AS size_bytes`;
     const res = await this.query(
       `SELECT c.relname,
               c.relkind,
-              GREATEST(
-                CASE WHEN c.reltuples > 0 THEN c.reltuples::bigint
-                     ELSE COALESCE(pg_catalog.pg_stat_get_live_tuples(c.oid), 0)
-                END,
-                0
-              ) AS row_est,
-              pg_catalog.pg_total_relation_size(c.oid) AS size_bytes,
+              ${stats},
               pg_catalog.obj_description(c.oid, 'pg_class') AS comment
        FROM pg_catalog.pg_class c
        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -1264,6 +1266,9 @@ export class PostgresDriver implements RelationalDriver {
 
   async getTableStructure(db: string, schema: string, table: string): Promise<TableStructure> {
     const targetSchema = schema || 'public';
+    // pg_attribute.attidentity was introduced in PostgreSQL 10. Older catalogs
+    // still expose serial columns through their nextval defaults.
+    const identity = Number.parseInt(this.serverVersion, 10) < 10 ? '' : "a.attidentity <> '' OR ";
     const [relRes, colsRes, idxRes, fkRes, chkRes] = await Promise.all([
       this.query(
         `SELECT c.relkind,
@@ -1282,7 +1287,7 @@ export class PostgresDriver implements RelationalDriver {
                 pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_val,
                 COALESCE(pk.is_pk, false) AS is_pk,
                 pk.pk_pos,
-                (a.attidentity <> '' OR COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_auto,
+                (${identity}COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_auto,
                 pg_catalog.col_description(c.oid, a.attnum) AS comment
          FROM pg_catalog.pg_attribute a
          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid

@@ -228,6 +228,34 @@ export class KvHttpDriver implements KvDriver {
     return headers;
   }
 
+  private consulOss = false;
+
+  private async consulRequest(
+    path: string,
+    namespace: string | undefined,
+    method: 'GET' | 'PUT' | 'DELETE' = 'GET',
+    body?: string,
+  ) {
+    const { transport, endpoint, config } = this.requireConnected();
+    const headers = this.buildConsulHeaders();
+    if (body !== undefined) headers['Content-Type'] = 'text/plain; charset=utf-8';
+    const request = (url: string) => sendHttpRequest(transport, endpoint, url, {
+      method, headers, body, timeoutMs: config.timeoutMs ?? 15000,
+    });
+    if (!namespace || (namespace === 'default' && this.consulOss)) return request(path);
+
+    // Enterprise ACL tokens can have a different implicit namespace. Only omit
+    // the UI's default when OSS explicitly rejects the parameter before dispatch.
+    const separator = path.includes('?') ? '&' : '?';
+    const resp = await request(`${path}${separator}ns=${encodeURIComponent(namespace)}`);
+    if (namespace === 'default' && resp.status === 400 &&
+        /Namespaces are a Consul Enterprise feature/i.test(decodeResponseText(resp))) {
+      if (this.endpoint === endpoint) this.consulOss = true;
+      return request(path);
+    }
+    return resp;
+  }
+
   private nacosTokenQuery(params: URLSearchParams): void {
     const token = this.nacosAccessToken || this.config?.apiKey;
     if (token) {
@@ -238,6 +266,7 @@ export class KvHttpDriver implements KvDriver {
   async connect(config: ConnectionConfig, transport: ByteStreamTransport): Promise<ConnectionInfo> {
     const started = performance.now();
     this._engine = normalizeKvEngine(config.engine);
+    this.consulOss = false;
     const port = config.port ?? DEFAULT_PORTS[this._engine];
     const tls = resolveHttpTls(config.tlsMode, port);
 
@@ -563,18 +592,8 @@ export class KvHttpDriver implements KvDriver {
 
       case 'consul': {
         const encodedPrefix = prefix ? encodeKeyPath(prefix) : '';
-        const params = new URLSearchParams();
-        params.set('keys', '');
         const ns = options?.namespace || config.namespace;
-        if (ns) params.set('ns', ns);
-        const query = params.toString().replace('keys=', 'keys');
-        const path = `/v1/kv/${encodedPrefix}?${query}`;
-
-        const resp = await sendHttpRequest(transport, endpoint, path, {
-          method: 'GET',
-          headers: this.buildConsulHeaders(),
-          timeoutMs: config.timeoutMs ?? 15000,
-        });
+        const resp = await this.consulRequest(`/v1/kv/${encodedPrefix}?keys`, ns);
         if (resp.status === 404) return [];
         if (resp.status >= 400) {
           throw new Error(decodeResponseText(resp).trim() || `Consul list HTTP ${resp.status}`);
@@ -700,17 +719,7 @@ export class KvHttpDriver implements KvDriver {
 
       case 'consul': {
         const ns = options?.namespace || config.namespace;
-        const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
-        const resp = await sendHttpRequest(
-          transport,
-          endpoint,
-          `/v1/kv/${encodeKeyPath(key)}${query}`,
-          {
-            method: 'GET',
-            headers: this.buildConsulHeaders(),
-            timeoutMs: config.timeoutMs ?? 15000,
-          },
-        );
+        const resp = await this.consulRequest(`/v1/kv/${encodeKeyPath(key)}`, ns);
         if (resp.status === 404) return null;
         if (resp.status >= 400) {
           throw new Error(decodeResponseText(resp).trim() || `Consul get HTTP ${resp.status}`);
@@ -806,21 +815,7 @@ export class KvHttpDriver implements KvDriver {
 
       case 'consul': {
         const ns = options?.namespace || config.namespace;
-        const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
-        const resp = await sendHttpRequest(
-          transport,
-          endpoint,
-          `/v1/kv/${encodeKeyPath(key)}${query}`,
-          {
-            method: 'PUT',
-            headers: {
-              ...this.buildConsulHeaders(),
-              'Content-Type': 'text/plain; charset=utf-8',
-            },
-            body: value,
-            timeoutMs: config.timeoutMs ?? 15000,
-          },
-        );
+        const resp = await this.consulRequest(`/v1/kv/${encodeKeyPath(key)}`, ns, 'PUT', value);
         if (resp.status >= 400) {
           throw new Error(decodeResponseText(resp).trim() || `Consul put HTTP ${resp.status}`);
         }
@@ -889,17 +884,7 @@ export class KvHttpDriver implements KvDriver {
 
       case 'consul': {
         const ns = options?.namespace || config.namespace;
-        const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
-        const resp = await sendHttpRequest(
-          transport,
-          endpoint,
-          `/v1/kv/${encodeKeyPath(key)}${query}`,
-          {
-            method: 'DELETE',
-            headers: this.buildConsulHeaders(),
-            timeoutMs: config.timeoutMs ?? 15000,
-          },
-        );
+        const resp = await this.consulRequest(`/v1/kv/${encodeKeyPath(key)}`, ns, 'DELETE');
         if (resp.status >= 400) {
           throw new Error(decodeResponseText(resp).trim() || `Consul delete HTTP ${resp.status}`);
         }
@@ -1170,12 +1155,7 @@ export class KvHttpDriver implements KvDriver {
     const { transport, config, endpoint } = this.requireConnected();
     if (this._engine === 'consul') {
       const ns = options?.namespace || config.namespace;
-      const query = ns ? `?ns=${encodeURIComponent(ns)}` : '';
-      const resp = await sendHttpRequest(transport, endpoint, `/v1/catalog/services${query}`, {
-        method: 'GET',
-        headers: this.buildConsulHeaders(),
-        timeoutMs: config.timeoutMs ?? 15000,
-      });
+      const resp = await this.consulRequest('/v1/catalog/services', ns);
       if (resp.status >= 400) {
         throw new Error(decodeResponseText(resp).trim() || `Consul services HTTP ${resp.status}`);
       }

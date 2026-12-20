@@ -720,13 +720,38 @@ export class KafkaDriver implements MqBrokerDriver {
     return this.stream;
   }
 
+  // Only one reader may consume a response frame from a given connection.
+  private pending = 0;
+  private tail: Promise<void> = Promise.resolve();
+
   private async rpc(
     apiKey: number,
     apiVersion: number,
     body: Uint8Array,
     flexibleHeader = false,
   ): Promise<Uint8Array> {
-    const bs = this.requireStream();
+    const stream = this.requireStream();
+    if (this.pending >= 64) throw new Error('Kafka request queue full');
+    this.pending++;
+    const run = this.tail.then(() => {
+      if (this.requireStream() !== stream) throw new Error('Kafka connection changed');
+      return this.exchange(stream, apiKey, apiVersion, body, flexibleHeader);
+    });
+    this.tail = run.then(() => undefined, () => undefined);
+    try {
+      return await run;
+    } finally {
+      this.pending--;
+    }
+  }
+
+  private async exchange(
+    bs: BufferedByteStream,
+    apiKey: number,
+    apiVersion: number,
+    body: Uint8Array,
+    flexibleHeader = false,
+  ): Promise<Uint8Array> {
     const corrId = this.correlationId++;
     const frame = encodeKafkaRequestFrame(
       apiKey,

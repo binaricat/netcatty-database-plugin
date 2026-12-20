@@ -823,7 +823,7 @@ export class MysqlDriver implements RelationalDriver {
     const res = await this.query(
       `SELECT TABLE_NAME, ENGINE, TABLE_ROWS, (COALESCE(DATA_LENGTH,0) + COALESCE(INDEX_LENGTH,0)) AS size_bytes, TABLE_COMMENT
        FROM INFORMATION_SCHEMA.TABLES
-       WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+       WHERE TABLE_SCHEMA = ? AND TABLE_TYPE IN ('BASE TABLE', 'TABLE')
        ORDER BY TABLE_NAME`,
       { params: [targetDb] },
     );

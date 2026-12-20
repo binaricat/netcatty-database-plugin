@@ -1065,7 +1065,7 @@ test('SearchVectorDriver: Qdrant api-key, collections, scroll, vector search, up
   await driver.deleteDocument('embeddings', '2');
 });
 
-test('SearchVectorDriver: ChromaDB v2 & v1 fallback, collections CRUD, get/query/add/delete', async () => {
+test('SearchVectorDriver: ChromaDB v2 & v1 fallback, collections CRUD, get/query/upsert/delete', async () => {
   // v2 path
   const v2Mock = createMockHttpTransport((req) => {
     if (req.path === '/api/v2/version') return { text: '"0.5.5"' };
@@ -1078,7 +1078,7 @@ test('SearchVectorDriver: ChromaDB v2 & v1 fallback, collections CRUD, get/query
     if (req.method === 'POST' && req.path === '/api/v2/tenants/t1/databases/d1/collections/col-uuid-1/query') {
       return { json: { ids: [['r1']], documents: [['hello chroma']], metadatas: [[{ tag: 'a' }]], distances: [[0.12]] } };
     }
-    if (req.method === 'POST' && req.path === '/api/v2/tenants/t1/databases/d1/collections/col-uuid-1/add') {
+    if (req.method === 'POST' && req.path === '/api/v2/tenants/t1/databases/d1/collections/col-uuid-1/upsert') {
       return { json: true };
     }
     if (req.method === 'POST' && req.path === '/api/v2/tenants/t1/databases/d1/collections/col-uuid-1/delete') {

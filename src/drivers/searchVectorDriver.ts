@@ -5,7 +5,7 @@
  * - meilisearch (GET /version, /indexes, /indexes/{uid}/search, docs CRUD, Bearer token)
  * - couchdb (GET /, /_all_dbs, /{db}/_find & /_all_docs?include_docs=true, doc CRUD, Basic Auth)
  * - qdrant (GET /, /collections, /points/scroll & /points/search, upsert/delete points, api-key)
- * - chromadb (/api/v2/version fallback /api/v1/version, collections CRUD, get/query/add/delete)
+ * - chromadb (/api/v2/version fallback /api/v1/version, collections CRUD, get/query/upsert/delete)
  * - weaviate (GET /v1/meta, /v1/schema, POST /v1/graphql, /v1/objects CRUD, Bearer auth)
  *
  * 100% browser-sandbox compatible (no Node imports, no dynamic code execution).
@@ -1686,7 +1686,7 @@ export class SearchVectorDriver implements SearchDriver {
 
         await this.requestJson(
           'POST',
-          `${this.chromaBasePath()}/collections/${enc(colId)}/add`,
+          `${this.chromaBasePath()}/collections/${enc(colId)}/upsert`,
           body,
         );
         return { id: docId };
