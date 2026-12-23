@@ -4,7 +4,7 @@
 
 import React, { Suspense, lazy } from 'react';
 import { definePlugin } from '@netcatty/plugin-sdk';
-import { registerHostReactView } from '@netcatty/plugin-sdk/semantic';
+import { bindEnvironment, registerHostReactView } from '@netcatty/plugin-sdk/semantic-gpui';
 import { DatabaseWorkbench } from './ui/DatabaseWorkbench';
 import { createModalBridge } from './ui/sessionManager';
 
@@ -14,6 +14,7 @@ const ConnectionModalView = lazy(() =>
 
 export default definePlugin({
   activate(context) {
+    bindEnvironment(context.views, context.environment, context.clipboard);
     const modalBridge = createModalBridge();
     context.subscriptions.add(
       registerHostReactView(
