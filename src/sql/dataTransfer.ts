@@ -13,6 +13,7 @@ import {
 } from '../drivers/sqlDialect';
 import type {
   CellValue,
+  ColumnStructure,
   RelationalDriver,
   SqlDialect,
 } from '../drivers/types';
@@ -237,6 +238,7 @@ export interface TransferTableResult {
   table: string;
   rowsCopied: number;
   ddlExecuted?: string;
+  warnings?: string[];
   error?: string;
 }
 
@@ -292,11 +294,13 @@ export async function transferTables(
     }
   }
 
+  const pendingForeignKeys: string[] = [];
   for (let tIdx = 0; tIdx < tables.length; tIdx++) {
     if (options?.signal?.aborted) throw new Error('Data transfer aborted');
     const tableName = tables[tIdx];
     const structure = await sourceDriver.getTableStructure(srcDb, srcSchema, tableName);
 
+    const warnings: string[] = [];
     let ddlExecuted: string | undefined;
     if (createTables) {
       onProgress?.({
@@ -308,25 +312,54 @@ export async function transferTables(
         stage: 'ddl',
       });
 
-      if (options?.dropTargetIfExists) {
-        const dropSql = buildDropObjectSql(tgtDialect, tgtDb, tgtSchema, tableName, 'table', false);
-        await targetDriver.query(dropSql, { signal: options?.signal });
-      }
-
       const mysqlTransfer = srcDialect === 'mysql' && tgtDialect === 'mysql';
+      const mysql = sourceDriver.engine === 'mysql' && targetDriver.engine === 'mysql';
+      const indexes = mysql ? structure.indexes.filter((idx) => {
+        if (idx.primary) return false;
+        if (!idx.columns.length || idx.partial || idx.hasExpressions || idx.descending ||
+            (idx.type && idx.type.toUpperCase() !== 'BTREE')) {
+          warnings.push(`Skipped index: ${idx.name}`);
+          return false;
+        }
+        return true;
+      }) : [];
+      if (mysql) {
+        // IF NOT EXISTS can leave a pre-existing table in place. Never ALTER it.
+        for (const fk of structure.foreignKeys) {
+          if (!options?.dropTargetIfExists || fk.referencedSchema !== structure.database ||
+              !tables.includes(fk.referencedTable) || [fk.onDelete, fk.onUpdate].some(
+                (rule) => rule && !['RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION'].includes(rule))) {
+            warnings.push(`Skipped foreign key: ${fk.name}`);
+            continue;
+          }
+          pendingForeignKeys.push(...targetDriver.generateAlterTableDdl(tgtDb, tgtSchema, tableName, {
+            addForeignKeys: [{ ...fk, referencedSchema: tgtDb || tgtSchema }],
+          }));
+        }
+      }
       const ddl = buildCreateTableDdl(tgtDialect, tgtDb, tgtSchema, {
         name: tableName,
         ifNotExists: !options?.dropTargetIfExists,
+        mysql: mysql ? { engine: structure.engine, charset: structure.charset, collation: structure.collation, indexes } : undefined,
+        comment: mysql ? structure.comment ?? undefined : undefined,
         primaryKey: mysqlTransfer ? structure.indexes.find((idx) => idx.primary)?.columns : undefined,
         autoIncrement: mysqlTransfer ? structure.autoIncrement : undefined,
         columns: structure.columns.map((c) => ({
           name: c.name,
-          dataType: translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable),
+          dataType: mysql && c.collation && /^\w+$/.test(c.collation) && c.collation !== structure.collation
+            ? `${c.dataType} CHARACTER SET ${c.collation.split('_')[0]} COLLATE ${c.collation}`
+            : translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable),
+          defaultValue: mysql ? mysqlTransferDefault(c, warnings) : undefined,
+          comment: mysql ? c.comment ?? undefined : undefined,
           nullable: c.isPrimaryKey ? false : c.nullable,
           isPrimaryKey: c.isPrimaryKey,
           isAutoIncrement: mysqlTransfer && c.isAutoIncrement,
         })),
       });
+      if (options?.dropTargetIfExists) {
+        const dropSql = buildDropObjectSql(tgtDialect, tgtDb, tgtSchema, tableName, 'table', false);
+        await targetDriver.query(dropSql, { signal: options?.signal });
+      }
       await targetDriver.query(ddl, { signal: options?.signal });
       ddlExecuted = ddl;
     }
@@ -384,7 +417,13 @@ export async function transferTables(
       stage: 'done',
     });
 
-    results.push({ table: tableName, rowsCopied, ddlExecuted });
+    results.push({ table: tableName, rowsCopied, ddlExecuted, ...(warnings.length ? { warnings } : {}) });
+  }
+
+  // All selected parents and their rows must exist before validation.
+  for (const sql of pendingForeignKeys) {
+    if (options?.signal?.aborted) throw new Error('Data transfer aborted');
+    await targetDriver.query(sql, { signal: options?.signal });
   }
 
   return {
@@ -392,6 +431,20 @@ export async function transferTables(
     totalRowsCopied,
     executionMs: Math.round(performance.now() - started),
   };
+}
+
+function mysqlTransferDefault(column: ColumnStructure, warnings: string[]): string | undefined {
+  const raw = column.defaultValue;
+  if (raw == null || column.isAutoIncrement) return undefined;
+  // COLUMN_DEFAULT is unquoted. Only metadata-marked expressions are SQL;
+  // strings such as '0012', 'NULL' and 'CURRENT_TIMESTAMP' must stay literal.
+  if (/\bDEFAULT_GENERATED\b/i.test(column.extra ?? '')) {
+    if (/^CURRENT_TIMESTAMP(?:\([0-6]?\))?$/i.test(raw)) return raw;
+    warnings.push(`Skipped expression default: ${column.name}`);
+    return undefined;
+  }
+  if (/^bit\b/i.test(column.dataType) && /^b'[01]+'$/i.test(raw)) return raw;
+  return quoteSqlLiteral(raw, 'mysql');
 }
 
 function normalizeTransferCell(cell: CellValue, targetDialect: SqlDialect): string {

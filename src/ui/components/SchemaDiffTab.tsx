@@ -807,7 +807,7 @@ export function SchemaDiffTab({
                       rows={tab.transferResult.tables.map((r) => ({
                         table: r.table,
                         rowsCopied: r.rowsCopied,
-                        status: r.error ? r.error : 'OK',
+                        status: r.error || r.warnings?.join('; ') || 'OK',
                       }))}
                     />
                   </S.Box>

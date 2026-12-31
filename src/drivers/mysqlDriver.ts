@@ -1306,7 +1306,7 @@ export class MysqlDriver implements RelationalDriver {
 
     const [tblMetaRes, colsRes, idxRes, fkRes, ddlRes] = await Promise.all([
       this.query(
-        `SELECT TABLE_TYPE, ENGINE, TABLE_COMMENT, AUTO_INCREMENT
+        `SELECT TABLE_TYPE, ENGINE, TABLE_COMMENT, AUTO_INCREMENT, TABLE_COLLATION
          FROM INFORMATION_SCHEMA.TABLES
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
          LIMIT 1`,
@@ -1314,14 +1314,14 @@ export class MysqlDriver implements RelationalDriver {
       ),
       this.query(
         `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, COLUMN_COMMENT,
-                CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE
+                CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, NUMERIC_SCALE, COLLATION_NAME
          FROM INFORMATION_SCHEMA.COLUMNS
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
          ORDER BY ORDINAL_POSITION`,
         { params: [targetDb, table] },
       ),
       this.query(
-        `SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, SEQ_IN_INDEX
+        `SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, COLUMN_NAME, SEQ_IN_INDEX, SUB_PART, COLLATION
          FROM INFORMATION_SCHEMA.STATISTICS
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
          ORDER BY INDEX_NAME, SEQ_IN_INDEX`,
@@ -1388,6 +1388,7 @@ export class MysqlDriver implements RelationalDriver {
         maxLength: r[7] !== null ? Number(r[7]) : null,
         numericPrecision: r[8] !== null ? Number(r[8]) : null,
         numericScale: r[9] !== null ? Number(r[9]) : null,
+        collation: r[10] ? String(r[10]) : undefined,
       };
     });
 
@@ -1405,7 +1406,10 @@ export class MysqlDriver implements RelationalDriver {
         };
         indexMap.set(name, idx);
       }
-      if (r[3]) idx.columns.push(String(r[3]));
+      if (!r[3]) idx.hasExpressions = true;
+      else idx.columns.push(String(r[3]));
+      if (r[5] != null) idx.partial = true;
+      if (r[6] === 'D') idx.descending = true;
     }
 
     let createDdl = ddlRes?.results[0]?.rows[0]?.[1]
@@ -1437,6 +1441,7 @@ export class MysqlDriver implements RelationalDriver {
       return /\b(?:VIRTUAL|STORED|PERSISTENT)\s+GENERATED\b|\bGENERATED\b/i.test(cleaned);
     });
 
+    const tableCollation = tblMeta?.[4] ? String(tblMeta[4]) : null;
     return {
       database: targetDb,
       schema: targetDb,
@@ -1448,6 +1453,8 @@ export class MysqlDriver implements RelationalDriver {
       checkConstraints: [],
       createDdl,
       engine: tblMeta?.[1] ? String(tblMeta[1]) : undefined,
+      charset: tableCollation ? tableCollation.split('_')[0] : null,
+      collation: tableCollation,
       comment: tblMeta?.[2] ? String(tblMeta[2]) : null,
       autoIncrement: tblMeta?.[3] == null ? null : Number(tblMeta[3]),
       hasGeneratedColumns: hasGeneratedColumns || undefined,
