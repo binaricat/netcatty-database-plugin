@@ -1306,7 +1306,7 @@ export class MysqlDriver implements RelationalDriver {
 
     const [tblMetaRes, colsRes, idxRes, fkRes, ddlRes] = await Promise.all([
       this.query(
-        `SELECT TABLE_TYPE, ENGINE, TABLE_COMMENT
+        `SELECT TABLE_TYPE, ENGINE, TABLE_COMMENT, AUTO_INCREMENT
          FROM INFORMATION_SCHEMA.TABLES
          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
          LIMIT 1`,
@@ -1449,6 +1449,7 @@ export class MysqlDriver implements RelationalDriver {
       createDdl,
       engine: tblMeta?.[1] ? String(tblMeta[1]) : undefined,
       comment: tblMeta?.[2] ? String(tblMeta[2]) : null,
+      autoIncrement: tblMeta?.[3] == null ? null : Number(tblMeta[3]),
       hasGeneratedColumns: hasGeneratedColumns || undefined,
     };
   }

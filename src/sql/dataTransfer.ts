@@ -313,15 +313,18 @@ export async function transferTables(
         await targetDriver.query(dropSql, { signal: options?.signal });
       }
 
+      const mysqlTransfer = srcDialect === 'mysql' && tgtDialect === 'mysql';
       const ddl = buildCreateTableDdl(tgtDialect, tgtDb, tgtSchema, {
         name: tableName,
         ifNotExists: !options?.dropTargetIfExists,
+        primaryKey: mysqlTransfer ? structure.indexes.find((idx) => idx.primary)?.columns : undefined,
+        autoIncrement: mysqlTransfer ? structure.autoIncrement : undefined,
         columns: structure.columns.map((c) => ({
           name: c.name,
           dataType: translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable),
           nullable: c.isPrimaryKey ? false : c.nullable,
           isPrimaryKey: c.isPrimaryKey,
-          isAutoIncrement: false,
+          isAutoIncrement: mysqlTransfer && c.isAutoIncrement,
         })),
       });
       await targetDriver.query(ddl, { signal: options?.signal });
