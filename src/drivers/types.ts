@@ -835,6 +835,7 @@ export interface CreateTableSpec {
   name: string;
   columns: CreateColumnSpec[];
   primaryKey?: string[];
+  autoIncrement?: number | null;
   foreignKeys?: Array<{
     name?: string;
     columns: string[];

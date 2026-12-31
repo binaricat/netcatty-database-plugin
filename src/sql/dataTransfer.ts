@@ -13,7 +13,6 @@ import {
 } from '../drivers/sqlDialect';
 import type {
   CellValue,
-  ColumnStructure,
   RelationalDriver,
   SqlDialect,
 } from '../drivers/types';
@@ -314,19 +313,19 @@ export async function transferTables(
         await targetDriver.query(dropSql, { signal: options?.signal });
       }
 
+      const mysqlTransfer = srcDialect === 'mysql' && tgtDialect === 'mysql';
       const ddl = buildCreateTableDdl(tgtDialect, tgtDb, tgtSchema, {
         name: tableName,
         ifNotExists: !options?.dropTargetIfExists,
-        columns: structure.columns.map((c) => {
-          const targetType = translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable);
-          return {
-            name: c.name,
-            dataType: targetType,
-            nullable: c.isPrimaryKey ? false : c.nullable,
-            isPrimaryKey: c.isPrimaryKey,
-            isAutoIncrement: shouldPreserveAutoIncrement(c, structure.columns, tgtDialect, targetType),
-          };
-        }),
+        primaryKey: mysqlTransfer ? structure.indexes.find((idx) => idx.primary)?.columns : undefined,
+        autoIncrement: mysqlTransfer ? structure.autoIncrement : undefined,
+        columns: structure.columns.map((c) => ({
+          name: c.name,
+          dataType: translateColumnType(c.dataType, srcDialect, tgtDialect, c.nullable),
+          nullable: c.isPrimaryKey ? false : c.nullable,
+          isPrimaryKey: c.isPrimaryKey,
+          isAutoIncrement: mysqlTransfer && c.isAutoIncrement,
+        })),
       });
       await targetDriver.query(ddl, { signal: options?.signal });
       ddlExecuted = ddl;
@@ -393,31 +392,6 @@ export async function transferTables(
     totalRowsCopied,
     executionMs: Math.round(performance.now() - started),
   };
-}
-
-const MYSQL_AUTO_INCREMENT_INT_RE =
-  /^(?:tinyint|smallint|mediumint|int|integer|bigint)(?:\s*\(\s*\d+\s*\))?(?:\s+(?:unsigned|zerofill))*$/i;
-
-/**
- * Preserves auto-increment only for MySQL targets; other target dialects keep
- * the previous behavior (omitting auto-increment during transfer DDL).
- * MySQL requires AUTO_INCREMENT to be the leading column of an index and an
- * integer type, and transfer DDL only creates the PRIMARY KEY (not secondary
- * indexes), so the column must be the first primary-key column in column order
- * with a MySQL integer target type.
- */
-function shouldPreserveAutoIncrement(
-  column: ColumnStructure,
-  columns: readonly ColumnStructure[],
-  targetDialect: SqlDialect,
-  targetType: string,
-): boolean {
-  if (targetDialect !== 'mysql' || !column.isAutoIncrement) return false;
-  return (
-    Boolean(column.isPrimaryKey) &&
-    columns.find((col) => col.isPrimaryKey)?.name === column.name &&
-    MYSQL_AUTO_INCREMENT_INT_RE.test(targetType.trim())
-  );
 }
 
 function normalizeTransferCell(cell: CellValue, targetDialect: SqlDialect): string {

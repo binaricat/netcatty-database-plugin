@@ -259,6 +259,12 @@ export function buildCreateTableDdl(
     const pkCols = explicitPk.map((c) => quoteIdent(c, dialect)).join(', ');
     lines.push(`  PRIMARY KEY (${pkCols})`);
   }
+  // MySQL requires a leading key. A non-unique key also permits repeated IDs
+  // when a different column leads the composite primary key.
+  const auto = dialect === 'mysql' && spec.columns.find((c) => c.isAutoIncrement);
+  if (auto && explicitPk[0] !== auto.name && !auto.unique) {
+    lines.push(`  KEY (${quoteIdent(auto.name, dialect)})`);
+  }
   for (const fk of spec.foreignKeys ?? []) {
     const fkCols = fk.columns.map((c) => quoteIdent(c, dialect)).join(', ');
     const refDb =
@@ -288,6 +294,9 @@ export function buildCreateTableDdl(
     suffix = ` ENGINE = MergeTree() ORDER BY (${orderKey})`;
   } else if (dialect === 'mysql' && spec.comment) {
     suffix = ` COMMENT=${quoteString(spec.comment, dialect)}`;
+  }
+  if (auto && spec.autoIncrement && Number.isSafeInteger(spec.autoIncrement) && spec.autoIncrement > 0) {
+    suffix += ` AUTO_INCREMENT=${spec.autoIncrement}`;
   }
 
   const ddl = `CREATE TABLE ${ifNotExists}${qTable} (\n${lines.join(',\n')}\n)${suffix};`;

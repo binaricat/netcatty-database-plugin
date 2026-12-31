@@ -11,6 +11,7 @@ import type {
 function makeFakeSourceDriver(
   family: EngineFamily,
   columns: ColumnStructure[],
+  autoIncrement?: number,
 ): RelationalDriver {
   return {
     family,
@@ -21,6 +22,7 @@ function makeFakeSourceDriver(
         schema,
         table,
         columns,
+        autoIncrement,
         indexes: [],
         foreignKeys: [],
         checkConstraints: [],
@@ -159,7 +161,7 @@ test('transferTables omits AUTO_INCREMENT on MySQL when source column is not aut
   assert.doesNotMatch(createSql, /AUTO_INCREMENT/i);
 });
 
-test('transferTables omits AUTO_INCREMENT on MySQL composite PK when auto-increment column is not first', async () => {
+test('transferTables adds a supporting key and preserves the MySQL counter for a non-leading ID', async () => {
   const src = makeFakeSourceDriver('mysql', [
     {
       name: 'tenant',
@@ -185,7 +187,7 @@ test('transferTables omits AUTO_INCREMENT on MySQL composite PK when auto-increm
       isPrimaryKey: false,
       isAutoIncrement: false,
     },
-  ]);
+  ], 91);
   const { driver: tgt, queries } = makeFakeTargetDriver('mysql');
 
   await transferTables(src, tgt, ['comp_ai'], {
@@ -199,7 +201,9 @@ test('transferTables omits AUTO_INCREMENT on MySQL composite PK when auto-increm
   const createSql = queries.find((q) => /^CREATE TABLE\b/i.test(q));
   assert.ok(createSql, 'expected a CREATE TABLE statement to be executed on target');
   assert.match(createSql, /PRIMARY KEY \(`tenant`, `id`\)/i);
-  assert.doesNotMatch(createSql, /AUTO_INCREMENT/i);
+  assert.match(createSql, /`id` int\(11\) AUTO_INCREMENT/i);
+  assert.match(createSql, /^\s*KEY \(`id`\)/im);
+  assert.match(createSql, /AUTO_INCREMENT=91;/i);
 });
 
 test('transferTables preserves AUTO_INCREMENT on MySQL composite PK when auto-increment column is first', async () => {
