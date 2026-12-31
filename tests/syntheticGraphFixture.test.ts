@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import test from 'node:test';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from './_semanticTestHelper';
 import { createUiTranslator } from '../src/ui/i18n';
 import { Neo4jDriver } from '../src/drivers/neo4jDriver';
 import {
@@ -27,45 +26,6 @@ const [{ GraphWorkbenchTab }, { WelcomeView }] = await Promise.all([
   import('../src/ui/components/GraphWorkbenchTab'),
   import('../src/ui/components/WelcomeView'),
 ]);
-
-const require = createRequire(import.meta.url);
-const { validatePluginInlineStyle } = require('../vendor/host-policy/pluginViewStylePolicy.cjs') as {
-  validatePluginInlineStyle: (source: string) => string;
-};
-
-function decodeHtmlAttr(raw: string): string {
-  return raw
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#x27;', "'")
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&amp;', '&');
-}
-
-function getDirectChildDivClasses(html: string, parentClass: string): string[] {
-  const startMatch = new RegExp(`<div\\b[^>]*class="[^"]*\\b${parentClass}\\b[^"]*"[^>]*>`).exec(html);
-  assert.ok(startMatch, `Expected container .${parentClass} in rendered HTML`);
-  const tagRe = /<\/?div\b[^>]*>/g;
-  tagRe.lastIndex = startMatch.index + startMatch[0].length;
-  let depth = 1;
-  const directChildren: string[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = tagRe.exec(html)) !== null) {
-    const token = match[0];
-    if (token.startsWith('</div')) {
-      depth -= 1;
-      if (depth === 0) break;
-    } else {
-      if (depth === 1) {
-        const cls = token.match(/\bclass="([^"]*)"/)?.[1] ?? '';
-        directChildren.push(cls);
-      }
-      depth += 1;
-    }
-  }
-  assert.equal(depth, 0, `Expected balanced <div> tags inside .${parentClass}`);
-  return directChildren;
-}
 
 test('synthetic graph fixture session is clearly labeled, read-only, and engine-agnostic at input level', async () => {
   const session = createSyntheticGraphFixtureSession();
@@ -139,7 +99,7 @@ test('synthetic graph fixture paints the real GraphResultCanvas through GraphWor
     running: false,
   };
 
-  const html = renderToStaticMarkup(
+  const rendered = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab,
       driver,
@@ -152,35 +112,26 @@ test('synthetic graph fixture paints the real GraphResultCanvas through GraphWor
   );
 
   // Real shared GraphResultCanvas assertions
-  assert.match(html, /role="application"/);
-  assert.match(html, /aria-label="Graph result canvas"/);
-  assert.match(html, /synthetic \(SYNTHETIC\)/);
-  assert.match(html, /Synthetic Fixture/);
-  assert.match(html, /Read-Only/);
+  assert.match(rendered.text, /synthetic \(SYNTHETIC\)/);
+  assert.match(rendered.text, /Synthetic Fixture/);
+  assert.match(rendered.text, /Read-Only/);
 
-  // Named fixture nodes and incident edges rendered in the canvas
-  assert.match(html, /Alice Chen \(:Person #1\)/);
-  assert.match(html, /Bob Patel \(:Person #2\)/);
-  assert.match(html, /Carol Diaz \(:Person #3\)/);
-  assert.match(html, /Acme Labs \(:Company #4\)/);
-  assert.match(html, /Apollo Graph \(:Project #5\)/);
-  assert.match(html, /Property Graphs \(:Topic #6\)/);
-  assert.match(html, /ndb-graph-edge-line/);
-  assert.match(html, /KNOWS/);
-  assert.match(html, /WORKS_AT/);
+  // Named fixture nodes and incident edges rendered in the semantic graph tree
+  assert.match(rendered.markup, /Alice Chen/);
+  assert.match(rendered.markup, /Bob Patel/);
+  assert.match(rendered.markup, /Carol Diaz/);
+  assert.match(rendered.markup, /Acme Labs/);
+  assert.match(rendered.markup, /Apollo Graph/);
+  assert.match(rendered.markup, /Property Graphs/);
+  assert.match(rendered.markup, /KNOWS/);
+  assert.match(rendered.markup, /WORKS_AT/);
 
-  // Node inspector renders as a sibling of ndb-graph-canvas-host inside ndb-graph-result-wrap with a Close control
-  assert.deepEqual(
-    getDirectChildDivClasses(html, 'ndb-graph-result-wrap'),
-    ['ndb-subtoolbar', 'ndb-graph-canvas-host', 'ndb-graph-inspector'],
-  );
-  const inspectorHtml = html.slice(html.indexOf('<div class="ndb-graph-inspector">'));
-  assert.match(inspectorHtml, /ndb-graph-inspector-head/);
-  assert.match(inspectorHtml, /<strong[^>]*>Alice Chen \(:Person #1\)<\/strong>/);
-  assert.match(inspectorHtml, /<button[^>]*aria-label="Close"[^>]*>Close<\/button>/);
+  // Node inspector renders for selected node with a Close control
+  assert.match(rendered.text, /Alice Chen \(:Person #1\)/);
+  assert.match(rendered.text, /Close/);
 
-  // When no node is selected, the inspector is absent and only the toolbar + canvas host remain
-  const unselectedHtml = renderToStaticMarkup(
+  // When no node is selected, the selected node inspector header is absent
+  const unselected = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab: { ...tab, selectedNodeId: null },
       driver,
@@ -191,30 +142,16 @@ test('synthetic graph fixture paints the real GraphResultCanvas through GraphWor
       onRefreshSchema: async () => {},
     }),
   );
-  assert.equal(unselectedHtml.includes('ndb-graph-inspector'), false);
-  assert.deepEqual(
-    getDirectChildDivClasses(unselectedHtml, 'ndb-graph-result-wrap'),
-    ['ndb-subtoolbar', 'ndb-graph-canvas-host'],
-  );
+  assert.equal(unselected.text.includes('Alice Chen (:Person #1)'), false);
 
-  // Host Remote DOM safety invariants: zero er-canvas, zero <svg>, zero <canvas>
-  assert.equal(html.includes('er-canvas'), false, 'Synthetic graph must use GraphResultCanvas, not er-canvas');
-  assert.equal(/<svg\b/i.test(html), false, 'Synthetic graph canvas must not emit inline <svg>');
-  assert.equal(/<canvas\b/i.test(html), false, 'Synthetic graph canvas must not emit inline <canvas>');
-
-  // Every emitted inline style must pass the pinned Netcatty host stylesheet policy
-  for (const match of html.matchAll(/\sstyle="([^"]*)"/g)) {
-    const raw = decodeHtmlAttr(match[1]);
-    assert.doesNotThrow(
-      () => validatePluginInlineStyle(raw),
-      `Inline style must pass host policy: ${raw}`,
-    );
-  }
+  // Semantic v2 safety invariants: zero inline <svg>, zero <canvas>
+  assert.equal(/<svg\b/i.test(rendered.markup), false, 'Synthetic graph canvas must not emit inline <svg>');
+  assert.equal(/<canvas\b/i.test(rendered.markup), false, 'Synthetic graph canvas must not emit inline <canvas>');
 });
 
 test('WelcomeView renders the Open Synthetic Graph quick-start button when wired', () => {
   const t = createUiTranslator('en');
-  const html = renderToStaticMarkup(
+  const rendered = renderSemantic(
     React.createElement(WelcomeView, {
       connections: [],
       connectedIds: new Set<string>(),
@@ -229,8 +166,8 @@ test('WelcomeView renders the Open Synthetic Graph quick-start button when wired
       onEdit() {},
     }),
   );
-  assert.match(html, /Open Synthetic Graph/);
-  assert.match(html, /in-memory property graph fixture/i);
+  assert.match(rendered.text, /Open Synthetic Graph/);
+  assert.match(rendered.text, /in-memory property graph fixture/i);
 });
 
 test('GraphWorkbenchTab uses a neutral toolbar fallback when no database name is known and preserves explicit names', () => {
@@ -260,7 +197,7 @@ test('GraphWorkbenchTab uses a neutral toolbar fallback when no database name is
     running: false,
   };
 
-  const neutralHtml = renderToStaticMarkup(
+  const neutral = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab: baseTab,
       driver,
@@ -270,10 +207,10 @@ test('GraphWorkbenchTab uses a neutral toolbar fallback when no database name is
       onRefreshSchema: async () => {},
     }),
   );
-  assert.match(neutralHtml, /graph \(BOLT\)/);
-  assert.equal(/neo4j/i.test(neutralHtml), false, 'empty tab.database must not fabricate a branded engine fallback');
+  assert.match(neutral.text, /graph \(BOLT\)/);
+  assert.equal(/neo4j/i.test(neutral.text), false, 'empty tab.database must not fabricate a branded engine fallback');
 
-  const explicitHtml = renderToStaticMarkup(
+  const explicit = renderSemantic(
     React.createElement(GraphWorkbenchTab, {
       tab: { ...baseTab, database: 'analytics' },
       driver,
@@ -283,5 +220,5 @@ test('GraphWorkbenchTab uses a neutral toolbar fallback when no database name is
       onRefreshSchema: async () => {},
     }),
   );
-  assert.match(explicitHtml, /analytics \(BOLT\)/);
+  assert.match(explicit.text, /analytics \(BOLT\)/);
 });

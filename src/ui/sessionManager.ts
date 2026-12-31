@@ -4,7 +4,7 @@
  */
 
 import type { PluginContext } from '@netcatty/plugin-sdk';
-import type { PluginCodeEditorCompletionSchema } from '@netcatty/plugin-sdk/host-react';
+import type { PluginCodeEditorCompletionSchema } from '@netcatty/plugin-sdk/semantic';
 import {
   createDriverAsync,
   type AnyDatabaseDriver,

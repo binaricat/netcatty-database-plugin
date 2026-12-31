@@ -92,8 +92,9 @@ test('engine rasters and sources match licensed ledger hashes and retain actual 
     assert.doesNotMatch(source, /currentColor|grayscale/);
     assert.match(source, /#[a-fA-F\d]{6}/);
   }
-  const css = readFileSync('src/style.css', 'utf8');
-  assert.match(css, /\.engine-mark,\.engine-icon,\.engine-fallback \{ border: 0; background: transparent; border-radius: 0; box-shadow: none; opacity: 1; filter: none;/);
+  const badgeSrc = readFileSync('src/ui/components/EngineBadge.tsx', 'utf8');
+  assert.match(badgeSrc, /S\.Image/);
+  assert.match(badgeSrc, /asset:assets\/icons\/\$\{profile\.icon\}-\$\{variant\}\.png/);
 });
 
 test('queries quote identifiers by active engine and AI receives the actual dialect without execution', () => {

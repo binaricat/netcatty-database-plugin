@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, Spacer, StatusBanner } from './ui/semanticKit';
 import React, { useEffect, useState } from 'react';
 import type { PluginContext } from '@netcatty/plugin-sdk';
 import type { SelectedSshHost } from './hostStreamEndpoint';
@@ -61,21 +63,26 @@ export function SshHostDatabasePanel({
 
   if (!vm.hostStreamsEnabled) {
     return (
-      <section className="redis-workbench" aria-label={t('SSH host database')}>
-        <header className="results-heading">
-          <strong>{t('SSH host database')}</strong>
-          <span role="status">{t('Unavailable')}</span>
-        </header>
-        <p>{t('This Netcatty host has not enabled network.host-byte-streams. Upgrade Netcatty or enable host byte streams to connect databases over SSH.')}</p>
-      </section>
+      <S.Stack direction="col" gap={10}>
+        <S.Stack direction="row" align="center" gap={8}>
+          <S.Text variant="h2" size="md" weight="semibold">{t('SSH host database')}</S.Text>
+          <S.Badge tone="muted" variant="soft" size="xs">{t('Unavailable')}</S.Badge>
+        </S.Stack>
+        <StatusBanner
+          tone="warning"
+          message={t('This Netcatty host has not enabled network.host-byte-streams. Upgrade Netcatty or enable host byte streams to connect databases over SSH.')}
+        />
+      </S.Stack>
     );
   }
 
   return (
-    <section className="redis-workbench" aria-label={t('SSH host database')}>
-      <header className="results-heading">
-        <strong>{`${t('SSH host database')} · ${selectedHost.metadata.label.slice(0, 128)}`}</strong>
-        <span className={`redis-connection-status ${connected ? 'is-connected' : ''}`} role="status">
+    <S.Stack direction="col" gap={10}>
+      <S.Stack direction="row" align="center" gap={8} wrap>
+        <S.Text variant="h2" size="md" weight="semibold">
+          {`${t('SSH host database')} · ${selectedHost.metadata.label.slice(0, 128)}`}
+        </S.Text>
+        <S.Badge tone={connected ? 'success' : 'muted'} variant="soft" size="xs">
           {vm.status === 'connected'
             ? t('Connected · SSH stream / read only')
             : vm.status === 'connecting'
@@ -83,197 +90,191 @@ export function SshHostDatabasePanel({
               : vm.status === 'closed'
                 ? t('Connection closed')
                 : t('Not connected')}
-        </span>
-        <button
-          className="secondary toolbar-button"
+        </S.Badge>
+        <Spacer />
+        <S.Button
+          variant="secondary"
+          size="xs"
           disabled={vm.status === 'disconnected'}
           onClick={() => vm.controller.disconnect()}
         >
           {vm.status === 'connecting' ? t('Cancel connection') : t('Disconnect')}
-        </button>
-      </header>
+        </S.Button>
+      </S.Stack>
 
-      <p className="hint">
+      <S.Text variant="caption" tone="muted" size="xs">
         {t('Connects through the selected Netcatty SSH host using bounded host byte streams. Netcatty confirms every destination; SSH credentials stay in Netcatty.')}
-      </p>
+      </S.Text>
 
-      <div className="redis-connection-fields">
-        <label>
-          {t('Engine')}
-          <select
-            aria-label={t('SSH database engine')}
+      <S.Stack direction="row" align="end" gap={8} wrap>
+        <FormField label={t('Engine')} width={200}>
+          <S.Select
+            size="sm"
             value={engine}
             disabled={connected || vm.busy}
-            onChange={(event) => handleEngineChange(event.currentTarget.value as SshHostSqlEngine)}
-          >
-            <option value="postgres">PostgreSQL (SCRAM-SHA-256)</option>
-            <option value="mysql">MySQL / MariaDB</option>
-          </select>
-        </label>
-        <label>
-          {t('Destination on SSH host')}
-          <input
-            aria-label={t('Database destination endpoint')}
-            autoComplete="off"
-            maxLength={512}
+            options={[
+              { value: 'postgres', label: 'PostgreSQL (SCRAM-SHA-256)' },
+              { value: 'mysql', label: 'MySQL / MariaDB' },
+            ]}
+            onChange={(value) => handleEngineChange(value as SshHostSqlEngine)}
+          />
+        </FormField>
+        <FormField label={t('Destination on SSH host')} flex={1}>
+          <S.Input
+            size="sm"
             placeholder={DEFAULT_ENDPOINTS[engine]}
             value={endpoint}
             disabled={connected || vm.busy}
-            onChange={(event) => setEndpoint(event.currentTarget.value)}
+            onChange={(value) => setEndpoint(value.slice(0, 512))}
           />
-        </label>
-        <label>
-          {t('Database')}
-          <input
-            aria-label={t('Database name')}
-            autoComplete="off"
-            maxLength={128}
+        </FormField>
+        <FormField label={t('Database')} width={150}>
+          <S.Input
+            size="sm"
             value={database}
             disabled={connected || vm.busy}
-            onChange={(event) => setDatabase(event.currentTarget.value)}
+            onChange={(value) => setDatabase(value.slice(0, 128))}
           />
-        </label>
+        </FormField>
         {engine === 'postgres' && (
-          <label>
-            {t('Schema')}
-            <input
-              aria-label={t('PostgreSQL schema')}
-              autoComplete="off"
-              maxLength={128}
+          <FormField label={t('Schema')} width={130}>
+            <S.Input
+              size="sm"
               value={schema}
               disabled={connected || vm.busy}
-              onChange={(event) => setSchema(event.currentTarget.value)}
+              onChange={(value) => setSchema(value.slice(0, 128))}
             />
-          </label>
+          </FormField>
         )}
-        <label>
-          {t('Username')}
-          <input
-            aria-label={t('Database username')}
-            autoComplete="off"
-            maxLength={128}
+        <FormField label={t('Username')} width={140}>
+          <S.Input
+            size="sm"
             value={username}
             disabled={connected || vm.busy}
-            onChange={(event) => setUsername(event.currentTarget.value)}
+            onChange={(value) => setUsername(value.slice(0, 128))}
           />
-        </label>
-        <label>
-          {t('Password')}
-          <input
-            aria-label={t('Database password')}
+        </FormField>
+        <FormField label={t('Password')} width={140}>
+          <S.Input
+            size="sm"
             type="password"
-            autoComplete="off"
-            maxLength={1024}
             value={password}
             disabled={connected || vm.busy}
-            onChange={(event) => setPassword(event.currentTarget.value)}
+            onChange={(value) => setPassword(value.slice(0, 1024))}
           />
-        </label>
-        <button
-          className="secondary toolbar-button"
+        </FormField>
+        <S.Button
+          variant="primary"
+          size="sm"
           disabled={connected || vm.busy || !endpoint.trim() || !database.trim() || !username.trim()}
           onClick={connect}
         >
           {t('Connect DB via SSH')}
-        </button>
-      </div>
+        </S.Button>
+      </S.Stack>
 
-      <p className="hint">
+      <S.Text variant="caption" tone="muted" size="xs">
         {t('Database credentials are used for this session only and are never saved. All queries run inside bounded read-only transactions.')}
-      </p>
+      </S.Text>
       {vm.error && (
-        <p role="status">{t('Database operation: {code}. No automatic retry.', { code: vm.error })}</p>
+        <StatusBanner
+          tone="danger"
+          message={t('Database operation: {code}. No automatic retry.', { code: vm.error })}
+        />
       )}
 
       {connected && (
-        <>
-          <div className="results-heading">
-            <button
-              className="secondary toolbar-button"
+        <S.Stack direction="col" gap={10}>
+          <S.Stack direction="row" align="center" gap={6} wrap>
+            <S.Button
+              variant="secondary"
+              size="xs"
               disabled={vm.busy}
               onClick={() => void vm.controller.listTables(engine === 'postgres' ? schema : database)}
             >
               {t('List tables')}
-            </button>
+            </S.Button>
             {vm.selectedTable && (
-              <button
-                className="secondary toolbar-button"
+              <S.Button
+                variant="primary"
+                size="xs"
                 disabled={vm.busy || !vm.columns.length}
                 onClick={() => void vm.controller.readSelectedTable(50)}
               >
                 {t('Read rows (read-only)')}
-              </button>
+              </S.Button>
             )}
-          </div>
+          </S.Stack>
 
-          <div className="redis-browser-grid">
-            <div aria-label={t('Tables')}>
-              {vm.tables.map((item) => (
-                <button
-                  key={item.name}
-                  className="secondary toolbar-button"
-                  aria-pressed={vm.selectedTable === item.name}
-                  disabled={vm.busy}
-                  onClick={() => void vm.controller.selectTable(item.name)}
-                >
-                  {`${item.name} (${item.kind})`}
-                </button>
-              ))}
-              {!vm.tables.length && <p className="hint">{t('Click List tables to inspect visible tables.')}</p>}
-            </div>
+          <S.Grid columns={2} gap={10}>
+            <S.Card padding={8}>
+              <S.Stack direction="col" gap={4}>
+                <S.Text variant="body" size="sm" weight="semibold">{t('Tables')}</S.Text>
+                {vm.tables.map((item) => (
+                  <S.Button
+                    key={item.name}
+                    variant={vm.selectedTable === item.name ? 'primary' : 'secondary'}
+                    size="xs"
+                    active={vm.selectedTable === item.name}
+                    disabled={vm.busy}
+                    onClick={() => void vm.controller.selectTable(item.name)}
+                  >
+                    {`${item.name} (${item.kind})`}
+                  </S.Button>
+                ))}
+                {!vm.tables.length && (
+                  <S.Text variant="caption" tone="muted" size="xs">
+                    {t('Click List tables to inspect visible tables.')}
+                  </S.Text>
+                )}
+              </S.Stack>
+            </S.Card>
 
-            <section aria-label={t('Table preview')}>
-              {vm.selectedTable && (
-                <>
-                  <strong>{`${vm.schema}.${vm.selectedTable}`}</strong>
-                  {vm.columns.length > 0 && (
-                    <div className="table-scroll">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>{t('Column')}</th>
-                            <th>{t('Type')}</th>
-                            <th>{t('Nullable')}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {vm.columns.map((col) => (
-                            <tr key={col.name}>
-                              <td>{col.name}</td>
-                              <td>{col.dataType}</td>
-                              <td>{col.nullable ? t('Yes') : t('No')}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                  {vm.result && (
-                    <div className="table-scroll">
-                      <table>
-                        <thead>
-                          <tr>
-                            {vm.result.columns.map((col) => <th key={col}>{col}</th>)}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {vm.result.rows.map((row, idx) => (
-                            <tr key={idx}>
-                              {row.map((cell, cIdx) => (
-                                <td key={cIdx}>{cell === null ? 'NULL' : String(cell).replaceAll('\0', '\\0')}</td>
-                              ))}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-          </div>
-        </>
+            <S.Card padding={8}>
+              <S.Stack direction="col" gap={8}>
+                <S.Text variant="body" size="sm" weight="semibold">
+                  {vm.selectedTable ? `${vm.schema}.${vm.selectedTable}` : t('Table preview')}
+                </S.Text>
+                {vm.selectedTable && vm.columns.length > 0 && (
+                  <S.ScrollArea axis="both" layout={{ surface: 'card', border: 'all', radius: 'md' }}>
+                    <S.Table
+                      compact
+                      striped
+                      columns={[
+                        { key: 'name', label: t('Column') },
+                        { key: 'dataType', label: t('Type') },
+                        { key: 'nullable', label: t('Nullable') },
+                      ]}
+                      rows={vm.columns.map((col) => ({
+                        name: col.name,
+                        dataType: col.dataType,
+                        nullable: col.nullable ? t('Yes') : t('No'),
+                      }))}
+                    />
+                  </S.ScrollArea>
+                )}
+                {vm.selectedTable && vm.result && (
+                  <S.ScrollArea axis="both" layout={{ surface: 'card', border: 'all', radius: 'md' }}>
+                    <S.Table
+                      compact
+                      striped
+                      columns={vm.result.columns.map((col, idx) => ({ key: `c${idx}`, label: col }))}
+                      rows={vm.result.rows.map((row) =>
+                        Object.fromEntries(
+                          row.map((cell, cIdx) => [
+                            `c${cIdx}`,
+                            cell === null ? 'NULL' : String(cell).replaceAll('\0', '\\0'),
+                          ])
+                        )
+                      )}
+                    />
+                  </S.ScrollArea>
+                )}
+              </S.Stack>
+            </S.Card>
+          </S.Grid>
+        </S.Stack>
       )}
-    </section>
+    </S.Stack>
   );
 }

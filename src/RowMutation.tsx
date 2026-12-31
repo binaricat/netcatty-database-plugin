@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { CodeBlock, FormField, Spacer, StatusBanner } from './ui/semanticKit';
 import {SqlPreview} from './SqlPreview';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
 import type {WorkbenchContext} from './databaseClient';
@@ -47,28 +49,116 @@ export function RowMutation({context,handleId,schema,table,original,onApplied,on
  const callback=useRef(onApplied);callback.current=onApplied;const snapshot=useMemo(()=>({schema,table,original:copy(original)}),[context.database,handleId]);
  const controller=useMemo(()=>createRowMutationController(context.database,handleId,snapshot.schema,snapshot.table,snapshot.original,()=>callback.current()),[context.database,handleId,snapshot]);const state=useSyncExternalStore(controller.subscribe,controller.getSnapshot,controller.getSnapshot);useEffect(()=>()=>controller.dispose(),[controller]);
  const tr=rowMutationTranslator(context.environment?.locale??'en'),locked=state.busy==='apply'||state.applied,columns=snapshot.schema.tables.find(value=>value.name===snapshot.table)?.columns??[];
- return <section className={`create-table row-mutation row-mutation-${state.kind}`} aria-label={tr('Edit or delete one row')}>
- <header className="row-mutation-panel-header"><h2>{tr(state.kind==='delete'?'Delete this row':'Edit values')}<span className="row-mutation-table-name">{snapshot.table}</span></h2><p className={state.kind==='delete'?'row-mutation-warning':'hint'}>{tr(state.kind==='delete'?'Permanently deletes 1 row after confirmation.':'Primary key values are read only. Only changed fields will be updated.')}</p></header>
- {!state.eligible?<p role="status">{tr('This row cannot be edited here. A regular table, primary key, complete row, at most 16 columns no BLOB columns, known trigger-free metadata and values within the edit limit are required.')}</p>:<>
- <div className="row-mutation-toolbar"><label className="row-mutation-mode">{tr('Action')}<select aria-label={tr('Row action')} value={state.kind} disabled={locked} onChange={event=>controller.setKind(event.currentTarget.value as 'update'|'delete')}><option value="update">{tr('Edit values')}</option><option value="delete">{tr('Delete this row')}</option></select></label></div>
- <div className="row-mutation-content">
- <section className="row-mutation-editor" aria-label={tr(state.kind==='delete'?'Original row':'Edit fields')}>
- <div className="row-mutation-section-heading"><h3>{tr(state.kind==='delete'?'Original row':'Edit fields')}</h3></div>
- {state.kind==='delete'?<pre className="row-mutation-original-json" tabIndex={0} aria-label={tr('Original row')}>{JSON.stringify(snapshot.original)}</pre>:<div className="row-mutation-fields">{columns.map(column=><div className="row-mutation-field" key={column.name}>
- <div className="row-mutation-field-heading"><strong>{column.name}</strong>{column.primaryKey?<span className="row-mutation-key">{tr('Primary key')}</span>:<span className="row-mutation-column-type">{column.type}{column.nullable===false?' · NOT NULL':''}</span>}</div>
- <div className="row-mutation-original-value"><span>{tr('Original value')}</span><pre className="row-mutation-value" tabIndex={0} aria-label={tr('Original: {name}',{name:column.name})}>{JSON.stringify(snapshot.original[column.name])}</pre></div>
- <div className="row-mutation-inputs"><label className="row-mutation-type">{tr('Value type')}<select aria-label={tr('Type: {name}',{name:column.name})} disabled={locked||column.primaryKey} value={state.fields[column.name].type} onChange={event=>controller.setField(column.name,{type:event.currentTarget.value as Field['type']})}><option value="text">{tr('Text')}</option><option value="number">{tr('Number')}</option><option value="null" disabled={column.nullable===false}>NULL</option></select></label><label className="row-mutation-new-value">{tr('New value')}<input aria-label={tr('Value: {name}',{name:column.name})} disabled={locked||column.primaryKey||state.fields[column.name].type==='null'} value={state.fields[column.name].value} onChange={event=>controller.setField(column.name,{value:event.currentTarget.value})}/></label></div>
- </div>)}</div>}
- </section>
- <section className="row-mutation-review" aria-label={tr('SQL and parameters')}>
- {state.review?<><div className="row-mutation-section-heading"><h3>SQL</h3></div><SqlPreview sql={state.review.sql} label={tr('Reviewed SQL')}/><div className="row-mutation-parameters row-mutation-parameters-compact"><strong>{tr('Parameters in binding order')}</strong><pre tabIndex={0} aria-label={tr('Reviewed parameters in binding order')}>{JSON.stringify(state.review.parameters)}</pre></div></>:null}
- </section>
- </div>
- </>}
- <p className="create-table-status row-mutation-status" role="status">{tr(state.notice??'')}</p>
- <footer className="row-mutation-actions row-mutation-footer">
- <button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>{tr(state.applied?'Close':'Cancel')}</button>
- {state.eligible?<><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'} onClick={()=>void controller.preview()}>{tr(state.busy==='preview'?'Preparing preview…':'Preview change')}</button><button className={state.kind==='delete'?'toolbar-button row-mutation-delete-confirm':'toolbar-button row-mutation-update-confirm'} disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>{tr(state.kind==='delete'?'Confirm delete one row':'Confirm update one row')}</button></>:null}
- </footer>
- </section>;
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="col" gap={4}>
+    <S.Stack direction="row" align="center" gap={6}>
+     <S.Text variant="h2" size="md" weight="semibold">{tr(state.kind==='delete'?'Delete this row':'Edit values')}</S.Text>
+     <S.Badge tone="muted" variant="soft" size="xs">{snapshot.table}</S.Badge>
+    </S.Stack>
+    {state.kind==='delete' ? (
+     <StatusBanner tone="danger" message={tr('Permanently deletes 1 row after confirmation.')}/>
+    ) : (
+     <S.Text variant="caption" tone="muted" size="xs">{tr('Primary key values are read only. Only changed fields will be updated.')}</S.Text>
+    )}
+   </S.Stack>
+   {!state.eligible ? (
+    <StatusBanner
+     tone="warning"
+     message={tr('This row cannot be edited here. A regular table, primary key, complete row, at most 16 columns no BLOB columns, known trigger-free metadata and values within the edit limit are required.')}
+    />
+   ) : (
+    <S.Stack direction="col" gap={10}>
+     <FormField label={tr('Action')} width={200}>
+      <S.Select
+       size="sm"
+       value={state.kind}
+       disabled={locked}
+       options={[{value:'update',label:tr('Edit values')},{value:'delete',label:tr('Delete this row')}]}
+       onChange={value=>controller.setKind(value as 'update'|'delete')}
+      />
+     </FormField>
+     <S.Stack direction="col" gap={8}>
+      <S.Text variant="h3" size="sm" weight="semibold">{tr(state.kind==='delete'?'Original row':'Edit fields')}</S.Text>
+      {state.kind==='delete' ? (
+       <CodeBlock code={JSON.stringify(snapshot.original)} maxHeight={200}/>
+      ) : (
+       <S.Stack direction="col" gap={8}>
+        {columns.map(column=>(
+         <S.Card key={column.name} padding={8}>
+          <S.Stack direction="col" gap={6}>
+           <S.Stack direction="row" align="center" gap={6}>
+            <S.Text variant="body" size="sm" weight="semibold">{column.name}</S.Text>
+            <Spacer />
+            {column.primaryKey ? (
+             <S.Badge tone="primary" variant="soft" size="xs">{tr('Primary key')}</S.Badge>
+            ) : (
+             <S.Text variant="caption" tone="muted" size="xs">{`${column.type}${column.nullable===false?' · NOT NULL':''}`}</S.Text>
+            )}
+           </S.Stack>
+           <S.Stack direction="col" gap={2}>
+            <S.Text variant="caption" tone="muted" size="xs">{tr('Original value')}</S.Text>
+            <CodeBlock code={JSON.stringify(snapshot.original[column.name])} maxHeight={80}/>
+           </S.Stack>
+           <S.Stack direction="row" align="end" gap={8} wrap>
+            <FormField label={tr('Value type')} width={130}>
+             <S.Select
+              size="sm"
+              disabled={locked||column.primaryKey}
+              value={state.fields[column.name].type}
+              options={[
+               {value:'text',label:tr('Text')},
+               {value:'number',label:tr('Number')},
+               {value:'null',label:'NULL',disabled:column.nullable===false},
+              ]}
+              onChange={value=>controller.setField(column.name,{type:value as Field['type']})}
+             />
+            </FormField>
+            <FormField label={tr('New value')} flex={1}>
+             <S.Input
+              size="sm"
+              disabled={locked||column.primaryKey||state.fields[column.name].type==='null'}
+              value={state.fields[column.name].value}
+              onChange={value=>controller.setField(column.name,{value})}
+             />
+            </FormField>
+           </S.Stack>
+          </S.Stack>
+         </S.Card>
+        ))}
+       </S.Stack>
+      )}
+     </S.Stack>
+     {state.review ? (
+      <S.Card padding={10}>
+       <S.Stack direction="col" gap={8}>
+        <S.Text variant="h3" size="sm" weight="semibold">SQL</S.Text>
+        <SqlPreview sql={state.review.sql} label={tr('Reviewed SQL')}/>
+        <S.Stack direction="col" gap={4}>
+         <S.Text variant="caption" tone="muted" size="xs" weight="medium">{tr('Parameters in binding order')}</S.Text>
+         <CodeBlock code={JSON.stringify(state.review.parameters)} maxHeight={120}/>
+        </S.Stack>
+       </S.Stack>
+      </S.Card>
+     ) : null}
+    </S.Stack>
+   )}
+   {state.notice ? <S.Text variant="caption" tone="muted" size="xs">{tr(state.notice)}</S.Text> : null}
+   <S.Stack direction="row" align="center" justify="end" gap={6}>
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>
+     {tr(state.applied?'Close':'Cancel')}
+    </S.Button>
+    {state.eligible ? (
+     <>
+      <S.Button variant="secondary" size="xs" disabled={locked||state.busy!=='idle'} onClick={()=>void controller.preview()}>
+       {tr(state.busy==='preview'?'Preparing preview…':'Preview change')}
+      </S.Button>
+      <S.Button variant={state.kind==='delete'?'destructive':'primary'} size="xs" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>
+       {tr(state.kind==='delete'?'Confirm delete one row':'Confirm update one row')}
+      </S.Button>
+     </>
+    ) : null}
+   </S.Stack>
+  </S.Stack>
+ );
 }

@@ -8,8 +8,9 @@
  * - Object Dependencies bar.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
+import type { PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/semantic';
 import React, { useMemo, useState } from 'react';
-import { PluginCodeEditor, type PluginWorkbenchShortcut } from '@netcatty/plugin-sdk/host-react';
 import { Icon } from '../../Icon';
 import {
   buildMysqlEventToggleSql,
@@ -20,6 +21,7 @@ import {
   canGenerateRoutineExecutionSql,
   parseRoutineParameters,
 } from '../../sql/routineSql';
+import { CodeBlock, Spacer, StatusBanner, Toolbar } from '../semanticKit';
 import { engineToMonacoLanguage, engineToSqlDialect } from '../sessionManager';
 import type { ActiveSession, ObjectDefTabState } from '../types';
 
@@ -134,33 +136,55 @@ export function ObjectDefTab({
   const deps = tab.dependencies ?? [];
 
   return (
-    <div className="ndb-tab-pane">
-      <div className="ndb-toolbar ndb-toolbar-wrap">
-        <div className="ndb-toolbar-group ndb-toolbar-nowrap">
-          <span className="ndb-tag ndb-mono">{kindBadge}</span>
-          <strong className="ndb-mono">{`${tab.schema ? `${tab.schema}.` : ''}${tab.name}`}</strong>
-          {tab.tableName && <span className="ndb-tag ndb-mono">{`ON ${tab.tableName}`}</span>}
-          {tab.language && <span className="ndb-tag ndb-mono">{tab.language}</span>}
-          {tab.returnType && <span className="ndb-tag ndb-mono">{`-> ${tab.returnType}`}</span>}
-          {tab.timing && tab.event && (
-            <span className="ndb-tag ndb-mono">{`${tab.timing} ${tab.event}`}</span>
+    <S.Stack direction="col" layout={{ flex: 1, height: '100%', minHeight: 0, surface: 'background' }}>
+      <Toolbar wrap>
+        <S.Stack direction="row" align="center" gap={6} wrap>
+          <S.Badge tone="primary" variant="soft" size="xs">
+            {kindBadge}
+          </S.Badge>
+          <S.Text variant="mono" size="sm" weight="semibold">
+            {`${tab.schema ? `${tab.schema}.` : ''}${tab.name}`}
+          </S.Text>
+          {tab.tableName && (
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {`ON ${tab.tableName}`}
+            </S.Badge>
           )}
-          {tab.enabled === false && <span className="ndb-tag ndb-tag-warn">{t('Disabled')}</span>}
-        </div>
+          {tab.language && (
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {tab.language}
+            </S.Badge>
+          )}
+          {tab.returnType && (
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {`-> ${tab.returnType}`}
+            </S.Badge>
+          )}
+          {tab.timing && tab.event && (
+            <S.Badge tone="muted" variant="soft" size="xs">
+              {`${tab.timing} ${tab.event}`}
+            </S.Badge>
+          )}
+          {tab.enabled === false && (
+            <S.Badge tone="warning" variant="soft" size="xs">
+              {t('Disabled')}
+            </S.Badge>
+          )}
+        </S.Stack>
 
-        <div className="ndb-spacer" />
+        <Spacer />
 
-        <div className="ndb-toolbar-group ndb-toolbar-nowrap">
+        <S.Stack direction="row" align="center" gap={6} wrap>
           {isViewLike && onOpenViewData && (
-            <button type="button" className="ndb-btn ndb-btn-secondary ndb-btn-sm" onClick={onOpenViewData}>
-              <Icon name="table" />
+            <S.Button variant="secondary" size="sm" onClick={onOpenViewData}>
+              <Icon name="table" size={13} />
               {t('Open Data')}
-            </button>
+            </S.Button>
           )}
           {tab.objectKind === 'materialized_view' && !readOnly && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            <S.Button
+              variant="secondary"
+              size="sm"
               disabled={saving}
               onClick={() =>
                 void runActionSql(
@@ -174,24 +198,24 @@ export function ObjectDefTab({
                 )
               }
             >
-              <Icon name="refresh" />
+              <Icon name="refresh" size={13} />
               {t('Refresh MV')}
-            </button>
+            </S.Button>
           )}
           {canExecuteRoutine && (
-            <button
-              type="button"
-              className={`ndb-btn ndb-btn-sm ${showExecPanel ? 'ndb-btn-primary' : 'ndb-btn-secondary'}`}
+            <S.Button
+              variant={showExecPanel ? 'primary' : 'secondary'}
+              size="sm"
               onClick={() => setShowExecPanel((v) => !v)}
             >
-              <Icon name="play" />
+              <Icon name="play" size={13} />
               {t('Execute')}
-            </button>
+            </S.Button>
           )}
           {tab.objectKind === 'trigger' && tab.tableName && !readOnly && (dialect === 'postgres' || dialect === 'mssql') && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            <S.Button
+              variant="secondary"
+              size="sm"
               disabled={saving}
               onClick={() => {
                 const nextEnable = tab.enabled === false;
@@ -209,12 +233,12 @@ export function ObjectDefTab({
               }}
             >
               {tab.enabled === false ? t('Enable Trigger') : t('Disable Trigger')}
-            </button>
+            </S.Button>
           )}
           {tab.objectKind === 'event' && !readOnly && dialect === 'mysql' && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            <S.Button
+              variant="secondary"
+              size="sm"
               disabled={saving}
               onClick={() => {
                 const nextEnable = tab.enabled === false;
@@ -225,147 +249,178 @@ export function ObjectDefTab({
               }}
             >
               {tab.enabled === false ? t('Enable Event') : t('Disable Event')}
-            </button>
+            </S.Button>
           )}
           {canEditSource && !editing && (
-            <button
-              type="button"
-              className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+            <S.Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 setDraftDdl(tab.definition);
                 setEditing(true);
               }}
             >
               {t('Edit Source')}
-            </button>
+            </S.Button>
           )}
           {canEditSource && editing && (
             <>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+              <S.Button
+                variant="ghost"
+                size="sm"
                 onClick={() => {
                   setDraftDdl(tab.definition);
                   setEditing(false);
                 }}
               >
                 {t('Cancel')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
+              </S.Button>
+              <S.Button
+                variant="primary"
+                size="sm"
                 disabled={saving}
+                loading={saving}
                 onClick={() => void handleSaveCompile()}
               >
-                <Icon name="check" />
                 {t('Save & Compile')}
-              </button>
+              </S.Button>
             </>
           )}
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+          <S.Button
+            variant="ghost"
+            size="sm"
             onClick={() => onCopyDdl(editing ? draftDdl : tab.definition)}
           >
             {t('Copy DDL')}
-          </button>
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+          </S.Button>
+          <S.Button
+            variant="secondary"
+            size="sm"
             onClick={() => onOpenInQuery(editing ? draftDdl : tab.definition)}
           >
-            <Icon name="file-code" />
+            <Icon name="file-code" size={13} />
             {t('Open in Query')}
-          </button>
-        </div>
-      </div>
+          </S.Button>
+        </S.Stack>
+      </Toolbar>
 
       {statusMsg && (
-        <div className="ndb-banner ndb-banner-inline">
-          <span className="ndb-mono">{statusMsg}</span>
-        </div>
+        <S.Box layout={{ px: 12, pt: 8, flexShrink: 0 }}>
+          <StatusBanner tone="default" message={statusMsg} />
+        </S.Box>
       )}
 
       {/* Routine Execution Parameter Form */}
       {canExecuteRoutine && showExecPanel && (
-        <div className="ndb-inline-panel ndb-routine-exec">
-          <div className="ndb-inline-panel-head">
-            <strong>{`${t('Execute')} ${tab.objectKind === 'procedure' ? t('Procedure') : t('Function')}: ${tab.name}`}</strong>
-            <div className="ndb-toolbar-group">
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-secondary ndb-btn-sm"
-                onClick={() => onOpenInQuery(generatedCallSql)}
-              >
-                {t('Open in Query')}
-              </button>
-              <button
-                type="button"
-                className="ndb-btn ndb-btn-primary ndb-btn-sm"
-                disabled={saving}
-                onClick={() => {
-                  if (onRunInQuery) {
-                    onRunInQuery(generatedCallSql, `${t('Execute')} ${tab.name}`);
-                  } else {
-                    void runActionSql(generatedCallSql, `${t('Execute')} ${tab.name}`);
-                  }
-                }}
-              >
-                <Icon name="play" />
-                {t('Run')}
-              </button>
-            </div>
-          </div>
+        <S.Stack
+          direction="col"
+          gap={10}
+          layout={{
+            p: 12,
+            flexShrink: 0,
+            surface: 'subtle',
+            border: 'bottom',
+          }}
+        >
+          <S.Stack direction="row" align="center" gap={8}>
+            <S.Text variant="h3" size="sm" weight="semibold">
+              {`${t('Execute')} ${tab.objectKind === 'procedure' ? t('Procedure') : t('Function')}: ${tab.name}`}
+            </S.Text>
+            <Spacer />
+            <S.Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onOpenInQuery(generatedCallSql)}
+            >
+              {t('Open in Query')}
+            </S.Button>
+            <S.Button
+              variant="primary"
+              size="sm"
+              disabled={saving}
+              loading={saving}
+              onClick={() => {
+                if (onRunInQuery) {
+                  onRunInQuery(generatedCallSql, `${t('Execute')} ${tab.name}`);
+                } else {
+                  void runActionSql(generatedCallSql, `${t('Execute')} ${tab.name}`);
+                }
+              }}
+            >
+              {`▶ ${t('Run')}`}
+            </S.Button>
+          </S.Stack>
           {parsedParams.length > 0 ? (
-            <div className="ndb-param-grid">
+            <S.Grid columns={3} gap={8}>
               {parsedParams.map((p) => (
-                <label key={p.name} className="ndb-param-field">
-                  <span className="ndb-mono">
-                    <span className="ndb-tag">{p.mode}</span> {p.name}{' '}
-                    <span className="ndb-muted">{p.dataType}</span>
-                  </span>
-                  <input
-                    type="text"
-                    className="ndb-mono ndb-input-compact"
+                <S.Stack key={p.name} direction="col" gap={4}>
+                  <S.Stack direction="row" align="center" gap={5}>
+                    <S.Badge tone="primary" variant="soft" size="xs">
+                      {p.mode}
+                    </S.Badge>
+                    <S.Text variant="mono" size="xs" weight="medium">
+                      {p.name}
+                    </S.Text>
+                    <S.Text variant="mono" size="xs" tone="muted" truncate>
+                      {p.dataType}
+                    </S.Text>
+                  </S.Stack>
+                  <S.Input
+                    size="xs"
                     disabled={p.mode === 'OUT'}
                     placeholder={p.mode === 'OUT' ? '(OUTPUT)' : (p.defaultValue ?? 'NULL')}
                     value={paramValues[p.name] ?? ''}
-                    onChange={(e) => {
-                      const val = e.currentTarget.value;
+                    onChange={(val) => {
                       setParamValues((prev) => ({ ...prev, [p.name]: val }));
                     }}
                   />
-                </label>
+                </S.Stack>
               ))}
-            </div>
+            </S.Grid>
           ) : (
-            <p className="ndb-muted ndb-mono">{t('No parameters')}</p>
+            <S.Text variant="mono" size="xs" tone="muted">
+              {t('No parameters')}
+            </S.Text>
           )}
-          <pre className="ndb-sql-preview ndb-mono">{generatedCallSql}</pre>
-        </div>
+          <CodeBlock code={generatedCallSql} maxHeight={120} />
+        </S.Stack>
       )}
 
       {/* Sequence Quick Alter / Restart Strip */}
       {tab.objectKind === 'sequence' && !readOnly && (
-        <div className="ndb-inline-card">
-          <span className="ndb-field-label">{t('Alter Sequence')}</span>
-          <input
-            type="text"
-            className="ndb-mono ndb-input-compact"
+        <S.Stack
+          direction="row"
+          align="center"
+          gap={8}
+          wrap
+          layout={{
+            px: 12,
+            py: 8,
+            flexShrink: 0,
+            surface: 'subtle',
+            border: 'bottom',
+          }}
+        >
+          <S.Text variant="caption" tone="muted" weight="semibold" size="xs">
+            {t('Alter Sequence')}
+          </S.Text>
+          <S.Input
+            size="xs"
             placeholder="RESTART WITH (e.g. 100)"
             value={seqRestartVal}
-            onChange={(e) => setSeqRestartVal(e.currentTarget.value)}
+            onChange={(val) => setSeqRestartVal(val)}
+            layout={{ width: 200 }}
           />
-          <input
-            type="text"
-            className="ndb-mono ndb-input-compact"
+          <S.Input
+            size="xs"
             placeholder="INCREMENT BY (e.g. 1)"
             value={seqIncVal}
-            onChange={(e) => setSeqIncVal(e.currentTarget.value)}
+            onChange={(val) => setSeqIncVal(val)}
+            layout={{ width: 180 }}
           />
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-secondary ndb-btn-sm"
+          <S.Button
+            variant="secondary"
+            size="sm"
             disabled={saving}
             onClick={() =>
               void runActionSql(
@@ -382,12 +437,12 @@ export function ObjectDefTab({
             }
           >
             {t('Apply')}
-          </button>
-        </div>
+          </S.Button>
+        </S.Stack>
       )}
 
-      <div className="ndb-editor-host">
-        <PluginCodeEditor
+      <S.Stack direction="col" layout={{ flex: 1, minHeight: 0 }}>
+        <S.CodeEditor
           value={
             editing
               ? draftDdl
@@ -396,40 +451,73 @@ export function ObjectDefTab({
           language={language}
           readOnly={!editing}
           wordWrap="on"
+          layout={{ flex: 1, minHeight: 240 }}
           onChange={editing ? ({ value }) => setDraftDdl(value) : undefined}
           onShortcut={onShortcut ? ({ shortcut }) => onShortcut(shortcut) : undefined}
         />
-      </div>
+      </S.Stack>
 
       {/* Collapsible Object Dependencies */}
       {showDeps && deps.length > 0 && (
-        <div className="ndb-inline-panel">
-          <strong>{t('Dependencies')}</strong>
-          <div className="ndb-dep-list">
+        <S.Stack
+          direction="col"
+          gap={6}
+          layout={{
+            px: 12,
+            py: 8,
+            flexShrink: 0,
+            surface: 'subtle',
+            border: 'top',
+          }}
+        >
+          <S.Text variant="caption" weight="semibold" size="xs">
+            {t('Dependencies')}
+          </S.Text>
+          <S.Stack direction="row" gap={6} wrap>
             {deps.map((d, idx) => (
-              <span key={`${d.schema}.${d.name}:${idx}`} className="ndb-tag ndb-mono">
+              <S.Badge key={`${d.schema}.${d.name}:${idx}`} tone="muted" variant="soft" size="xs">
                 {`${d.direction === 'referenced_by' ? '<-' : '->'} ${d.kind}: ${d.schema}.${d.name}`}
-              </span>
+              </S.Badge>
             ))}
-          </div>
-        </div>
+          </S.Stack>
+        </S.Stack>
       )}
 
-      <div className="ndb-result-strip ndb-mono">
-        <span>{`${tab.database}${tab.schema ? ` / ${tab.schema}` : ''}`}</span>
-        {tab.arguments && <span>{`(${tab.arguments})`}</span>}
+      <S.Stack
+        direction="row"
+        align="center"
+        gap={10}
+        layout={{
+          px: 12,
+          py: 6,
+          flexShrink: 0,
+          surface: 'subtle',
+          border: 'top',
+        }}
+      >
+        <S.Text variant="mono" size="xs" tone="muted">
+          {`${tab.database}${tab.schema ? ` / ${tab.schema}` : ''}`}
+        </S.Text>
+        {tab.arguments && (
+          <S.Text variant="mono" size="xs" tone="muted" truncate>
+            {`(${tab.arguments})`}
+          </S.Text>
+        )}
         {deps.length > 0 && (
-          <button
-            type="button"
-            className="ndb-btn ndb-btn-ghost ndb-btn-sm"
+          <S.Button
+            variant="ghost"
+            size="xs"
+            active={showDeps}
             onClick={() => setShowDeps((v) => !v)}
           >
             {`${t('Dependencies')} (${deps.length})`}
-          </button>
+          </S.Button>
         )}
-        <span className="ndb-spacer" />
-        <span className="ndb-muted">{editing ? t('Editing') : t('Read-Only')}</span>
-      </div>
-    </div>
+        <Spacer />
+        <S.Badge tone={editing ? 'primary' : 'muted'} variant="soft" size="xs">
+          {editing ? t('Editing') : t('Read-Only')}
+        </S.Badge>
+      </S.Stack>
+    </S.Stack>
   );
 }

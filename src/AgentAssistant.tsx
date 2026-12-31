@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { CodeBlock, FormField, StatusBanner } from './ui/semanticKit';
 import React, { useEffect, useRef, useState } from 'react';
 import type { PluginContext } from '@netcatty/plugin-sdk';
 import type { DatabaseSchemaResult } from './databaseTypes';
@@ -52,30 +54,129 @@ export function AgentAssistant({context,schema,sql,label,engine='sqlite',dialect
   const hpage=Math.min(historyPage,Math.max(0,history.items.length-1));
   const message=history.items[hpage];
   const insertable=extractSqlDraft(draft,draftTask);
-  return <div className="ai-content">
-    <p className="hint">{t('Agent conversation only: tools are disabled.')}</p>
-    <p className="hint">{t('This sends schema metadata, connection label, editor SQL and your request to the selected host Agent. No result rows. Conversation history is stored by the host.')}</p>
-    {!enabled && <p role="status">{t('Agent unavailable on this host.')}</p>}
-    <div className="results-heading"><button className="secondary toolbar-button" disabled={!enabled||busy||connected||disabled} onClick={()=>void action(async current=>{const items=await session.discover();if(current()){setBackends(items);setBackend(items.find(b=>b.status==='supported'&&b.reason==='ready')?.backendRef??'');}})}>{t('Check Agent backends')}</button>
-    <button className="secondary toolbar-button" disabled={!enabled||busy||disabled} onClick={()=>void action(async current=>{const items=await session.listChats();if(current()){setChats(items);setChatPage(0);}})}>{t('Refresh conversations')}</button></div>
-    {backends.length ? <label>{t('Agent backend')}<select aria-label={t('Agent backend')} value={backend} disabled={busy||connected} onChange={e=>setBackend(e.currentTarget.value)}><option value="">{t('Unavailable')}</option>{backends.map(b=><option key={b.backendRef} value={b.backendRef} disabled={b.status!=='supported'||b.reason!=='ready'}>{b.label} · {b.status} · {b.reason}</option>)}</select></label>:<p>{t('No Agent backend checked.')}</p>}
-    <button className="secondary toolbar-button" disabled={!backend||busy||connected||disabled} onClick={()=>void open()}>{t('New Agent conversation')}</button>
-    {!connected && chats.slice(page*8,page*8+8).map(chat=><button key={chat.conversationRef} className="secondary toolbar-button" disabled={!backend||busy||disabled} onClick={()=>void open(chat.conversationRef)}>{t('Resume conversation')} · {chat.title.slice(0,128)} · {chat.backend}</button>)}
-    {!connected&&chats.length>8&&<div className="results-heading"><button className="secondary" disabled={page===0} onClick={()=>setChatPage(page-1)}>{t('Previous')}</button><span>{page+1}/{Math.ceil(chats.length/8)}</span><button className="secondary" disabled={(page+1)*8>=chats.length} onClick={()=>setChatPage(page+1)}>{t('Next')}</button></div>}
-    {connected&&<><section aria-label={t('Agent conversation history')}><p>{t('History preview; long messages are shortened.')} · {history.omitted} omitted</p>{message&&<pre>{message.role}: {message.text.slice(0,1500)}{message.text.length>1500?'…':''}</pre>}<div className="results-heading"><button className="secondary" disabled={hpage===0} onClick={()=>setHistoryPage(hpage-1)}>{t('Previous')}</button><span>{history.items.length?hpage+1:0}/{history.items.length}</span><button className="secondary" disabled={hpage+1>=history.items.length} onClick={()=>setHistoryPage(hpage+1)}>{t('Next')}</button></div></section>
-    <label>{t('SQL assistance task')}<select aria-label={t('SQL assistance task')} value={task} disabled={busy} onChange={e=>{const value=tasks.find(x=>x===e.currentTarget.value);if(value)setTask(value);}}>{tasks.map(value=><option key={value} value={value}>{t(value)}</option>)}</select></label>
-    <label>{t('Your request')}<textarea aria-label={t('Your request')} value={request} maxLength={1500} disabled={busy} onChange={e=>setRequest(e.currentTarget.value)} /></label>
-    <button className="secondary toolbar-button" disabled={busy||disabled||!schema?.tables.length} onClick={()=>void action(async current=>{
-      const prompt=buildPrompt(task,schema,sql,request,label,engine,dialect);setDraft('');setDraftTask(task);let text='';
-      const end=await session.send(prompt,event=>{if(!current())return;if(event.kind==='text'){text+=event.text;setDraft(text);}});
-      if(!current())return;setStatus(end.reason);
-      // Only completed responses may become insertable drafts.
-      if(end.reason!=='completed')setDraft('');
-      const entries=await session.history();if(current()){setHistory(entries);setHistoryPage(Math.max(0,entries.items.length-1));}
-    })}>{t('Send to Agent')}</button></>}
-    <button className="secondary toolbar-button" disabled={!busy&&!connected} onClick={()=>void close()}>{busy?t('Stop'):t('Close Agent conversation')}</button>
-    <p role="status">{status}</p>{error&&<p role="alert">{error}</p>}
-    <pre aria-label={t('Agent response')}>{draft}</pre>
-    <button className="secondary toolbar-button" disabled={busy||disabled||Boolean(error)||!insertable} onClick={()=>{if(insertable)insert(insertable);}}>{t('Insert draft into editor')}</button>
-  </div>;
+  return (
+    <S.Stack direction="col" gap={8}>
+      <S.Text variant="caption" tone="muted" size="xs">{t('Agent conversation only: tools are disabled.')}</S.Text>
+      <S.Text variant="caption" tone="muted" size="xs">{t('This sends schema metadata, connection label, editor SQL and your request to the selected host Agent. No result rows. Conversation history is stored by the host.')}</S.Text>
+      {!enabled && <StatusBanner tone="warning" message={t('Agent unavailable on this host.')} />}
+      <S.Stack direction="row" align="center" gap={6} wrap>
+        <S.Button
+          variant="secondary"
+          size="xs"
+          disabled={!enabled||busy||connected||disabled}
+          onClick={()=>void action(async current=>{const items=await session.discover();if(current()){setBackends(items);setBackend(items.find(b=>b.status==='supported'&&b.reason==='ready')?.backendRef??'');}})}
+        >
+          {t('Check Agent backends')}
+        </S.Button>
+        <S.Button
+          variant="secondary"
+          size="xs"
+          disabled={!enabled||busy||disabled}
+          onClick={()=>void action(async current=>{const items=await session.listChats();if(current()){setChats(items);setChatPage(0);}})}
+        >
+          {t('Refresh conversations')}
+        </S.Button>
+      </S.Stack>
+      {backends.length ? (
+        <FormField label={t('Agent backend')}>
+          <S.Select
+            size="sm"
+            value={backend}
+            disabled={busy||connected}
+            options={[
+              { value: '', label: t('Unavailable') },
+              ...backends.map(b => ({
+                value: b.backendRef,
+                label: `${b.label} · ${b.status} · ${b.reason}`,
+                disabled: b.status !== 'supported' || b.reason !== 'ready',
+              })),
+            ]}
+            onChange={value => setBackend(value)}
+          />
+        </FormField>
+      ) : (
+        <S.Text variant="caption" tone="muted" size="xs">{t('No Agent backend checked.')}</S.Text>
+      )}
+      <S.Button variant="primary" size="xs" disabled={!backend||busy||connected||disabled} onClick={()=>void open()}>
+        {t('New Agent conversation')}
+      </S.Button>
+      {!connected && chats.slice(page*8,page*8+8).map(chat=>(
+        <S.Button
+          key={chat.conversationRef}
+          variant="secondary"
+          size="xs"
+          disabled={!backend||busy||disabled}
+          onClick={()=>void open(chat.conversationRef)}
+        >
+          {`${t('Resume conversation')} · ${chat.title.slice(0,128)} · ${chat.backend}`}
+        </S.Button>
+      ))}
+      {!connected && chats.length > 8 && (
+        <S.Stack direction="row" align="center" gap={6}>
+          <S.Button variant="secondary" size="xs" disabled={page===0} onClick={()=>setChatPage(page-1)}>{t('Previous')}</S.Button>
+          <S.Text variant="caption" tone="muted" size="xs">{`${page+1}/${Math.ceil(chats.length/8)}`}</S.Text>
+          <S.Button variant="secondary" size="xs" disabled={(page+1)*8>=chats.length} onClick={()=>setChatPage(page+1)}>{t('Next')}</S.Button>
+        </S.Stack>
+      )}
+      {connected && (
+        <S.Stack direction="col" gap={8}>
+          <S.Card padding={8}>
+            <S.Stack direction="col" gap={6}>
+              <S.Text variant="caption" tone="muted" size="xs">{`${t('History preview; long messages are shortened.')} · ${history.omitted} omitted`}</S.Text>
+              {message && (
+                <CodeBlock code={`${message.role}: ${message.text.slice(0,1500)}${message.text.length>1500?'…':''}`} maxHeight={180} />
+              )}
+              <S.Stack direction="row" align="center" gap={6}>
+                <S.Button variant="secondary" size="xs" disabled={hpage===0} onClick={()=>setHistoryPage(hpage-1)}>{t('Previous')}</S.Button>
+                <S.Text variant="caption" tone="muted" size="xs">{`${history.items.length?hpage+1:0}/${history.items.length}`}</S.Text>
+                <S.Button variant="secondary" size="xs" disabled={hpage+1>=history.items.length} onClick={()=>setHistoryPage(hpage+1)}>{t('Next')}</S.Button>
+              </S.Stack>
+            </S.Stack>
+          </S.Card>
+          <FormField label={t('SQL assistance task')}>
+            <S.Select
+              size="sm"
+              value={task}
+              disabled={busy}
+              options={tasks.map(value => ({ value, label: t(value) }))}
+              onChange={value => {
+                const found = tasks.find(x => x === value);
+                if (found) setTask(found);
+              }}
+            />
+          </FormField>
+          <FormField label={t('Your request')}>
+            <S.Textarea rows={4} value={request} disabled={busy} onChange={value => setRequest(value.slice(0, 1500))} />
+          </FormField>
+          <S.Button
+            variant="primary"
+            size="xs"
+            disabled={busy||disabled||!schema?.tables.length}
+            onClick={()=>void action(async current=>{
+              const prompt=buildPrompt(task,schema,sql,request,label,engine,dialect);setDraft('');setDraftTask(task);let text='';
+              const end=await session.send(prompt,event=>{if(!current())return;if(event.kind==='text'){text+=event.text;setDraft(text);}});
+              if(!current())return;setStatus(end.reason);
+              // Only completed responses may become insertable drafts.
+              if(end.reason!=='completed')setDraft('');
+              const entries=await session.history();if(current()){setHistory(entries);setHistoryPage(Math.max(0,entries.items.length-1));}
+            })}
+          >
+            {t('Send to Agent')}
+          </S.Button>
+        </S.Stack>
+      )}
+      <S.Button variant="secondary" size="xs" disabled={!busy&&!connected} onClick={()=>void close()}>
+        {busy?t('Stop'):t('Close Agent conversation')}
+      </S.Button>
+      {status ? <S.Text variant="caption" tone="muted" size="xs">{status}</S.Text> : null}
+      {error && <StatusBanner tone="danger" message={error} />}
+      <S.Stack direction="col" gap={4}>
+        <S.Text variant="caption" tone="muted" size="xs" weight="medium">{t('Agent response')}</S.Text>
+        <CodeBlock code={draft} maxHeight={200} />
+      </S.Stack>
+      <S.Button variant="primary" size="xs" disabled={busy||disabled||Boolean(error)||!insertable} onClick={()=>{if(insertable)insert(insertable);}}>
+        {t('Insert draft into editor')}
+      </S.Button>
+    </S.Stack>
+  );
 }

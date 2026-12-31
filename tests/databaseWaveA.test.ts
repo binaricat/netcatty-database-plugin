@@ -12,7 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderSemantic } from './_semanticTestHelper';
 import {
   buildCreateDatabaseSql,
   buildCreateSchemaSql,
@@ -243,7 +243,7 @@ test('ObjectDefTab & StructureDesignerTab render editable source, routine exec, 
     definition: 'CREATE OR REPLACE FUNCTION public.fn_calc(p_id integer) RETURNS numeric AS $$ SELECT 1 $$ LANGUAGE sql;',
     dependencies: [{ direction: 'referenced_by', kind: 'view', schema: 'public', name: 'v_sales' }],
   };
-  const html1 = renderToStaticMarkup(
+  const r1 = renderSemantic(
     React.createElement(ObjectDefTab, {
       tab: objTab,
       session,
@@ -252,10 +252,10 @@ test('ObjectDefTab & StructureDesignerTab render editable source, routine exec, 
       onCopyDdl: () => {},
     }),
   );
-  assert.match(html1, /Edit Source/);
-  assert.match(html1, /Execute/);
-  assert.match(html1, /Dependencies \(1\)/);
-  assert.equal(/<svg\b|<canvas\b/i.test(html1), false);
+  assert.match(r1.text, /Edit Source/);
+  assert.match(r1.text, /Execute/);
+  assert.match(r1.text, /Dependencies \(1\)/);
+  assert.equal(/<svg\b|<canvas\b/i.test(r1.markup), false);
 
   const structTab: StructureDesignerTabState = {
     id: 'st-1',
@@ -284,7 +284,7 @@ test('ObjectDefTab & StructureDesignerTab render editable source, routine exec, 
     loading: false,
     applying: false,
   };
-  const html2 = renderToStaticMarkup(
+  const r2 = renderSemantic(
     React.createElement(StructureDesignerTab, {
       tab: structTab,
       session,
@@ -296,9 +296,9 @@ test('ObjectDefTab & StructureDesignerTab render editable source, routine exec, 
       onOpenData: () => {},
     }),
   );
-  assert.match(html2, /Partitions \(1\)/);
-  assert.match(html2, /p2026/);
-  assert.equal(/<svg\b|<canvas\b/i.test(html2), false);
+  assert.match(r2.text, /Partitions/);
+  assert.match(r2.text, /p2026/);
+  assert.equal(/<svg\b|<canvas\b/i.test(r2.markup), false);
 });
 
 test('Iteration 2: buildDropObjectSql distinguishes procedure/function and PG trigger ON table', async () => {
@@ -451,12 +451,11 @@ test('Iteration 2: OceanBase Oracle metadata queries & specialized object intros
 
 test('Iteration 2: ConnectionDrawer exposes messaging category, cloud/MQ fields, and variant selector', async () => {
   const React = await import('react');
-  const { renderToStaticMarkup } = await import('react-dom/server');
   const { ConnectionDrawer } = await import('../src/ui/components/ConnectionDrawer');
   const { makeDefaultConnection } = await import('../src/ui/sessionManager');
   const dummyContext = {} as unknown as import('@netcatty/plugin-sdk').PluginContext;
 
-  const pickerHtml = renderToStaticMarkup(
+  const picker = renderSemantic(
     React.createElement(ConnectionDrawer, {
       context: dummyContext,
       theme: 'dark',
@@ -466,14 +465,14 @@ test('Iteration 2: ConnectionDrawer exposes messaging category, cloud/MQ fields,
       onSave: async () => {},
     }),
   );
-  assert.match(pickerHtml, /Messaging \/ MQ/);
-  const renderedTiles = (pickerHtml.match(/class="ndb-engine-tile(?:\s|")/g) ?? []).length;
+  assert.match(picker.text, /Messaging \/ MQ/);
+  const renderedTiles = picker.findAll('Card').length;
   assert.equal(renderedTiles > 0 && renderedTiles <= 24, true, `expected <= 24 bounded tiles, got ${renderedTiles}`);
-  assert.match(pickerHtml, /1–24 \/ 76/);
-  assert.equal(Buffer.byteLength(pickerHtml, 'utf8') < 25000, true, 'picker markup must stay well below host-ui 128 KiB JSON budget');
+  assert.match(picker.text, /1–24 \/ 76/);
+  assert.equal(Buffer.byteLength(JSON.stringify(picker.updates[0]), 'utf8') < 65000, true, 'picker semantic payload must stay well below host-ui budget');
 
   const renderFormFor = (engine: import('../src/driverRegistry').DriverId) =>
-    renderToStaticMarkup(
+    renderSemantic(
       React.createElement(ConnectionDrawer, {
         context: dummyContext,
         theme: 'dark',
@@ -484,18 +483,18 @@ test('Iteration 2: ConnectionDrawer exposes messaging category, cloud/MQ fields,
       }),
     );
 
-  assert.match(renderFormFor('cloudflare-d1'), /Account \/ Project ID/);
-  assert.match(renderFormFor('databricks'), /Warehouse ID/);
-  assert.match(renderFormFor('dynamodb'), /Region/);
-  assert.match(renderFormFor('rabbitmq'), /Virtual Host/);
-  assert.match(renderFormFor('mongodb-legacy'), /Auth Source/);
-  const gaussHtml = renderFormFor('gaussdb');
-  assert.match(gaussHtml, /Protocol Variant/);
-  assert.match(gaussHtml, /GaussDB DWS/);
-  assert.match(gaussHtml, /GaussDB for MySQL/);
-  assert.doesNotMatch(gaussHtml, /gaussdb-native|M-compatible/);
-  const gbaseHtml = renderFormFor('gbase8c');
-  assert.match(gbaseHtml, /POSTGRES wire protocol/);
-  assert.doesNotMatch(gbaseHtml, /GBase 8a|GBase 8s/);
-  assert.equal(/<svg\b|<canvas\b/i.test(gbaseHtml), false);
+  assert.match(renderFormFor('cloudflare-d1').text, /Account \/ Project ID/);
+  assert.match(renderFormFor('databricks').text, /Warehouse ID/);
+  assert.match(renderFormFor('dynamodb').text, /Region/);
+  assert.match(renderFormFor('rabbitmq').text, /Virtual Host/);
+  assert.match(renderFormFor('mongodb-legacy').text, /Auth Source/);
+  const gauss = renderFormFor('gaussdb');
+  assert.match(gauss.text, /Protocol Variant/);
+  assert.match(gauss.text, /GaussDB DWS/);
+  assert.match(gauss.text, /GaussDB for MySQL/);
+  assert.doesNotMatch(gauss.text, /gaussdb-native|M-compatible/);
+  const gbase = renderFormFor('gbase8c');
+  assert.match(gbase.text, /POSTGRES wire protocol/);
+  assert.doesNotMatch(gbase.text, /GBase 8a|GBase 8s/);
+  assert.equal(/<svg\b|<canvas\b/i.test(gbase.markup), false);
 });

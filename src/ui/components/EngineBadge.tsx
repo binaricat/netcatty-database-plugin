@@ -1,7 +1,8 @@
 /**
- * Theme-aware 22-Engine brand icon & environment color indicator primitives.
+ * Theme-aware 76-Engine brand icon & environment color indicator primitives.
  */
 
+import * as S from '@netcatty/plugin-sdk/semantic';
 import React from 'react';
 import { Icon } from '../../Icon';
 import { driverById, type DriverId } from '../../driverRegistry';
@@ -25,23 +26,38 @@ export function EngineIcon({
   const variant = resolveThemeVariant(theme);
   if (!profile?.icon) {
     return (
-      <span className={`ndb-engine-icon engine-icon engine-${profile?.id ?? engine}`}>
-        <Icon name="database" />
-      </span>
+      <S.Box layout={{ width: size, height: size, flexShrink: 0 }}>
+        <Icon name="database" size={Math.max(14, size - 4)} />
+      </S.Box>
     );
   }
   return (
-    <img
-      className={`ndb-engine-icon engine-icon engine-${profile.id}`}
+    <S.Image
       src={`asset:assets/icons/${profile.icon}-${variant}.png`}
       alt={profile.label}
       width={size}
       height={size}
+      fit="contain"
+      layout={{ flexShrink: 0 }}
     />
   );
 }
 
-export function EnvColorDot({ color }: { color: EnvColor }) {
+const ENV_SURFACE: Record<Exclude<EnvColor, 'none'>, 'primary' | 'success' | 'warning' | 'danger' | 'accent'> = {
+  blue: 'primary',
+  emerald: 'success',
+  amber: 'warning',
+  rose: 'danger',
+  purple: 'accent',
+};
+
+export function EnvColorDot({ color, size = 7 }: { color: EnvColor; size?: number }) {
   if (color === 'none') return null;
-  return <span className={`ndb-env-dot ndb-env-${color}`} aria-hidden="true" />;
+  return (
+    <S.Box
+      surface={ENV_SURFACE[color]}
+      radius="full"
+      layout={{ width: size, height: size, flexShrink: 0 }}
+    />
+  );
 }

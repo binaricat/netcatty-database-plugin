@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, StatusBanner } from './ui/semanticKit';
 import React, { useMemo, useRef, useState } from 'react';
 import type { WorkbenchContext } from './databaseClient';
 import type { DatabaseQueryResult } from './databaseTypes';
@@ -42,22 +44,84 @@ export function ResultExport({result,context,t}:{result:DatabaseQueryResult;cont
       setFeedback({source,text:t('Copy failed: {message}',{message:(e instanceof Error?e.message:String(e)).slice(0,512)})});
     } finally {locked.current=false;setBusy(false);}
   };
-  return <details className="result-export"><summary>{t('Export returned result')}</summary>
-    <p className="hint">{t('Only returned rows are exported, not the whole table.')}</p>
-    {result.truncated&&<p role="status">{t('The query result was truncated upstream; omitted data is not included.')}</p>}
-    <label>{t('Export format')}<select aria-label={t('Export format')} value={format} disabled={busy} onChange={e=>{setFormat(e.currentTarget.value as ResultExportFormat);setPage(0);setFeedback(null);}}><option value="csv">CSV</option><option value="json">JSON</option><option value="markdown">Markdown</option><option value="sql">SQL INSERT</option></select></label>
-    {format==='sql'&&<label>{t('Destination table name')}<input aria-label={t('Destination table name')} value={tableName} maxLength={256} disabled={busy} onChange={e=>{setTableName(e.currentTarget.value);setPage(0);setFeedback(null);}} /></label>}
-    {output.error&&<p role="alert">{output.error}</p>}
-    {output.value&&<div key={format} className="export-output">
-      <button className="secondary toolbar-button" disabled={busy||containsNul||size>EXPORT_CLIPBOARD_BYTES} onClick={()=>void copy()}>{t('Copy complete returned result')}</button>
-
-      {output.value.notes.filter(note=>note!=='Only returned rows are exported, not the whole table.'&&note!=='The query result was truncated upstream; omitted data is not included.').map(note=><p className="hint" key={note}>{t(note as Message)}</p>)}
-      {containsNul&&<p className="hint">{t('NUL characters are displayed as \\0 in this preview only. Original export is unchanged; choose JSON to copy safely.')}</p>}
-      <p>{t('Preview part {page} of {pages}; each part is not a complete export.',{page:current+1,pages:pages.length})}</p>
-      <textarea aria-label={t('Export preview part')} readOnly rows={6} value={pages[current]} />
-      <div className="results-heading"><button className="secondary" disabled={current===0} onClick={()=>setPage(current-1)}>{t('Previous')}</button><span>{t('{rows} returned rows · {bytes} UTF-8 bytes',{rows:output.value.rowCount,bytes:size})}</span><button className="secondary" disabled={current+1===pages.length} onClick={()=>setPage(current+1)}>{t('Next')}</button></div>
-      {size>EXPORT_CLIPBOARD_BYTES&&<p className="hint">{t('Copy exceeds the 4096-byte host limit. Select preview text manually; multiple parts must be combined in order. Nothing is silently truncated.')}</p>}
-    </div>}
-    {feedback?.source===text&&<p role="status">{feedback.text}</p>}
-  </details>;
+  return (
+    <S.Collapsible title={t('Export returned result')}>
+      <S.Stack direction="col" gap={8}>
+        <S.Text variant="caption" tone="muted" size="xs">{t('Only returned rows are exported, not the whole table.')}</S.Text>
+        {result.truncated && (
+          <StatusBanner tone="warning" message={t('The query result was truncated upstream; omitted data is not included.')} />
+        )}
+        <S.Stack direction="row" align="end" gap={8} wrap>
+          <FormField label={t('Export format')} width={160}>
+            <S.Select
+              size="sm"
+              value={format}
+              disabled={busy}
+              options={[
+                { value: 'csv', label: 'CSV' },
+                { value: 'json', label: 'JSON' },
+                { value: 'markdown', label: 'Markdown' },
+                { value: 'sql', label: 'SQL INSERT' },
+              ]}
+              onChange={value => { setFormat(value as ResultExportFormat); setPage(0); setFeedback(null); }}
+            />
+          </FormField>
+          {format === 'sql' && (
+            <FormField label={t('Destination table name')} flex={1}>
+              <S.Input
+                size="sm"
+                value={tableName}
+                disabled={busy}
+                onChange={value => { setTableName(value.slice(0, 256)); setPage(0); setFeedback(null); }}
+              />
+            </FormField>
+          )}
+        </S.Stack>
+        {output.error && <StatusBanner tone="danger" message={output.error} />}
+        {output.value && (
+          <S.Stack key={format} direction="col" gap={8}>
+            <S.Button
+              variant="secondary"
+              size="xs"
+              disabled={busy||containsNul||size>EXPORT_CLIPBOARD_BYTES}
+              onClick={()=>void copy()}
+            >
+              {t('Copy complete returned result')}
+            </S.Button>
+            {output.value.notes
+              .filter(note=>note!=='Only returned rows are exported, not the whole table.'&&note!=='The query result was truncated upstream; omitted data is not included.')
+              .map(note => <S.Text key={note} variant="caption" tone="muted" size="xs">{t(note as Message)}</S.Text>)}
+            {containsNul && (
+              <S.Text variant="caption" tone="warning" size="xs">
+                {t('NUL characters are displayed as \\0 in this preview only. Original export is unchanged; choose JSON to copy safely.')}
+              </S.Text>
+            )}
+            <S.Text variant="caption" tone="muted" size="xs">
+              {t('Preview part {page} of {pages}; each part is not a complete export.',{page:current+1,pages:pages.length})}
+            </S.Text>
+            <S.Textarea readOnly rows={6} value={pages[current]} />
+            <S.Stack direction="row" align="center" gap={6} wrap>
+              <S.Button variant="secondary" size="xs" disabled={current===0} onClick={()=>setPage(current-1)}>
+                {t('Previous')}
+              </S.Button>
+              <S.Text variant="caption" tone="muted" size="xs">
+                {t('{rows} returned rows · {bytes} UTF-8 bytes',{rows:output.value.rowCount,bytes:size})}
+              </S.Text>
+              <S.Button variant="secondary" size="xs" disabled={current+1===pages.length} onClick={()=>setPage(current+1)}>
+                {t('Next')}
+              </S.Button>
+            </S.Stack>
+            {size > EXPORT_CLIPBOARD_BYTES && (
+              <S.Text variant="caption" tone="muted" size="xs">
+                {t('Copy exceeds the 4096-byte host limit. Select preview text manually; multiple parts must be combined in order. Nothing is silently truncated.')}
+              </S.Text>
+            )}
+          </S.Stack>
+        )}
+        {feedback?.source === text && (
+          <S.Text variant="caption" tone="muted" size="xs">{feedback.text}</S.Text>
+        )}
+      </S.Stack>
+    </S.Collapsible>
+  );
 }

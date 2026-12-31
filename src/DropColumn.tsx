@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, StatusBanner } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
 import type {DatabaseSchemaResult} from './databaseTypes';import {DropColumnError,type DropColumnDraft,type DropColumnReview} from './sqliteDropColumn';import {SqlPreview} from './SqlPreview';import {serialPreview} from './schemaPreviewQueue';
@@ -20,5 +22,60 @@ export function DropColumn({database,handleId,schema,locale='en',onApplied,onClo
  const refs=useRef({onApplied,onBusyChange});refs.current={onApplied,onBusyChange};const controller=useMemo(()=>dropColumnController(database,handleId,schema,s=>refs.current.onApplied(s),(v,owner)=>refs.current.onBusyChange?.(v,owner)),[database,handleId]);useEffect(()=>()=>controller.dispose(),[controller]);const state=useSyncExternalStore(controller.subscribe,controller.getSnapshot,controller.getSnapshot),locked=state.busy!=='idle',zh=locale.toLowerCase().startsWith('zh'),tr=(en:string,cn:string)=>zh?cn:en;
  const notices:Record<string,string>={done:tr('Column removed. Schema refreshed; no additional user query executed.','列已删除，结构已刷新，未执行其他用户查询。'),refresh:tr('Column removed, but view refresh failed. Inspect the database; do not repeat.','列已删除，但界面刷新失败。请检查数据库，不要重复执行。'),dependency:tr('Dependencies or unsupported constraints prevent this conservative removal. Nothing committed.','依赖或不支持的约束阻止了保守删除，未提交修改。'),table:tr('The table structure is not supported or authoritative metadata is incomplete.','该表结构不受支持，或权威元数据不完整。'),column:tr('Choose an existing non-primary-key column; the table must retain a column.','请选择现有非主键列，表必须保留至少一列。'),stale:tr('Schema or data changed. Reload and obtain a new review.','结构或数据已变化，请重新加载并审阅。'),review:tr('Review the exact SQL and irreversible loss before confirming. Invalid or consumed reviews require a new preview.','确认前请核对精确 SQL 及不可恢复损失；无效或已使用的审阅需重新预览。'),budget:tr('The operation exceeds bounded workspace limits.','操作超出工作区预算。'),protection:tr('Database protection failed. Check the connection before retrying.','数据库保护失败，重试前请检查连接。'),transaction:tr('The transaction could not be completed safely. Inspect the database before retrying.','事务无法安全完成，重试前请检查数据库。'),failed:tr('Could not confirm the outcome. Inspect the database before retrying.','无法确认结果，重试前请检查数据库。')};notices.draft=notices.column;notices.identifier=notices.column;
  const selected=controller.tables.find(t=>t.name===state.draft.table);
- return <section className="create-table row-mutation" aria-label={tr('Remove column','删除列')}><header className="create-table-header"><h2>{tr('Remove column','删除列')}</h2><p className="hint">{tr('Permanently removes one column and every value stored in it. Primary keys cannot be selected.','永久删除一列及其中保存的全部值，主键不可选。')}</p></header>{!state.done?<><div className="drop-index-fields"><label>{tr('Table','表')}<select aria-label={tr('Drop column table','删除列所属表')} value={state.draft.table} disabled={locked||!controller.tables.length} onChange={e=>controller.edit({table:e.currentTarget.value})}>{controller.tables.map(t=><option key={t.name} value={t.name}>{t.name}</option>)}</select></label><label>{tr('Column','列')}<select aria-label={tr('Column to remove','待删除列')} value={state.draft.column} disabled={locked||!selected} onChange={e=>controller.edit({column:e.currentTarget.value})}>{selected?.columns.map(c=><option key={c.name} value={c.name} disabled={c.primaryKey}>{c.name}{c.primaryKey?' · PK':''}</option>)}</select></label></div>{!controller.tables.length?<p>{tr('No removable columns in this schema.','当前结构没有可删除的列。')}</p>:null}{state.review?<section className="create-table-review"><p role="alert">{tr(`Permanently delete column “${state.review.draft.column}” and its values in all ${state.review.affectedRows} rows? This cannot be undone here.`,`永久删除“${state.review.draft.column}”列及全部 ${state.review.affectedRows} 行中的该列值？此处无法撤销。`)}</p><SqlPreview sql={state.review.sql} label={tr('Reviewed DROP COLUMN SQL','待确认的 DROP COLUMN SQL')}/></section>:null}</>:null}<p role="status">{notices[state.notice]??''}</p><footer className="row-mutation-footer"><button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>{tr(state.done?'Close':'Cancel',state.done?'关闭':'取消')}</button>{!state.done?<><button className="secondary toolbar-button" disabled={locked||!state.draft.column} onClick={()=>void controller.preview()}>{tr('Preview DROP COLUMN','预览 DROP COLUMN')}</button><button className="toolbar-button row-mutation-delete-confirm" disabled={locked||!state.review} onClick={()=>void controller.confirm()}>{tr('Confirm permanent column deletion','确认永久删除列')}</button></>:null}</footer></section>;
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="col" gap={2}>
+    <S.Text variant="h2" size="md" weight="semibold">{tr('Remove column','删除列')}</S.Text>
+    <S.Text variant="caption" tone="muted" size="xs">{tr('Permanently removes one column and every value stored in it. Primary keys cannot be selected.','永久删除一列及其中保存的全部值，主键不可选。')}</S.Text>
+   </S.Stack>
+   {!state.done ? (
+    <S.Stack direction="col" gap={10}>
+     <S.Stack direction="row" align="end" gap={8} wrap>
+      <FormField label={tr('Table','表')} flex={1}>
+       <S.Select size="sm" value={state.draft.table} disabled={locked||!controller.tables.length} options={controller.tables.map(t=>({value:t.name,label:t.name}))} onChange={value=>controller.edit({table:value})}/>
+      </FormField>
+      <FormField label={tr('Column','列')} flex={1}>
+       <S.Select
+        size="sm"
+        value={state.draft.column}
+        disabled={locked||!selected}
+        options={(selected?.columns??[]).map(c=>({value:c.name,label:`${c.name}${c.primaryKey?' · PK':''}`,disabled:c.primaryKey}))}
+        onChange={value=>controller.edit({column:value})}
+       />
+      </FormField>
+     </S.Stack>
+     {!controller.tables.length ? (
+      <S.Text variant="caption" tone="muted" size="sm">{tr('No removable columns in this schema.','当前结构没有可删除的列。')}</S.Text>
+     ) : null}
+     {state.review ? (
+      <S.Card padding={10} tone="danger">
+       <S.Stack direction="col" gap={8}>
+        <StatusBanner
+         tone="danger"
+         message={tr(`Permanently delete column “${state.review.draft.column}” and its values in all ${state.review.affectedRows} rows? This cannot be undone here.`,`永久删除“${state.review.draft.column}”列及全部 ${state.review.affectedRows} 行中的该列值？此处无法撤销。`)}
+        />
+        <SqlPreview sql={state.review.sql} label={tr('Reviewed DROP COLUMN SQL','待确认的 DROP COLUMN SQL')}/>
+       </S.Stack>
+      </S.Card>
+     ) : null}
+    </S.Stack>
+   ) : null}
+   {notices[state.notice] ? <S.Text variant="caption" tone="muted" size="xs">{notices[state.notice]}</S.Text> : null}
+   <S.Stack direction="row" align="center" justify="end" gap={6}>
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>
+     {tr(state.done?'Close':'Cancel',state.done?'关闭':'取消')}
+    </S.Button>
+    {!state.done ? (
+     <>
+      <S.Button variant="secondary" size="xs" disabled={locked||!state.draft.column} onClick={()=>void controller.preview()}>
+       {tr('Preview DROP COLUMN','预览 DROP COLUMN')}
+      </S.Button>
+      <S.Button variant="destructive" size="xs" disabled={locked||!state.review} onClick={()=>void controller.confirm()}>
+       {tr('Confirm permanent column deletion','确认永久删除列')}
+      </S.Button>
+     </>
+    ) : null}
+   </S.Stack>
+  </S.Stack>
+ );
 }

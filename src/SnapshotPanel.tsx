@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { Spacer, StatusBanner } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import React,{useMemo,useRef,useEffect,useSyncExternalStore} from 'react';
 import type {WorkbenchContext} from './databaseClient';
@@ -36,12 +38,83 @@ export function SnapshotPanel({context,handleId,onRestored,onClose,onBusyChange}
  storage:tr('Local plugin storage operation failed. Check storage permission and inspect saved status before retrying.','本地插件存储操作失败，请检查权限及已存状态后再决定是否重试。'),
  busy:tr('Another database operation is running. Wait for it to finish.','另一数据库操作正在进行，请等待完成。')
  });
- const detail=(info:SnapshotInfo)=><div className="hint"><p>{tr('Saved connection','保存的连接')}: {info.savedConnectionId}</p><p>{tr('Bytes / saved time','字节数 / 保存时间')}: {info.byteLength} / {new Date(info.savedAt).toISOString()}</p><p>SHA-256: {info.sha256}</p></div>;
- return <section className="create-table snapshot-panel" aria-label={tr('SQLite database snapshots','SQLite 数据库快照')}><header className="results-heading create-table-header"><h2>{tr('Database snapshots','数据库快照')}</h2><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>{if(controller.cancel())onClose();}}>{tr('Close','关闭')}</button></header>
- <p role="alert">{tr('Saves the entire database, including potentially sensitive data, unencrypted in local plugin storage. This is not a credential vault, native file sync, or WAL backup. Saving replaces this connection’s previous snapshot. Limit: 512 KiB each, 4 snapshots total. Only this plugin storage is used; concurrent writes across runtimes are not guaranteed.','将整个数据库（可能包含敏感数据）以未加密形式保存到本地插件存储。这不是凭据保险库、原生文件同步或 WAL 备份。保存会替换此连接之前的快照。每份上限 512 KiB，共最多 4 份。仅使用此插件存储，不保证跨运行时并发写入安全。')}</p>
- <div className="create-table-actions"><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>void controller.inspect()}>{tr('Check saved snapshot','检查已存快照')}</button><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>void controller.save()}>{tr('Save entire database snapshot','保存整个数据库快照')}</button><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>void controller.preview()}>{tr('Preview restore','预览恢复')}</button><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>controller.requestDelete()}>{tr('Clear saved snapshot…','清除已存快照…')}</button></div>
- {state.info&&detail(state.info)}
- {state.review&&<div><p role="alert">{tr('Restoring replaces current in-memory database data. Current unsaved contents will be permanently lost. No query is automatically executed.','恢复将替换当前内存数据库数据，当前未保存的内容将永久丢失。不会自动执行查询。')}</p><p>{tr('Snapshot objects','快照对象')}: {state.review.schema.tables.map(t=>t.name).join(', ')}</p><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>void controller.confirmRestore()}>{tr('Confirm replace current database','确认替换当前数据库')}</button><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>controller.cancel()}>{tr('Cancel restore','取消恢复')}</button></div>}
- {state.deleteConfirm&&<div><p role="alert">{tr('Clear this saved snapshot? Current in-memory data stays unchanged; this snapshot will be permanently deleted and cannot be recovered.','清除此保存的快照？当前内存数据不变，但该快照将永久删除，无法恢复。')}</p><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>void controller.confirmDelete()}>{tr('Confirm clear saved snapshot','确认清除已存快照')}</button><button className="secondary toolbar-button" disabled={state.busy} onClick={()=>controller.cancel()}>{tr('Cancel clear','取消清除')}</button></div>}
- <p role="status">{notices[state.notice]??''}</p></section>;
+ const detail=(info:SnapshotInfo)=>(
+  <S.Card padding={8}>
+   <S.Stack direction="col" gap={3}>
+    <S.Text variant="caption" tone="muted" size="xs">{`${tr('Saved connection','保存的连接')}: ${info.savedConnectionId}`}</S.Text>
+    <S.Text variant="caption" tone="muted" size="xs">{`${tr('Bytes / saved time','字节数 / 保存时间')}: ${info.byteLength} / ${new Date(info.savedAt).toISOString()}`}</S.Text>
+    <S.Text variant="mono" tone="muted" size="xs" selectable>{`SHA-256: ${info.sha256}`}</S.Text>
+   </S.Stack>
+  </S.Card>
+ );
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="row" align="center" gap={8}>
+    <S.Text variant="h2" size="md" weight="semibold">{tr('Database snapshots','数据库快照')}</S.Text>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>{if(controller.cancel())onClose();}}>
+     {tr('Close','关闭')}
+    </S.Button>
+   </S.Stack>
+   <StatusBanner
+    tone="warning"
+    message={tr('Saves the entire database, including potentially sensitive data, unencrypted in local plugin storage. This is not a credential vault, native file sync, or WAL backup. Saving replaces this connection’s previous snapshot. Limit: 512 KiB each, 4 snapshots total. Only this plugin storage is used; concurrent writes across runtimes are not guaranteed.','将整个数据库（可能包含敏感数据）以未加密形式保存到本地插件存储。这不是凭据保险库、原生文件同步或 WAL 备份。保存会替换此连接之前的快照。每份上限 512 KiB，共最多 4 份。仅使用此插件存储，不保证跨运行时并发写入安全。')}
+   />
+   <S.Stack direction="row" align="center" gap={6} wrap>
+    <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>void controller.inspect()}>
+     {tr('Check saved snapshot','检查已存快照')}
+    </S.Button>
+    <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>void controller.save()}>
+     {tr('Save entire database snapshot','保存整个数据库快照')}
+    </S.Button>
+    <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>void controller.preview()}>
+     {tr('Preview restore','预览恢复')}
+    </S.Button>
+    <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>controller.requestDelete()}>
+     {tr('Clear saved snapshot…','清除已存快照…')}
+    </S.Button>
+   </S.Stack>
+   {state.info && detail(state.info)}
+   {state.review && (
+    <S.Card padding={10} tone="danger">
+     <S.Stack direction="col" gap={8}>
+      <StatusBanner
+       tone="danger"
+       message={tr('Restoring replaces current in-memory database data. Current unsaved contents will be permanently lost. No query is automatically executed.','恢复将替换当前内存数据库数据，当前未保存的内容将永久丢失。不会自动执行查询。')}
+      />
+      <S.Text variant="body" size="xs">
+       {`${tr('Snapshot objects','快照对象')}: ${state.review.schema.tables.map(t=>t.name).join(', ')}`}
+      </S.Text>
+      <S.Stack direction="row" align="center" gap={6}>
+       <S.Button variant="destructive" size="xs" disabled={state.busy} onClick={()=>void controller.confirmRestore()}>
+        {tr('Confirm replace current database','确认替换当前数据库')}
+       </S.Button>
+       <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>controller.cancel()}>
+        {tr('Cancel restore','取消恢复')}
+       </S.Button>
+      </S.Stack>
+     </S.Stack>
+    </S.Card>
+   )}
+   {state.deleteConfirm && (
+    <S.Card padding={10} tone="danger">
+     <S.Stack direction="col" gap={8}>
+      <StatusBanner
+       tone="danger"
+       message={tr('Clear this saved snapshot? Current in-memory data stays unchanged; this snapshot will be permanently deleted and cannot be recovered.','清除此保存的快照？当前内存数据不变，但该快照将永久删除，无法恢复。')}
+      />
+      <S.Stack direction="row" align="center" gap={6}>
+       <S.Button variant="destructive" size="xs" disabled={state.busy} onClick={()=>void controller.confirmDelete()}>
+        {tr('Confirm clear saved snapshot','确认清除已存快照')}
+       </S.Button>
+       <S.Button variant="secondary" size="xs" disabled={state.busy} onClick={()=>controller.cancel()}>
+        {tr('Cancel clear','取消清除')}
+       </S.Button>
+      </S.Stack>
+     </S.Stack>
+    </S.Card>
+   )}
+   {notices[state.notice] ? <S.Text variant="caption" tone="muted" size="xs">{notices[state.notice]}</S.Text> : null}
+  </S.Stack>
+ );
 }

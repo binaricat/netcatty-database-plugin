@@ -1,9 +1,11 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { Spacer, StatusBanner } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
 import type {WorkbenchContext} from './databaseClient';import type {DatabaseScalar,DatabaseSchemaResult,GridBatchReview} from './databaseTypes';
 import {previewGridBatch,GridBatchError} from './gridBatchMutation';import {previewGridMutation} from './gridMutation';import {serialPreview} from './schemaPreviewQueue';import {SqlPreview} from './SqlPreview';
 const chunks=(value:string)=>{const points=Array.from(value),parts:string[]=[];for(let i=0;i<points.length;i+=3900)parts.push(points.slice(i,i+3900).join(''));return parts.length?parts:[''];};
-const fullText=(value:string)=>chunks(value).map((part,i)=><span key={i}>{part}</span>);
+const fullText=(value:string)=>chunks(value).map((part,i)=><React.Fragment key={i}>{part}</React.Fragment>);
 type API=Pick<WorkbenchContext['database'],'previewGridBatch'|'applyGridBatch'>;
 export function gridBatchController(database:API,handleId:string,schema:DatabaseSchemaResult,table:string,columns:readonly string[],rows:readonly (readonly DatabaseScalar[])[],onApplied:()=>void,onBusyChange?:SchemaBusyCallback){
  let originals:Record<string,DatabaseScalar>[]=[];let eligibility='';
@@ -30,8 +32,111 @@ export function GridBatchPanel({context,handleId,schema,table,columns,rows,onApp
  const concise=(value:string,limit=90)=>{const points=Array.from(value);return points.length>limit?points.slice(0,limit).join('')+'…':value;};
  const identity=(original:Record<string,DatabaseScalar>)=>concise(pkNames.map(name=>`${name}: ${JSON.stringify(original[name])}`).join(' · '),180);
  const sameSql=state.review?.plan.steps.every(step=>step.sql===state.review!.plan.steps[0].sql)??false;
- return <section className="create-table row-mutation grid-batch-panel" aria-label={tr('Batch delete rows','批量删除行')}><header className="create-table-header"><h2>{tr('Batch delete','批量删除')} <span className="row-mutation-table-name">{table}</span></h2><p className="hint">{tr('Select up to 10 returned rows. Preview, then delete in one atomic batch.','选择最多 10 条返回行，审阅后一次原子删除。')}</p></header>
- {!state.done&&controller.eligible?<><div className="grid-batch-selection-heading"><strong>{tr('Selected','已选择')}: {state.selected.length} / 10</strong><span>{state.page+1} / {Math.ceil(controller.originals.length/6)}</span></div><div className="grid-batch-rows">{controller.originals.slice(state.page*6,state.page*6+6).map((original,offset)=>{const index=state.page*6+offset;const fields=Object.entries(original).filter(([name])=>!pkNames.includes(name)).slice(0,2);return <article className="grid-batch-row-card" key={index}><label className="grid-batch-row-choice"><input type="checkbox" aria-label={tr(`Select returned row ${index+1}`,`选择返回行 ${index+1}`)} checked={state.selected.includes(index)} disabled={locked||state.selected.length===10&&!state.selected.includes(index)} onChange={()=>controller.toggle(index)}/><span><strong>{identity(original)}</strong><span className="grid-batch-row-fields">{fields.map(([name,value])=><span key={name}><small>{name}</small> {concise(JSON.stringify(value))}</span>)}</span></span></label><details className="grid-batch-original"><summary>{tr('Full row','完整原行')}</summary><pre tabIndex={0} aria-label={tr(`Original returned row ${index+1}`,`原始返回行 ${index+1}`)}>{fullText(JSON.stringify(original))}</pre></details></article>;})}</div>{controller.originals.length>6?<div className="sql-format-actions"><button className="secondary toolbar-button" disabled={locked||state.page===0} onClick={()=>controller.page(state.page-1)}>{tr('Previous rows','上一页行')}</button><button className="secondary toolbar-button" disabled={locked||(state.page+1)*6>=controller.originals.length} onClick={()=>controller.page(state.page+1)}>{tr('Next rows','下一页行')}</button></div>:null}
- {state.review?<section className="create-table-review"><p role="alert">{tr(`Permanently delete exactly ${state.review.plan.rowCount} reviewed rows?`,`永久删除已审阅的 ${state.review.plan.rowCount} 行？`)}</p>{sameSql?<><SqlPreview sql={state.review.plan.steps[0].sql} label={tr('Batch SQL 1','批次 SQL 1')}/><p className="hint">{tr('The same statement runs once per parameter row below, within one transaction.','同一语句按下列每行参数各执行一次，全部位于同一事务。')}</p></>:null}<div className="row-mutation-parameters row-mutation-parameters-compact">{state.review.plan.steps.map((step,i)=><div key={i} className="grid-batch-binding"><strong>{identity(step.draft.original)}</strong>{!sameSql?<SqlPreview sql={step.sql} label={tr(`Batch SQL ${i+1}`,`批次 SQL ${i+1}`)}/>:null}<pre tabIndex={0} aria-label={tr(`Batch parameters ${i+1}`,`批次参数 ${i+1}`)}>{fullText(JSON.stringify(step.parameters))}</pre></div>)}</div></section>:null}</>:null}
- <p role="status" className="row-mutation-status">{notices[state.notice]??''}</p><footer className="row-mutation-footer"><button className="secondary toolbar-button" disabled={locked} onClick={()=>{if(controller.cancel())onClose();}}>{tr(state.done?'Close':'Cancel',state.done?'关闭':'取消')}</button>{!state.done&&controller.eligible?<><button className="secondary toolbar-button" disabled={locked||!state.selected.length} onClick={()=>void controller.preview()}>{tr('Preview batch deletion','预览批量删除')}</button><button className="toolbar-button row-mutation-delete-confirm" disabled={locked||!state.review} onClick={()=>void controller.confirm()}>{tr('Confirm batch deletion','确认批量删除')}</button></>:null}</footer></section>;
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="col" gap={2}>
+    <S.Stack direction="row" align="center" gap={6}>
+     <S.Text variant="h2" size="md" weight="semibold">{tr('Batch delete','批量删除')}</S.Text>
+     <S.Badge tone="muted" variant="soft" size="xs">{table}</S.Badge>
+    </S.Stack>
+    <S.Text variant="caption" tone="muted" size="xs">{tr('Select up to 10 returned rows. Preview, then delete in one atomic batch.','选择最多 10 条返回行，审阅后一次原子删除。')}</S.Text>
+   </S.Stack>
+   {!state.done && controller.eligible ? (
+    <S.Stack direction="col" gap={8}>
+     <S.Stack direction="row" align="center" gap={8}>
+      <S.Text variant="body" size="sm" weight="semibold">{`${tr('Selected','已选择')}: ${state.selected.length} / 10`}</S.Text>
+      <Spacer />
+      <S.Text variant="caption" tone="muted" size="xs">{`${state.page+1} / ${Math.ceil(controller.originals.length/6)}`}</S.Text>
+     </S.Stack>
+     <S.Stack direction="col" gap={6}>
+      {controller.originals.slice(state.page*6,state.page*6+6).map((original,offset)=>{
+       const index=state.page*6+offset;
+       const fields=Object.entries(original).filter(([name])=>!pkNames.includes(name)).slice(0,2);
+       return (
+        <S.Card key={index} padding={8}>
+         <S.Stack direction="col" gap={6}>
+          <S.Checkbox
+           label={identity(original)}
+           checked={state.selected.includes(index)}
+           disabled={locked||(state.selected.length===10&&!state.selected.includes(index))}
+           onChange={()=>controller.toggle(index)}
+          />
+          {fields.length > 0 && (
+           <S.Stack direction="row" align="center" gap={8} wrap>
+            {fields.map(([name,value])=>(
+             <S.Text key={name} variant="caption" tone="muted" size="xs">
+              {`${name}: ${concise(JSON.stringify(value))}`}
+             </S.Text>
+            ))}
+           </S.Stack>
+          )}
+          <S.Collapsible title={tr(`Original returned row ${index + 1}`, `原始返回行 ${index + 1}`)}>
+           <S.ScrollArea axis="both" layout={{maxHeight:160,p:8,surface:'subtle',border:'all',radius:'md'}}>
+            <S.Text variant="mono" size="xs" selectable>{fullText(JSON.stringify(original))}</S.Text>
+           </S.ScrollArea>
+          </S.Collapsible>
+         </S.Stack>
+        </S.Card>
+       );
+      })}
+     </S.Stack>
+     {controller.originals.length>6 ? (
+      <S.Stack direction="row" align="center" gap={6}>
+       <S.Button variant="secondary" size="xs" disabled={locked||state.page===0} onClick={()=>controller.page(state.page-1)}>
+        {tr('Previous rows','上一页行')}
+       </S.Button>
+       <S.Button variant="secondary" size="xs" disabled={locked||(state.page+1)*6>=controller.originals.length} onClick={()=>controller.page(state.page+1)}>
+        {tr('Next rows','下一页行')}
+       </S.Button>
+      </S.Stack>
+     ) : null}
+     {state.review ? (
+      <S.Card padding={10} tone="danger">
+       <S.Stack direction="col" gap={8}>
+        <StatusBanner
+         tone="danger"
+         message={tr(`Permanently delete exactly ${state.review.plan.rowCount} reviewed rows?`,`永久删除已审阅的 ${state.review.plan.rowCount} 行？`)}
+        />
+        {sameSql ? (
+         <>
+          <SqlPreview sql={state.review.plan.steps[0].sql} label={tr('Batch SQL 1','批次 SQL 1')}/>
+          <S.Text variant="caption" tone="muted" size="xs">
+           {tr('The same statement runs once per parameter row below, within one transaction.','同一语句按下列每行参数各执行一次，全部位于同一事务。')}
+          </S.Text>
+         </>
+        ) : null}
+        <S.Stack direction="col" gap={6}>
+         {state.review.plan.steps.map((step,i)=>(
+          <S.Stack key={i} direction="col" gap={4}>
+           <S.Text variant="body" size="xs" weight="semibold">{identity(step.draft.original)}</S.Text>
+           {!sameSql ? <SqlPreview sql={step.sql} label={tr(`Batch SQL ${i+1}`,`批次 SQL ${i+1}`)}/> : null}
+           <S.ScrollArea axis="both" layout={{maxHeight:100,p:8,surface:'subtle',border:'all',radius:'md'}}>
+            <S.Text variant="mono" size="xs" selectable>{fullText(JSON.stringify(step.parameters))}</S.Text>
+           </S.ScrollArea>
+          </S.Stack>
+         ))}
+        </S.Stack>
+       </S.Stack>
+      </S.Card>
+     ) : null}
+    </S.Stack>
+   ) : null}
+   {notices[state.notice] ? <S.Text variant="caption" tone="muted" size="xs">{notices[state.notice]}</S.Text> : null}
+   <S.Stack direction="row" align="center" justify="end" gap={6}>
+    <S.Button variant="secondary" size="xs" disabled={locked} onClick={()=>{if(controller.cancel())onClose();}}>
+     {tr(state.done?'Close':'Cancel',state.done?'关闭':'取消')}
+    </S.Button>
+    {!state.done && controller.eligible ? (
+     <>
+      <S.Button variant="secondary" size="xs" disabled={locked||!state.selected.length} onClick={()=>void controller.preview()}>
+       {tr('Preview batch deletion','预览批量删除')}
+      </S.Button>
+      <S.Button variant="destructive" size="xs" disabled={locked||!state.review} onClick={()=>void controller.confirm()}>
+       {tr('Confirm batch deletion','确认批量删除')}
+      </S.Button>
+     </>
+    ) : null}
+   </S.Stack>
+  </S.Stack>
+ );
 }

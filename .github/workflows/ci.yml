@@ -29,12 +29,15 @@ jobs:
           path: |
             dist/*.ncpkg
             dist/SHA256SUMS
-  main-host:
+  # The Electron integration exercises the release actually served on v1.
+  # Current GPUI packages use API 0.2, which Electron must reject.
+  electron-v1-host:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           path: plugin
+          ref: cfa6dcf0997df30c1bb7a0abf1e1d49992e73cad # v0.3.6
       - uses: actions/checkout@v4
         with:
           repository: binaricat/netcatty

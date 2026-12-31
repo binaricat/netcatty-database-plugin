@@ -1,3 +1,5 @@
+import * as S from '@netcatty/plugin-sdk/semantic';
+import { FormField, Spacer, StatusBanner } from './ui/semanticKit';
 import {acquireSchemaBusy,type SchemaBusyCallback} from './schemaBusy';
 import React,{useEffect,useMemo,useRef,useSyncExternalStore} from 'react';
 import {serialPreview} from './schemaPreviewQueue';
@@ -48,10 +50,48 @@ export function DropIndex({context,handleId,schema,onApplied,onClose,onBusyChang
  const zh=Boolean(context.environment?.locale?.toLowerCase().startsWith('zh')),tr=(en:string,cn:string)=>zh?cn:en,locked=state.busy==='apply'||state.done;
  const selected=candidates(schema,state.draft.table),unique=state.review?.unique??selected.find(i=>i.name===state.draft.name)?.unique??false;
  const notices:Record<string,string>={cancelled:tr('Preview cancelled; no DROP submitted.','预览已取消，未提交 DROP。'),'review-ready':tr('Review the exact SQL and consequences before confirming.','请审阅完整 SQL 及后果后再确认。'),done:tr('Index removed.','索引已移除。'),refresh:tr('Index removed, but the schema callback failed. Refresh the connection.','索引已移除，但结构刷新回调失败。请刷新连接。')};
- return <section className="create-table drop-index" aria-label={tr('Remove SQLite index','移除 SQLite 索引')}><header className="results-heading create-table-header"><div><h2>{tr('Remove index','移除索引')}</h2><p className="hint">{tr('Disposable SQLite only. Rows remain, but query performance may change. Unsupported dependency cases refuse or roll back.','仅临时 SQLite。数据行保留，但查询性能可能变化。不支持的依赖情况会拒绝或回滚。')}</p></div><button className="secondary toolbar-button" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>{tr(state.done?'Close':'Cancel',state.done?'关闭':'取消')}</button></header>
- {!state.done?<><div className="drop-index-fields"><label>{tr('Table','表')}<select aria-label={tr('Index removal table','移除索引所属表')} disabled={locked} value={state.draft.table} onChange={e=>controller.edit({table:e.currentTarget.value})}>{schema.tables.filter(t=>t.kind==='table').map(t=><option key={t.name} value={t.name}>{t.name}</option>)}</select></label><label>{tr('Index','索引')}<select aria-label={tr('Index to remove','待移除索引')} disabled={locked||!selected.length} value={state.draft.name} onChange={e=>controller.edit({name:e.currentTarget.value})}>{selected.length?selected.map(i=><option key={i.name} value={i.name}>{i.name}{i.unique?' (UNIQUE)':''}</option>):<option value="">{tr('No explicit index','没有显式索引')}</option>}</select></label></div>
- {unique&&<p role="alert" className="error"><strong>{tr('Warning: removing this UNIQUE index removes its uniqueness enforcement. Duplicate values may then be accepted.','警告：移除此 UNIQUE 索引将移除其唯一性约束，之后可能允许重复值。')}</strong></p>}
- {state.review&&<SqlPreview label={tr('Reviewed DROP INDEX SQL','待确认的 DROP INDEX SQL')} sql={state.review.sql}/>}
- <div className="results-heading create-table-actions"><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.draft.name} onClick={()=>void controller.preview()}>{tr('Preview DROP INDEX','预览 DROP INDEX')}</button><button className="secondary toolbar-button" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>{unique?tr('Confirm remove UNIQUE index','确认移除 UNIQUE 索引'):tr('Confirm remove index','确认移除索引')}</button></div></>:null}
- <p role="status" className="create-table-status">{state.notice?(notices[state.notice]??dropIndexErrorText(state.notice,zh)):''}</p></section>;
+ const indexOptions=selected.length?selected.map(i=>({value:i.name,label:`${i.name}${i.unique?' (UNIQUE)':''}`})):[{value:'',label:tr('No explicit index','没有显式索引')}];
+ const statusText=state.notice?(notices[state.notice]??dropIndexErrorText(state.notice,zh)):'';
+ return (
+  <S.Stack direction="col" gap={10}>
+   <S.Stack direction="row" align="start" gap={8}>
+    <S.Stack direction="col" gap={2} layout={{flex:1,minWidth:0}}>
+     <S.Text variant="h2" size="md" weight="semibold">{tr('Remove index','移除索引')}</S.Text>
+     <S.Text variant="caption" tone="muted" size="xs">{tr('Disposable SQLite only. Rows remain, but query performance may change. Unsupported dependency cases refuse or roll back.','仅临时 SQLite。数据行保留，但查询性能可能变化。不支持的依赖情况会拒绝或回滚。')}</S.Text>
+    </S.Stack>
+    <Spacer />
+    <S.Button variant="secondary" size="xs" disabled={state.busy==='apply'} onClick={()=>{if(controller.cancel())onClose();}}>
+     {tr(state.done?'Close':'Cancel',state.done?'关闭':'取消')}
+    </S.Button>
+   </S.Stack>
+   {!state.done ? (
+    <S.Stack direction="col" gap={10}>
+     <S.Stack direction="row" align="end" gap={8} wrap>
+      <FormField label={tr('Table','表')} flex={1}>
+       <S.Select size="sm" disabled={locked} value={state.draft.table} options={schema.tables.filter(t=>t.kind==='table').map(t=>({value:t.name,label:t.name}))} onChange={value=>controller.edit({table:value})}/>
+      </FormField>
+      <FormField label={tr('Index','索引')} flex={1}>
+       <S.Select size="sm" disabled={locked||!selected.length} value={state.draft.name} options={indexOptions} onChange={value=>controller.edit({name:value})}/>
+      </FormField>
+     </S.Stack>
+     {unique && (
+      <StatusBanner
+       tone="danger"
+       message={tr('Warning: removing this UNIQUE index removes its uniqueness enforcement. Duplicate values may then be accepted.','警告：移除此 UNIQUE 索引将移除其唯一性约束，之后可能允许重复值。')}
+      />
+     )}
+     {state.review && <SqlPreview label={tr('Reviewed DROP INDEX SQL','待确认的 DROP INDEX SQL')} sql={state.review.sql}/>}
+     <S.Stack direction="row" align="center" gap={6}>
+      <S.Button variant="secondary" size="xs" disabled={locked||state.busy!=='idle'||!state.draft.name} onClick={()=>void controller.preview()}>
+       {tr('Preview DROP INDEX','预览 DROP INDEX')}
+      </S.Button>
+      <S.Button variant="destructive" size="xs" disabled={locked||state.busy!=='idle'||!state.review} onClick={()=>void controller.confirm()}>
+       {unique?tr('Confirm remove UNIQUE index','确认移除 UNIQUE 索引'):tr('Confirm remove index','确认移除索引')}
+      </S.Button>
+     </S.Stack>
+    </S.Stack>
+   ) : null}
+   {statusText ? <S.Text variant="caption" tone="muted" size="xs">{statusText}</S.Text> : null}
+  </S.Stack>
+ );
 }
