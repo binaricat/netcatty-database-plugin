@@ -658,6 +658,7 @@ export interface ColumnStructure {
   numericPrecision?: number | null;
   numericScale?: number | null;
   extra?: string | null;
+  collation?: string;
 }
 
 export interface IndexStructure {
@@ -669,6 +670,7 @@ export interface IndexStructure {
   predicate?: string | null;
   partial?: boolean;
   hasExpressions?: boolean;
+  descending?: boolean;
   definition?: string | null;
 }
 
@@ -836,6 +838,7 @@ export interface CreateTableSpec {
   columns: CreateColumnSpec[];
   primaryKey?: string[];
   autoIncrement?: number | null;
+  mysql?: Pick<TableStructure, 'engine' | 'charset' | 'collation' | 'indexes'>;
   foreignKeys?: Array<{
     name?: string;
     columns: string[];

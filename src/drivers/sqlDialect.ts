@@ -262,7 +262,12 @@ export function buildCreateTableDdl(
   // MySQL requires a leading key. A non-unique key also permits repeated IDs
   // when a different column leads the composite primary key.
   const auto = dialect === 'mysql' && spec.columns.find((c) => c.isAutoIncrement);
-  if (auto && explicitPk[0] !== auto.name && !auto.unique) {
+  const indexes = dialect === 'mysql' ? spec.mysql?.indexes ?? [] : [];
+  for (const idx of indexes) {
+    const cols = idx.columns.map((c) => quoteIdent(c, dialect)).join(', ');
+    lines.push(`  ${idx.unique ? 'UNIQUE ' : ''}KEY ${quoteIdent(idx.name, dialect)} (${cols})`);
+  }
+  if (auto && explicitPk[0] !== auto.name && !auto.unique && !indexes.some((idx) => idx.columns[0] === auto.name)) {
     lines.push(`  KEY (${quoteIdent(auto.name, dialect)})`);
   }
   for (const fk of spec.foreignKeys ?? []) {
@@ -294,6 +299,12 @@ export function buildCreateTableDdl(
     suffix = ` ENGINE = MergeTree() ORDER BY (${orderKey})`;
   } else if (dialect === 'mysql' && spec.comment) {
     suffix = ` COMMENT=${quoteString(spec.comment, dialect)}`;
+  }
+  if (dialect === 'mysql' && spec.mysql) {
+    const { engine, charset, collation } = spec.mysql;
+    if (engine && /^(?:InnoDB|MyISAM)$/i.test(engine)) suffix += ` ENGINE = ${engine}`;
+    if (charset && /^\w+$/.test(charset)) suffix += ` DEFAULT CHARACTER SET = ${charset}`;
+    if (collation && /^\w+$/.test(collation)) suffix += ` COLLATE = ${collation}`;
   }
   if (auto && spec.autoIncrement && Number.isSafeInteger(spec.autoIncrement) && spec.autoIncrement > 0) {
     suffix += ` AUTO_INCREMENT=${spec.autoIncrement}`;
