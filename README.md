@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/binaricat/netcatty-database-plugin/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/binaricat/netcatty-database-plugin/ci.yml?branch=main&style=flat-square&label=CI&color=10b981" alt="CI Status"></a>
-  <img src="https://img.shields.io/badge/version-v0.3.6-0ea5e9?style=flat-square" alt="Version v0.3.6">
+  <img src="https://img.shields.io/badge/GPUI-API%200.2-0ea5e9?style=flat-square" alt="GPUI API 0.2">
   <img src="https://img.shields.io/badge/Netcatty%20Plugin-Host--Rendered-334155?style=flat-square" alt="Netcatty Host-Rendered Plugin">
   <img src="https://img.shields.io/badge/engines-76%20live-2563eb?style=flat-square" alt="76 Live Database Engines">
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-475569?style=flat-square" alt="EN | 简体中文">
@@ -37,11 +37,11 @@
 
 ## Install in Netcatty
 
-1. Open **Netcatty → Settings → Plugins → Install from GitHub** and enter:
-   ```text
-   binaricat/netcatty-database-plugin
-   ```
-2. Or download `netcatty-database-0.3.6.ncpkg` from the [latest GitHub Release](https://github.com/binaricat/netcatty-database-plugin/releases/latest) and import it via **Settings → Plugins → Manage → Import**.
+**Netcatty 2 (GPUI, plugin API 0.2)**: Open **Settings → Plugins → Browse**, install **Netcatty Database** from the official marketplace, then enable it in **Settings → Plugins**.
+
+For manual installation, download [netcatty-database-0.4.1.ncpkg](https://github.com/binaricat/netcatty-database-plugin/releases/download/v0.4.1/netcatty-database-0.4.1.ncpkg) from the [GPUI v2 release](https://github.com/binaricat/netcatty-database-plugin/releases/tag/v0.4.1) and choose **Import .ncpkg** in the plugin manager.
+
+**Netcatty 1 (Electron, plugin API 0.1)**: Use [Database 0.3.6](https://github.com/binaricat/netcatty-database-plugin/releases/tag/v0.3.6). GitHub’s **Latest** label points to the Electron release. GPUI packages are marked **Pre-release**.
 
 ---
 
@@ -162,7 +162,7 @@ npm run pack
 npm run validate
 ```
 
-The packaged plugin is written to `dist/netcatty-database-0.3.6.ncpkg`. Install it in Netcatty via **Settings → Plugins → Manage → Import**.
+The packaged plugin is written to `dist/netcatty-database-<version>.ncpkg`. The version comes from `netcatty.plugin.json`.
 
 ---
 

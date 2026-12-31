@@ -1,3 +1,7 @@
+# 0.4.1
+
+- Preserve MySQL auto-increment counters, defaults, collations and constraints when transferring tables between databases.
+
 # 0.4.0
 
 - Publish for the GPUI v2 marketplace with API 0.2. Compose advanced controls from basic host views and bind layout and clipboard services. Electron stays on the v1 marketplace.
